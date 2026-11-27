@@ -5,7 +5,6 @@ import {
   getStatusPresentation,
   ORDER_STATUSES,
   PACKAGE_STATUSES,
-  STATUS_TONE_CLASSES,
   StatusBadge,
 } from "../components/status-badge";
 
@@ -81,7 +80,8 @@ describe("StatusBadge", () => {
     );
     expect(html).toContain(">Unshipped<");
     expect(html).toContain('data-tone="warning"');
-    expect(html).toContain(STATUS_TONE_CLASSES.warning.split(" ")[0]);
+    expect(html).toContain("bg-status-warning-bg");
+    expect(html).toContain("text-status-warning-fg");
   });
 
   it("renders unknown statuses as neutral raw text", () => {
@@ -90,5 +90,6 @@ describe("StatusBadge", () => {
     );
     expect(html).toContain(">LOST<");
     expect(html).toContain('data-tone="neutral"');
+    expect(html).toContain("bg-status-neutral-bg");
   });
 });

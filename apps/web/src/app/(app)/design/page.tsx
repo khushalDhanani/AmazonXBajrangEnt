@@ -8,7 +8,6 @@ import { StatCard } from "@/components/stat-card";
 import {
   ORDER_STATUSES,
   PACKAGE_STATUSES,
-  STATUS_TONE_CLASSES,
   StatusBadge,
   type StatusTone,
 } from "@/components/status-badge";
@@ -150,12 +149,9 @@ function ThemePreview({ theme }: { theme: "light" | "dark" }) {
       </div>
       <div className="flex flex-wrap gap-2">
         {TONES.map((tone) => (
-          <span
-            key={tone}
-            className={`rounded-md border px-2 py-1 text-caption ${STATUS_TONE_CLASSES[tone]}`}
-          >
+          <Badge key={tone} variant={tone}>
             {tone}
-          </span>
+          </Badge>
         ))}
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

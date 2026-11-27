@@ -15,6 +15,11 @@ const badgeVariants = cva(
         outline: "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost: "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
         link: "text-primary underline-offset-4 hover:underline",
+        success: "border-status-success-border bg-status-success-bg text-status-success-fg",
+        warning: "border-status-warning-border bg-status-warning-bg text-status-warning-fg",
+        danger: "border-status-danger-border bg-status-danger-bg text-status-danger-fg",
+        info: "border-status-info-border bg-status-info-bg text-status-info-fg",
+        neutral: "border-status-neutral-border bg-status-neutral-bg text-status-neutral-fg",
       },
     },
     defaultVariants: {
