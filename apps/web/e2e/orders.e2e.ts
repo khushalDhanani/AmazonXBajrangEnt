@@ -1,10 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { SEEDED_ORDER_COUNT } from "./support/helpers";
 
-/** Labels StatusBadge shows for the order statuses present in the mock data. */
+/** Labels StatusBadge shows for the order statuses present in the synthetic test fixtures. */
 const ORDER_STATUS_LABELS = new Set(["Unshipped", "Shipped", "Cancelled"]);
 
-test.describe("orders data (mock sync, server TZ=UTC)", () => {
+test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
   test("lists every synced order with a status label and no fake ₹0.00 totals", async ({
     page,
   }) => {
@@ -23,7 +23,7 @@ test.describe("orders data (mock sync, server TZ=UTC)", () => {
     for (const row of await rows.all()) {
       const cells = row.getByRole("cell");
       if ((await cells.count()) === 0) continue; // header row
-      // Mock orders carry no grand total: it must say so, never show zero.
+      // Fixture orders carry no grand total: it must say so, never show zero.
       await expect(cells.nth(totalColumn)).toHaveText("Not available");
       const status = (await cells.nth(statusColumn).textContent())?.trim() ?? "";
       expect(ORDER_STATUS_LABELS.has(status), `unexpected status text "${status}"`).toBe(true);
@@ -33,7 +33,7 @@ test.describe("orders data (mock sync, server TZ=UTC)", () => {
 
   test("timestamps display in Asia/Kolkata although the server runs in UTC", async ({ page }) => {
     await page.goto("/orders");
-    // Mock order 408-1000012-1212121: created 2026-11-26T04:00:00Z, updated 05:30Z.
+    // Fixture order 408-1000012-1212121: created 2026-11-26T04:00:00Z, updated 05:30Z.
     const row = page.getByRole("row").filter({ hasText: "408-1000012-1212121" });
     await expect(row).toContainText("26 Nov 2026, 9:30 am");
     await expect(row).toContainText("26 Nov 2026, 11:00 am");

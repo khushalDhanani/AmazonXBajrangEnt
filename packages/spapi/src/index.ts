@@ -59,4 +59,3 @@ export {
   type SpApiClientDependencies,
 } from "./client.js";
 export { syncOrders, type SyncOrdersOptions } from "./sync-orders.js";
-export { MOCK_ORDERS } from "./mock-data.js";

@@ -133,7 +133,7 @@ Follow this workflow for every code task:
 - New environment variables go into `.env.example` as placeholders only.
 - Never make real Amazon API calls unless explicitly authorized under the Amazon API mode rules.
 - `SPAPI_MODE` defaults to `mock`.
-- Never put credentials, tokens or buyer personal data (names, addresses, phones, emails) in code, tests, mock data, logs or commits.
+- Never put credentials, tokens or buyer personal data (names, addresses, phones, emails) in code, tests, test fixtures, logs or commits.
 - Use Conventional Commits.
 - Ask before:
   - Adding a dependency.
@@ -258,7 +258,7 @@ For changes to `packages/shared` or code used by multiple apps:
 
 - `SPAPI_MODE` defaults to `mock`.
 - Never make real Amazon API calls by default.
-- Mock mode must be safe for development and testing.
+- Mock mode must be safe for development and testing. It makes no Amazon calls and returns no orders: there is no built-in sample data.
 - Never switch to sandbox or live mode without explicit user authorization.
 - Ask before enabling or changing sandbox or live mode.
 - Never use real seller credentials for tests.
@@ -376,7 +376,10 @@ For changes to `packages/shared` or code used by multiple apps:
 
 # Data Privacy
 
-- Never put buyer personal data in code, tests, mock data, logs, commits or screenshots.
+- Never put buyer personal data in code, tests, test fixtures, logs, commits or screenshots.
+- No fabricated data outside tests. Application code, mock mode, seeds, the development database and the UI contain only data synced from Amazon; never sample or invented orders, amounts or statuses.
+- Synthetic test data lives only in `@amazonxbaj/shared/testing` (`ORDER_FIXTURES`) and inside test folders, marked as synthetic. Lint blocks importing `@amazonxbaj/shared/testing` and `@amazonxbaj/db/testing` from application code.
+- Dev-only pages (such as `/design`) that show sample values must label them "Example data".
 - Never use real buyer data as test fixtures.
 - Do not expose sensitive order data unnecessarily.
 - Do not log complete API payloads if they may contain personal or sensitive information.
@@ -461,7 +464,7 @@ For changes to `packages/shared` or code used by multiple apps:
 - Tests must cover relevant success cases.
 - Tests must cover relevant failure cases.
 - Financial calculations must include precision and rounding tests.
-- API code must be tested in mock mode.
+- API code must be tested without real Amazon calls: mocked HTTP (`fetchFn`) or mock mode.
 - Never make real Amazon API calls during tests.
 - Do not use real buyer data in tests.
 - Do not weaken tests to make implementation pass.
@@ -472,13 +475,13 @@ For changes to `packages/shared` or code used by multiple apps:
 
 # E2E Testing Policy
 
-End-to-end (E2E) tests drive the running web app in a real browser against a real PostgreSQL database filled by the mock orders sync.
+End-to-end (E2E) tests drive the running web app in a real browser against a real PostgreSQL database filled with the synthetic test fixtures.
 
 ## Status and tooling
 
 - The runner is Playwright (`@playwright/test`, dev dependency of `apps/web`), with Chromium only. Adding browsers or another runner is a dependency change: ask first.
 - Run everything with `pnpm e2e` (builds the web app, then runs `playwright test`). CI runs the same command in the `e2e` job, with a PostgreSQL 16 service on port 5433.
-- `apps/web/playwright.config.ts` starts one server per data state on dedicated ports: 3101 (seeded with the mock sync), 3102 (empty: seller account, no orders), 3103 (database unavailable). Each server is started by `apps/web/e2e/support/serve.ts`, which creates and drops its own database. This harness runs as TypeScript directly under Node, so it needs Node 22.18 or later; `.nvmrc` pins the project version.
+- `apps/web/playwright.config.ts` starts one server per data state on dedicated ports: 3101 (seeded with the synthetic `ORDER_FIXTURES`), 3102 (empty: seller account, no orders), 3103 (database unavailable). Each server is started by `apps/web/e2e/support/serve.ts`, which creates and drops its own database. This harness runs as TypeScript directly under Node, so it needs Node 22.18 or later; `.nvmrc` pins the project version.
 - Projects: `desktop` (1280×800), `mobile-360` (360×740), `empty-database` and `database-error`. A new test file must be added to a project's `testMatch`, or it will not run.
 - HTTP checks (`curl` status codes, rendered HTML) are reported as "HTTP smoke checks", never as E2E tests.
 - E2E tests live in `apps/web/e2e/`, and their files end in `.e2e.ts`. They must not match Vitest's `*.test.*` or `*.spec.*` patterns, and must be excluded from the Vitest run, `tsc` build output and the Next.js build.
@@ -486,7 +489,7 @@ End-to-end (E2E) tests drive the running web app in a real browser against a rea
 ## Safety
 
 - Run E2E with `SPAPI_MODE=mock` set explicitly in the command. Never rely on `.env` for the mode, and never use sandbox or live mode.
-- E2E tests never call Amazon. Data comes only from the mock client through the existing `pnpm db:seed` and `pnpm --filter @amazonxbaj/worker sync:once` scripts, or from synthetic fixtures.
+- E2E tests never call Amazon. The seller account comes from the existing `pnpm db:seed` script; orders come only from the synthetic `ORDER_FIXTURES` (`@amazonxbaj/shared/testing`), saved with `saveOrder`.
 - Use a disposable database for every run (the `createTestDatabase` pattern from `@amazonxbaj/db/testing`), migrated through the existing workflow and dropped afterwards. Never run E2E against the developer database.
 - Never read or print `.env`. Pass the variables a run needs explicitly in the E2E command.
 - Start the app on a free, dedicated port. Never reuse, attach to or stop a developer's running server. Stop only the processes the run started, by PID.

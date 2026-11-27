@@ -1,6 +1,7 @@
 import { ensureSellerAccount } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import { createSpApiLogger, MOCK_ORDERS } from "@amazonxbaj/spapi";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { createSpApiLogger } from "@amazonxbaj/spapi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createShutdownHandler, startScheduler } from "../scheduler.js";
 import { syncAllAccountsOrders, type OrdersClient } from "../sync/orders-sync.js";
@@ -91,9 +92,9 @@ describe("SIGTERM handling", () => {
         pagesRequested += 1;
         // SIGTERM arrives while page 1 is being processed.
         sigterm();
-        yield { orders: MOCK_ORDERS.slice(0, 3), pagination: { nextToken: "page-2" } };
+        yield { orders: ORDER_FIXTURES.slice(0, 3), pagination: { nextToken: "page-2" } };
         pagesRequested += 1;
-        yield { orders: MOCK_ORDERS.slice(3, 6) };
+        yield { orders: ORDER_FIXTURES.slice(3, 6) };
       },
     };
 

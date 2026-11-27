@@ -1,4 +1,12 @@
-import type { Order, ProceedsBreakdown } from "@amazonxbaj/shared";
+/**
+ * SYNTHETIC TEST FIXTURES: NOT REAL AMAZON ORDERS.
+ *
+ * Invented orders for automated tests only (unit tests and E2E). No real buyer, seller or order
+ * data. Amounts, and the negative DISCOUNT sign, are illustrative and not verified Amazon
+ * behaviour. Never import this module from application code (lint enforces this); application
+ * code shows only data synced from Amazon.
+ */
+import type { Order, ProceedsBreakdown } from "../orders.js";
 
 const IN_SALES_CHANNEL = {
   channelName: "Amazon.in",
@@ -6,7 +14,7 @@ const IN_SALES_CHANNEL = {
   marketplaceName: "Amazon.in",
 } as const;
 
-interface MockBreakdownAmounts {
+interface FixtureBreakdownAmounts {
   item: string;
   shipping: string;
   tax: string;
@@ -14,8 +22,7 @@ interface MockBreakdownAmounts {
   codFee: string;
 }
 
-// Mock-only proceeds breakdowns. Amounts and the negative DISCOUNT sign are illustrative, not verified Amazon behaviour.
-function mockBreakdowns(amounts: MockBreakdownAmounts): ProceedsBreakdown[] {
+function fixtureBreakdowns(amounts: FixtureBreakdownAmounts): ProceedsBreakdown[] {
   return [
     { type: "ITEM", monetaryAmount: { amount: amounts.item, currencyCode: "INR" } },
     { type: "SHIPPING", monetaryAmount: { amount: amounts.shipping, currencyCode: "INR" } },
@@ -25,42 +32,42 @@ function mockBreakdowns(amounts: MockBreakdownAmounts): ProceedsBreakdown[] {
   ];
 }
 
-const BREAKDOWNS_1000001 = mockBreakdowns({
+const BREAKDOWNS_1000001 = fixtureBreakdowns({
   item: "799.00",
   shipping: "40.00",
   tax: "96.00",
   discount: "-50.00",
   codFee: "20.00",
 });
-const BREAKDOWNS_1000002 = mockBreakdowns({
+const BREAKDOWNS_1000002 = fixtureBreakdowns({
   item: "1698.00",
   shipping: "60.00",
   tax: "204.00",
   discount: "-100.00",
   codFee: "25.00",
 });
-const BREAKDOWNS_1000003 = mockBreakdowns({
+const BREAKDOWNS_1000003 = fixtureBreakdowns({
   item: "2499.00",
   shipping: "50.00",
   tax: "300.00",
   discount: "-250.00",
   codFee: "30.00",
 });
-const BREAKDOWNS_1000006 = mockBreakdowns({
+const BREAKDOWNS_1000006 = fixtureBreakdowns({
   item: "599.00",
   shipping: "40.00",
   tax: "72.00",
   discount: "-30.00",
   codFee: "20.00",
 });
-const BREAKDOWNS_1000008 = mockBreakdowns({
+const BREAKDOWNS_1000008 = fixtureBreakdowns({
   item: "3499.00",
   shipping: "80.00",
   tax: "420.00",
   discount: "-350.00",
   codFee: "35.00",
 });
-const BREAKDOWNS_1000010 = mockBreakdowns({
+const BREAKDOWNS_1000010 = fixtureBreakdowns({
   item: "798.00",
   shipping: "40.00",
   tax: "96.00",
@@ -68,7 +75,7 @@ const BREAKDOWNS_1000010 = mockBreakdowns({
   codFee: "20.00",
 });
 
-export const MOCK_ORDERS: readonly Order[] = [
+export const ORDER_FIXTURES: readonly Order[] = [
   {
     orderId: "408-1000001-1111111",
     createdTime: "2026-11-20T08:15:00.000Z",
@@ -89,7 +96,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000001-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKKURT01",
+          asin: "B0TESTKURT01",
           title: "Women's Cotton Straight Kurti - Blue (M)",
           sellerSku: "KURTI-BL-M",
           price: { unitPrice: { amount: "799.00", currencyCode: "INR" } },
@@ -118,7 +125,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000002-1",
         quantityOrdered: 2,
         product: {
-          asin: "B0MOCKKURT02",
+          asin: "B0TESTKURT02",
           title: "Women's Cotton Straight Kurti - Red (L)",
           sellerSku: "KURTI-RD-L",
           price: { unitPrice: { amount: "849.00", currencyCode: "INR" } },
@@ -160,7 +167,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000003-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKSARE01",
+          asin: "B0TESTSARE01",
           title: "Banarasi Silk Saree - Maroon",
           sellerSku: "SAREE-SLK-MR",
           price: { unitPrice: { amount: "2499.00", currencyCode: "INR" } },
@@ -199,7 +206,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000004-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKDUPA01",
+          asin: "B0TESTDUPA01",
           title: "Cotton Chanderi Dupatta - Yellow",
           sellerSku: "DUPATTA-YL-OS",
           price: { unitPrice: { amount: "499.00", currencyCode: "INR" } },
@@ -223,7 +230,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000005-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKKURT03",
+          asin: "B0TESTKURT03",
           title: "Women's Anarkali Kurti - Green (S)",
           sellerSku: "KURTI-GR-S",
           price: { unitPrice: { amount: "1199.00", currencyCode: "INR" } },
@@ -248,7 +255,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000006-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKPALA01",
+          asin: "B0TESTPALA01",
           title: "Rayon Palazzo Pants - Navy (M)",
           sellerSku: "PALAZZO-NV-M",
           price: { unitPrice: { amount: "599.00", currencyCode: "INR" } },
@@ -285,7 +292,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000007-1",
         quantityOrdered: 3,
         product: {
-          asin: "B0MOCKKURT01",
+          asin: "B0TESTKURT01",
           title: "Women's Cotton Straight Kurti - Blue (M)",
           sellerSku: "KURTI-BL-M",
           price: { unitPrice: { amount: "799.00", currencyCode: "INR" } },
@@ -310,7 +317,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000008-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKLEHG01",
+          asin: "B0TESTLEHG01",
           title: "Festive Embroidered Lehenga Set - Pink (M)",
           sellerSku: "LEHENGA-PK-M",
           price: { unitPrice: { amount: "3499.00", currencyCode: "INR" } },
@@ -346,7 +353,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000009-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKKURT04",
+          asin: "B0TESTKURT04",
           title: "Women's Printed Kurti - Black (XL)",
           sellerSku: "KURTI-BK-XL",
           price: { unitPrice: { amount: "899.00", currencyCode: "INR" } },
@@ -372,7 +379,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000010-1",
         quantityOrdered: 2,
         product: {
-          asin: "B0MOCKSTOL01",
+          asin: "B0TESTSTOL01",
           title: "Linen Printed Stole - Beige",
           sellerSku: "STOLE-BG-OS",
           price: { unitPrice: { amount: "399.00", currencyCode: "INR" } },
@@ -409,7 +416,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000011-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKKURT05",
+          asin: "B0TESTKURT05",
           title: "Chikankari Cotton Kurti - White (M)",
           sellerSku: "KURTI-WH-M",
           price: { unitPrice: { amount: "1299.00", currencyCode: "INR" } },
@@ -433,7 +440,7 @@ export const MOCK_ORDERS: readonly Order[] = [
         orderItemId: "item-1000012-1",
         quantityOrdered: 1,
         product: {
-          asin: "B0MOCKKURT06",
+          asin: "B0TESTKURT06",
           title: "Rayon A-Line Kurti - Mustard (L)",
           sellerSku: "KURTI-MS-L",
           price: { unitPrice: { amount: "949.00", currencyCode: "INR" } },

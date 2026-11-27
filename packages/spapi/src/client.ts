@@ -4,14 +4,12 @@ import { loadSpApiConfig, type SpApiConfig } from "./config.js";
 import { SpApiError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
 import { SpApiHttpClient } from "./http-client.js";
 import { createSpApiLogger } from "./logger.js";
-import { MOCK_ORDERS } from "./mock-data.js";
 import { TokenBucketRateLimiter, type RateLimiter } from "./rate-limiter.js";
 import { getOrderApiResponseSchema, searchOrdersResponseSchema } from "./schemas.js";
 import { LwaTokenClient } from "./token-client.js";
 
 const TWO_MINUTES_MS = 2 * 60 * 1000;
 const DEFAULT_MAX_PAGES = 100;
-const DEFAULT_MOCK_PAGE_SIZE = 100;
 
 /** `includedData` values from the Orders API v2026-01-01 OpenAPI model (searchOrders and getOrder). */
 export const ORDERS_INCLUDED_DATA_VALUES = [
@@ -76,34 +74,6 @@ export interface SpApiClientDependencies {
   httpClient?: SpApiHttpClient;
 }
 
-interface MockCursor {
-  offset: number;
-  pageSize: number;
-}
-
-function encodeMockToken(cursor: MockCursor): string {
-  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
-}
-
-function decodeMockToken(token: string): MockCursor {
-  try {
-    const decoded = JSON.parse(
-      Buffer.from(token, "base64url").toString("utf8"),
-    ) as Partial<MockCursor>;
-    if (
-      typeof decoded.offset === "number" &&
-      decoded.offset >= 0 &&
-      typeof decoded.pageSize === "number" &&
-      decoded.pageSize >= 1
-    ) {
-      return { offset: decoded.offset, pageSize: decoded.pageSize };
-    }
-  } catch {
-    // Fall through to validation error below.
-  }
-  throw new SpApiValidationError("Invalid mock paginationToken");
-}
-
 function validateBeforeWindow(label: string, value: string | undefined, nowMs: number): void {
   if (value === undefined) return;
   const parsedMs = Date.parse(value);
@@ -165,63 +135,9 @@ function toCommaSeparated(values?: string[]): string | undefined {
   return values && values.length > 0 ? values.join(",") : undefined;
 }
 
-function filterMockOrders(orders: readonly Order[], params: SearchOrdersParams): Order[] {
-  return orders.filter((order) => {
-    if (
-      params.marketplaceIds &&
-      params.marketplaceIds.length > 0 &&
-      (!order.salesChannel.marketplaceId ||
-        !params.marketplaceIds.includes(order.salesChannel.marketplaceId))
-    ) {
-      return false;
-    }
-
-    if (
-      params.fulfillmentStatuses &&
-      params.fulfillmentStatuses.length > 0 &&
-      (!order.fulfillment?.fulfillmentStatus ||
-        !params.fulfillmentStatuses.includes(order.fulfillment.fulfillmentStatus))
-    ) {
-      return false;
-    }
-
-    if (
-      params.fulfilledBy &&
-      params.fulfilledBy.length > 0 &&
-      (!order.fulfillment?.fulfilledBy ||
-        !(params.fulfilledBy as readonly string[]).includes(order.fulfillment.fulfilledBy))
-    ) {
-      return false;
-    }
-
-    if (params.createdAfter && Date.parse(order.createdTime) < Date.parse(params.createdAfter)) {
-      return false;
-    }
-
-    if (params.createdBefore && Date.parse(order.createdTime) > Date.parse(params.createdBefore)) {
-      return false;
-    }
-
-    if (
-      params.lastUpdatedAfter &&
-      Date.parse(order.lastUpdatedTime) < Date.parse(params.lastUpdatedAfter)
-    ) {
-      return false;
-    }
-
-    if (
-      params.lastUpdatedBefore &&
-      Date.parse(order.lastUpdatedTime) > Date.parse(params.lastUpdatedBefore)
-    ) {
-      return false;
-    }
-
-    return true;
-  });
-}
-
 /**
- * High-level SP-API Orders v2026-01-01 client supporting mock, sandbox, and live modes.
+ * High-level SP-API Orders v2026-01-01 client. In mock mode it never calls Amazon and returns
+ * no orders (there is no built-in sample data); sandbox and live call the SP-API.
  */
 export class SpApiClient {
   private readonly config: SpApiConfig;
@@ -281,14 +197,14 @@ export class SpApiClient {
   }
 
   /**
-   * Calls GET /orders/2026-01-01/orders (or returns filtered mock orders in mock mode).
+   * Calls GET /orders/2026-01-01/orders. In mock mode returns an empty page without any request.
    */
   async searchOrders(params: SearchOrdersParams): Promise<SearchOrdersResponse> {
     validateSearchOrdersParams(params, this.nowFn());
     await this.rateLimiter.acquire("searchOrders");
 
     if (!this.httpClient) {
-      return this.validateSearchOrdersResponse(this.searchMockOrders(params), undefined);
+      return { orders: [] };
     }
 
     const { data, requestId } = await this.httpClient.requestWithMeta<unknown>(
@@ -316,7 +232,7 @@ export class SpApiClient {
   }
 
   /**
-   * Calls GET /orders/2026-01-01/orders/{orderId} (or looks up mock orders in mock mode).
+   * Calls GET /orders/2026-01-01/orders/{orderId}. In mock mode every order is not found.
    */
   async getOrder(orderId: string, options: GetOrderOptions = {}): Promise<Order> {
     if (!orderId.trim()) {
@@ -327,14 +243,12 @@ export class SpApiClient {
     await this.rateLimiter.acquire("getOrder");
 
     if (!this.httpClient) {
-      const match = MOCK_ORDERS.find((order) => order.orderId === orderId);
-      if (!match) {
-        throw new SpApiError({
-          status: 404,
-          errors: [{ code: "NotFound", message: `Order ${orderId} not found` }],
-        });
-      }
-      return this.validateOrderPayload(match, undefined);
+      throw new SpApiError({
+        status: 404,
+        errors: [
+          { code: "NotFound", message: `Order ${orderId} not found (mock mode has no data)` },
+        ],
+      });
     }
 
     const { data, requestId } = await this.httpClient.requestWithMeta<unknown>(
@@ -458,27 +372,6 @@ export class SpApiClient {
       return (raw as { order: Order }).order;
     }
     return raw as Order;
-  }
-
-  private searchMockOrders(params: SearchOrdersParams): SearchOrdersResponse {
-    const filtered = filterMockOrders(MOCK_ORDERS, params);
-    const cursor = params.paginationToken ? decodeMockToken(params.paginationToken) : null;
-    const pageSize = params.maxResultsPerPage ?? cursor?.pageSize ?? DEFAULT_MOCK_PAGE_SIZE;
-    const offset = cursor?.offset ?? 0;
-
-    const orders = filtered.slice(offset, offset + pageSize);
-    const nextOffset = offset + orders.length;
-
-    if (nextOffset < filtered.length) {
-      return {
-        orders,
-        pagination: {
-          nextToken: encodeMockToken({ offset: nextOffset, pageSize }),
-        },
-      };
-    }
-
-    return { orders };
   }
 }
 

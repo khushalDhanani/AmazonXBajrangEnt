@@ -39,9 +39,10 @@ v0 is not used.
 
 ### Modes
 
-`SPAPI_MODE` is `mock` by default: no request leaves your machine and the client serves built-in
-mock orders. `sandbox` and `live` call Amazon and need the LWA credentials below. Switch modes only
-with explicit approval.
+`SPAPI_MODE` is `mock` by default: no request leaves your machine and the client returns **no
+orders**. The project contains no sample or invented orders, so the dashboard only ever shows data
+synced from Amazon. `sandbox` and `live` call Amazon and need the LWA credentials below. Switch
+modes only with explicit approval.
 
 ### 1. Register an app (private developer)
 
@@ -92,7 +93,8 @@ access token, refreshes it 60 seconds before `expires_in` runs out, and sends it
 
 ### 5. Fetch and sync orders
 
-- Print order summaries for an updated-time window (mock mode only):
+- Print order summaries for an updated-time window (mock mode only, so it prints no orders until
+  live syncing is approved):
 
   ```bash
   pnpm --filter @amazonxbaj/spapi orders:sync --since 2026-11-01T00:00:00Z \

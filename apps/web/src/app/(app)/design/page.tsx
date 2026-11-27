@@ -126,10 +126,22 @@ const SPACING: { name: string; className: string }[] = [
 
 const SAMPLE_NOW = new Date("2026-11-27T12:00:00.000Z");
 
-function GuideSection({ title, children }: { title: string; children: ReactNode }) {
+/** `example` marks sections whose numbers, IDs and messages are invented samples, not real data. */
+function GuideSection({
+  title,
+  example = false,
+  children,
+}: {
+  title: string;
+  example?: boolean;
+  children: ReactNode;
+}) {
   return (
     <section className="space-y-3">
-      <h2 className="text-title font-semibold">{title}</h2>
+      <h2 className="flex items-center gap-2 text-title font-semibold">
+        {title}
+        {example ? <Badge variant="outline">Example data</Badge> : null}
+      </h2>
       {children}
     </section>
   );
@@ -175,7 +187,7 @@ export default function DesignPage() {
     <>
       <PageHeader
         title="Design system"
-        description="Development-only reference for tokens and components. Use the theme toggle to check every component in both themes."
+        description="Development-only reference for tokens and components. Values marked Example data are invented samples, not real orders. Use the theme toggle to check every component in both themes."
         actions={<Badge variant="outline">Dev only</Badge>}
       />
 
@@ -186,7 +198,7 @@ export default function DesignPage() {
         </div>
       </GuideSection>
 
-      <GuideSection title="Type scale (Inter, tabular numbers)">
+      <GuideSection title="Type scale (Inter, tabular numbers)" example>
         <div className="space-y-2 rounded-xl border bg-card shadow-xs p-gutter">
           {TYPE_SCALE.map((step) => (
             <p key={step.name} className={step.className}>
@@ -250,7 +262,7 @@ export default function DesignPage() {
         </div>
       </GuideSection>
 
-      <GuideSection title="Formatters">
+      <GuideSection title="Formatters" example>
         <ul className="space-y-1 rounded-xl border bg-card shadow-xs p-gutter text-body">
           <li>formatINR(12345678) → {formatINR(12345678)}</li>
           <li>formatINR(-9999) → {formatINR(-9999)}</li>
@@ -337,7 +349,7 @@ export default function DesignPage() {
         </Tabs>
       </GuideSection>
 
-      <GuideSection title="Table">
+      <GuideSection title="Table" example>
         <div className="rounded-xl border bg-card shadow-xs">
           <Table>
             <TableHeader>
@@ -367,7 +379,7 @@ export default function DesignPage() {
         </div>
       </GuideSection>
 
-      <GuideSection title="Overlays">
+      <GuideSection title="Overlays" example>
         <div className="flex flex-wrap gap-2">
           <Dialog>
             <DialogTrigger asChild>
@@ -415,7 +427,7 @@ export default function DesignPage() {
         <ToastDemo />
       </GuideSection>
 
-      <GuideSection title="Page building blocks">
+      <GuideSection title="Page building blocks" example>
         <div className="grid gap-gutter sm:grid-cols-2 xl:grid-cols-4">
           <StatCard
             label="With value"

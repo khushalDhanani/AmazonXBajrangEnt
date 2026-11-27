@@ -1,11 +1,11 @@
 import { Writable } from "node:stream";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   createSpApiClient,
   createSpApiLogger,
   loadSpApiConfig,
   LwaTokenClient,
-  MOCK_ORDERS,
   OPERATION_RATE_LIMITS,
   ORDERS_INCLUDED_DATA_VALUES,
   searchOrdersResponseSchema,
@@ -68,6 +68,43 @@ function createMemoryLogStream(): { stream: Writable; getLines: () => string[] }
         .map((line) => line.trim())
         .filter(Boolean),
   };
+}
+
+/**
+ * A fake Orders API v2026-01-01 over mocked fetch, serving the synthetic ORDER_FIXTURES in pages
+ * of `pageSize`. No request leaves the process.
+ */
+function createFixtureOrdersApi(pageSize: number) {
+  const searchUrls: URL[] = [];
+  const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    if (url.href === "https://api.amazon.com/auth/o2/token") {
+      return jsonResponse({ access_token: "Atza|fixture-token", expires_in: 3600 });
+    }
+    const single = /^\/orders\/2026-01-01\/orders\/(.+)$/.exec(url.pathname);
+    if (single) {
+      const order = ORDER_FIXTURES.find((o) => o.orderId === decodeURIComponent(single[1] ?? ""));
+      return order
+        ? jsonResponse({ order })
+        : jsonResponse({ errors: [{ code: "NotFound", message: "Not found" }] }, { status: 404 });
+    }
+    searchUrls.push(url);
+    const offset = Number(url.searchParams.get("paginationToken") ?? "0");
+    const orders = ORDER_FIXTURES.slice(offset, offset + pageSize);
+    const nextOffset = offset + orders.length;
+    return jsonResponse(
+      nextOffset < ORDER_FIXTURES.length
+        ? { orders, pagination: { nextToken: String(nextOffset) } }
+        : { orders },
+    );
+  });
+  const client = createSpApiClient({
+    config: createLiveConfig(),
+    fetchFn,
+    logger: createSpApiLogger({ level: "silent" }),
+    rateLimiter: { acquire: async () => undefined },
+  });
+  return { client, fetchFn, searchUrls };
 }
 
 describe("loadSpApiConfig", () => {
@@ -244,7 +281,7 @@ describe("SpApiHttpClient", () => {
         return jsonResponse({ access_token: "Atza|abc", expires_in: 3600 });
       }
       if (url.includes("/orders/2026-01-01/orders/408-1000001-1111111")) {
-        return jsonResponse({ order: MOCK_ORDERS[0] });
+        return jsonResponse({ order: ORDER_FIXTURES[0] });
       }
       return jsonResponse({ orders: [] });
     });
@@ -525,15 +562,15 @@ describe("Structured logging and secret redaction", () => {
   });
 });
 
-describe("Schema validation and mock data", () => {
-  it("passes mock data (keeping passthrough fields) and throws SpApiSchemaError on broken order in strict mode", async () => {
-    const parsedMock = searchOrdersResponseSchema.safeParse({
-      orders: MOCK_ORDERS,
+describe("Schema validation", () => {
+  it("passes fixture data (keeping passthrough fields) and throws SpApiSchemaError on broken order in strict mode", async () => {
+    const parsedFixtures = searchOrdersResponseSchema.safeParse({
+      orders: ORDER_FIXTURES,
       extraTopLevelField: "preserved",
     });
-    expect(parsedMock.success).toBe(true);
-    if (parsedMock.success) {
-      expect((parsedMock.data as { extraTopLevelField?: string }).extraTopLevelField).toBe(
+    expect(parsedFixtures.success).toBe(true);
+    if (parsedFixtures.success) {
+      expect((parsedFixtures.data as { extraTopLevelField?: string }).extraTopLevelField).toBe(
         "preserved",
       );
     }
@@ -605,7 +642,7 @@ describe("Schema validation and mock data", () => {
   });
 });
 
-describe("searchOrders validation and mock pagination", () => {
+describe("searchOrders validation and pagination", () => {
   it("rejects both or neither of createdAfter and lastUpdatedAfter", async () => {
     const client = createSpApiClient({ config: loadSpApiConfig({ SPAPI_MODE: "mock" }) });
 
@@ -641,9 +678,8 @@ describe("searchOrders validation and mock pagination", () => {
     ).rejects.toBeInstanceOf(SpApiValidationError);
   });
 
-  it("searchAllOrders walks all 12 mock orders across pages and omits maxResultsPerPage/includedData after page 1", async () => {
-    const client = createSpApiClient({ config: loadSpApiConfig({ SPAPI_MODE: "mock" }) });
-    const searchSpy = vi.spyOn(client, "searchOrders");
+  it("searchAllOrders follows every page over HTTP and omits maxResultsPerPage/includedData after page 1", async () => {
+    const { client, searchUrls } = createFixtureOrdersApi(5);
 
     const orders = [];
     for await (const order of client.searchAllOrders(
@@ -658,54 +694,50 @@ describe("searchOrders validation and mock pagination", () => {
       orders.push(order);
     }
 
-    expect(orders).toHaveLength(12);
-    expect(searchSpy).toHaveBeenCalledTimes(3);
+    expect(orders.map((o) => o.orderId)).toEqual(ORDER_FIXTURES.map((o) => o.orderId));
+    expect(searchUrls).toHaveLength(3);
+    const [page1, page2, page3] = searchUrls;
+    expect(page1?.searchParams.get("maxResultsPerPage")).toBe("5");
+    expect(page1?.searchParams.get("includedData")).toBe("FULFILLMENT,PACKAGES");
+    for (const next of [page2, page3]) {
+      expect(next?.searchParams.get("paginationToken")).toBeTruthy();
+      expect(next?.searchParams.get("createdAfter")).toBe("2026-11-01T00:00:00.000Z");
+      expect(next?.searchParams.has("maxResultsPerPage")).toBe(false);
+      expect(next?.searchParams.has("includedData")).toBe(false);
+    }
 
-    const page1Call = searchSpy.mock.calls[0]?.[0];
-    const page2Call = searchSpy.mock.calls[1]?.[0];
-    const page3Call = searchSpy.mock.calls[2]?.[0];
-
-    expect(page1Call?.maxResultsPerPage).toBe(5);
-    expect(page1Call?.includedData).toEqual(["FULFILLMENT", "PACKAGES"]);
-    expect(page2Call?.paginationToken).toBeTruthy();
-    expect(page2Call?.maxResultsPerPage).toBeUndefined();
-    expect(page2Call?.includedData).toBeUndefined();
-    expect(page3Call?.paginationToken).toBeTruthy();
-    expect(page3Call?.maxResultsPerPage).toBeUndefined();
-    expect(page3Call?.includedData).toBeUndefined();
-
-    const statuses = new Set(orders.map((o) => o.fulfillment?.fulfillmentStatus));
-    expect(statuses.has("UNSHIPPED")).toBe(true);
-    expect(statuses.has("SHIPPED")).toBe(true);
-    expect(statuses.has("CANCELLED")).toBe(true);
-
-    const packageStatuses = new Set(
-      orders.flatMap((o) => o.packages ?? []).map((p) => p.packageStatus?.status),
-    );
-    expect(packageStatuses.has("IN_TRANSIT")).toBe(true);
-    expect(packageStatuses.has("DELIVERED")).toBe(true);
-
-    // getOrder works in mock mode and throws 404 when missing
-    const singleOrder = await client.getOrder("408-1000001-1111111");
-    expect(singleOrder.orderId).toBe("408-1000001-1111111");
+    // getOrder over HTTP: found, 404 when missing, and a blank id never reaches the network.
+    expect((await client.getOrder("408-1000001-1111111")).orderId).toBe("408-1000001-1111111");
     await expect(client.getOrder("408-0000000-0000000")).rejects.toMatchObject({
       name: "SpApiError",
       status: 404,
     });
     await expect(client.getOrder("   ")).rejects.toBeInstanceOf(SpApiValidationError);
+  });
 
-    // Mock filtering by fulfillmentStatuses, fulfilledBy, and date windows
-    const filtered = await client.searchOrders({
-      marketplaceIds: ["A21TJRUUN4KGV"],
-      lastUpdatedAfter: "2026-11-20T00:00:00.000Z",
-      lastUpdatedBefore: "2026-11-26T23:59:59.000Z",
-      fulfillmentStatuses: ["CANCELLED"],
-      fulfilledBy: ["MERCHANT"],
+  it("mock mode never calls Amazon and returns no orders (no built-in sample data)", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({
+      config: loadSpApiConfig({ SPAPI_MODE: "mock" }),
+      fetchFn,
+      logger: createSpApiLogger({ level: "silent" }),
     });
-    expect(filtered.orders.length).toBeGreaterThan(0);
-    expect(filtered.orders.every((o) => o.fulfillment?.fulfillmentStatus === "CANCELLED")).toBe(
-      true,
-    );
+
+    expect(await client.searchOrders({ createdAfter: "2000-01-01T00:00:00.000Z" })).toEqual({
+      orders: [],
+    });
+    const all = [];
+    for await (const order of client.searchAllOrders({
+      lastUpdatedAfter: "2000-01-01T00:00:00.000Z",
+    })) {
+      all.push(order);
+    }
+    expect(all).toEqual([]);
+    await expect(client.getOrder("408-1000001-1111111")).rejects.toMatchObject({
+      name: "SpApiError",
+      status: 404,
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 
@@ -771,7 +803,7 @@ describe("TokenBucketRateLimiter", () => {
 
 describe("searchAllOrderPages", () => {
   it("yields one response per page and stops at maxPages while a nextToken remains", async () => {
-    const client = createSpApiClient({ config: loadSpApiConfig({ SPAPI_MODE: "mock" }) });
+    const { client } = createFixtureOrdersApi(5);
 
     const pageSizes: number[] = [];
     for await (const page of client.searchAllOrderPages(
@@ -801,23 +833,23 @@ describe("searchAllOrderPages", () => {
   });
 });
 
-describe("MOCK_ORDERS data", () => {
+describe("ORDER_FIXTURES (synthetic test data)", () => {
   const BREAKDOWN_TYPES = ["ITEM", "SHIPPING", "TAX", "DISCOUNT", "COD_FEE"];
   const AMOUNT_STRING = /^-?\d+\.\d{2}$/;
 
   it("is valid against the order schema and never contains buyer/recipient or top-level sellerOrderId", () => {
-    const parsed = searchOrdersResponseSchema.safeParse({ orders: MOCK_ORDERS });
+    const parsed = searchOrdersResponseSchema.safeParse({ orders: ORDER_FIXTURES });
     expect(parsed.success).toBe(true);
 
-    const serialized = JSON.stringify(MOCK_ORDERS);
+    const serialized = JSON.stringify(ORDER_FIXTURES);
     expect(serialized).not.toMatch(/"(buyer|recipient)"/i);
-    for (const order of MOCK_ORDERS) {
+    for (const order of ORDER_FIXTURES) {
       expect(order).not.toHaveProperty("sellerOrderId");
     }
   });
 
   it("has at least 6 orders with order- and item-level ITEM/SHIPPING/TAX/DISCOUNT/COD_FEE string amounts", () => {
-    const withBreakdowns = MOCK_ORDERS.filter((order) => {
+    const withBreakdowns = ORDER_FIXTURES.filter((order) => {
       const orderTypes = (order.proceeds?.breakdowns ?? []).map((b) => b.type);
       const itemTypesOk = order.orderItems.every((item) => {
         const itemTypes = (item.proceeds?.breakdowns ?? []).map((b) => b.type);
@@ -827,7 +859,7 @@ describe("MOCK_ORDERS data", () => {
     });
     expect(withBreakdowns.length).toBeGreaterThanOrEqual(6);
 
-    const allBreakdowns = MOCK_ORDERS.flatMap((order) => [
+    const allBreakdowns = ORDER_FIXTURES.flatMap((order) => [
       ...(order.proceeds?.breakdowns ?? []),
       ...order.orderItems.flatMap((item) => item.proceeds?.breakdowns ?? []),
     ]);
@@ -839,7 +871,7 @@ describe("MOCK_ORDERS data", () => {
   });
 
   it("gives every SHIPPED order at least one package", () => {
-    const shipped = MOCK_ORDERS.filter(
+    const shipped = ORDER_FIXTURES.filter(
       (order) => order.fulfillment?.fulfillmentStatus === "SHIPPED",
     );
     expect(shipped.length).toBeGreaterThan(0);
@@ -984,7 +1016,7 @@ describe("includedData and fulfilledBy follow the v2026-01-01 model", () => {
     expect(OPERATION_RATE_LIMITS.getOrder).toEqual({ ratePerSecond: 0.5, burst: 30 });
   });
 
-  it("mock orders use only v2026-01-01 fulfilledBy and programs values", () => {
+  it("fixtures use only v2026-01-01 fulfilledBy and programs values", () => {
     const orderPrograms = new Set([
       "AMAZON_BAZAAR",
       "AMAZON_BUSINESS",
@@ -999,7 +1031,7 @@ describe("includedData and fulfilledBy follow the v2026-01-01 model", () => {
       "PRIME",
     ]);
     const itemPrograms = new Set(["TRANSPARENCY", "SUBSCRIBE_AND_SAVE"]);
-    for (const order of MOCK_ORDERS) {
+    for (const order of ORDER_FIXTURES) {
       expect(["MERCHANT", "AMAZON"]).toContain(order.fulfillment?.fulfilledBy);
       for (const program of order.programs ?? []) expect(orderPrograms).toContain(program);
       for (const item of order.orderItems) {
@@ -1024,17 +1056,17 @@ describe("syncOrders over HTTP (mocked fetch, no real Amazon calls)", () => {
       const page = url.searchParams.get("paginationToken");
       if (page === null) {
         return jsonResponse({
-          orders: MOCK_ORDERS.slice(0, 2),
+          orders: ORDER_FIXTURES.slice(0, 2),
           pagination: { nextToken: "page-2" },
         });
       }
       if (page === "page-2") {
         return jsonResponse({
-          orders: MOCK_ORDERS.slice(2, 3),
+          orders: ORDER_FIXTURES.slice(2, 3),
           pagination: { nextToken: "page-3" },
         });
       }
-      return jsonResponse({ orders: MOCK_ORDERS.slice(3, 4) });
+      return jsonResponse({ orders: ORDER_FIXTURES.slice(3, 4) });
     });
 
     const client = createSpApiClient({
@@ -1055,7 +1087,7 @@ describe("syncOrders over HTTP (mocked fetch, no real Amazon calls)", () => {
       orderIds.push(order.orderId);
     }
 
-    expect(orderIds).toEqual(MOCK_ORDERS.slice(0, 4).map((order) => order.orderId));
+    expect(orderIds).toEqual(ORDER_FIXTURES.slice(0, 4).map((order) => order.orderId));
     expect(tokenCalls).toBe(1);
     expect(searchUrls).toHaveLength(3);
 

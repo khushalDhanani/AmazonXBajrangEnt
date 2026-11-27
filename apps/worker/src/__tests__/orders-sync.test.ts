@@ -1,13 +1,13 @@
 import { acquireLease, ensureSellerAccount, type Database } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import type { SearchOrdersResponse } from "@amazonxbaj/shared";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import {
-  createSpApiClient,
   createSpApiLogger,
-  loadSpApiConfig,
   SpApiAuthError,
   SpApiError,
-  type SpApiClient,
+  type SearchAllOrdersOptions,
+  type SearchOrdersParams,
 } from "@amazonxbaj/spapi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -22,8 +22,8 @@ const silentLogger = createSpApiLogger({ level: "silent" });
 const FIRST_SYNC_AT = new Date("2026-11-20T00:00:00.000Z");
 const SECOND_SYNC_AT = new Date("2026-11-27T00:00:00.000Z");
 
-// Expected rows from MOCK_ORDERS: 12 orders with 1 item each, 6 orders with 5 order-level and
-// 5 item-level proceeds lines, and 5 SHIPPED orders with one package each.
+// Expected rows from the synthetic ORDER_FIXTURES: 12 orders with 1 item each, 6 orders with
+// 5 order-level and 5 item-level proceeds lines, and 5 SHIPPED orders with one package each.
 const EXPECTED_COUNTS = { orders: 12, orderItems: 12, proceedsLines: 60, packages: 5, raw: 12 };
 
 let testDb: TestDatabase | null = null;
@@ -42,12 +42,21 @@ afterEach(async () => {
   await testDb?.drop();
 });
 
-function createMockClient(): SpApiClient {
-  return createSpApiClient({
-    config: loadSpApiConfig({ SPAPI_MODE: "mock" }),
-    logger: silentLogger,
-    rateLimiter: { acquire: async () => undefined },
-  });
+interface FixtureClient extends OrdersClient {
+  /** Every searchAllOrderPages call the sync made, in order. */
+  calls: { params: SearchOrdersParams; options: SearchAllOrdersOptions | undefined }[];
+}
+
+/** An OrdersClient that serves the synthetic ORDER_FIXTURES as one page and records its calls. */
+function createFixtureClient(): FixtureClient {
+  const calls: FixtureClient["calls"] = [];
+  return {
+    calls,
+    async *searchAllOrderPages(params, options) {
+      calls.push({ params, options });
+      yield { orders: structuredClone([...ORDER_FIXTURES]) };
+    },
+  };
 }
 
 function makeDeps(db: Database, client: OrdersClient, now: Date): OrdersSyncDeps {
@@ -103,18 +112,17 @@ async function readState(accountId: string): Promise<SyncStateRow | undefined> {
 }
 
 describe("orders sync", () => {
-  it("first sync saves all mock orders and a second sync is idempotent", async (ctx) => {
+  it("first sync saves every fetched order and a second sync is idempotent", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
-    const client = createMockClient();
+    const client = createFixtureClient();
 
     const [first] = await syncAllAccountsOrders(makeDeps(db, client, FIRST_SYNC_AT));
     expect(first).toMatchObject({ status: "success", pages: 1, ordersSeen: 12, ordersSaved: 12 });
     expect(await countRows(account.id)).toEqual(EXPECTED_COUNTS);
 
-    // Cursor (FIRST_SYNC_AT - 5 min) is earlier than every mock lastUpdatedTime,
-    // so the second sync re-fetches and re-saves all 12 orders.
+    // The fixture source returns the same 12 orders again, so the second sync re-saves them all.
     const [second] = await syncAllAccountsOrders(makeDeps(db, client, SECOND_SYNC_AT));
     expect(second).toMatchObject({ status: "success", ordersSeen: 12, failures: 0 });
     expect(await countRows(account.id)).toEqual(EXPECTED_COUNTS);
@@ -124,20 +132,17 @@ describe("orders sync", () => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
-    const client = createMockClient();
-    const searchSpy = vi.spyOn(client, "searchOrders");
-
+    const client = createFixtureClient();
     await syncAllAccountsOrders(makeDeps(db, client, FIRST_SYNC_AT));
-    const firstParams = searchSpy.mock.calls[0]?.[0];
+    const firstParams = client.calls[0]?.params;
     expect(firstParams?.createdAfter).toBe("2026-10-21T00:00:00.000Z");
     expect(firstParams?.lastUpdatedAfter).toBeUndefined();
 
     const cursor = (await readState(account.id))?.cursor_time;
     expect(cursor?.toISOString()).toBe("2026-11-19T23:55:00.000Z");
 
-    searchSpy.mockClear();
     await syncAllAccountsOrders(makeDeps(db, client, SECOND_SYNC_AT));
-    const secondParams = searchSpy.mock.calls[0]?.[0];
+    const secondParams = client.calls[1]?.params;
     expect(secondParams?.lastUpdatedAfter).toBe("2026-11-19T23:55:00.000Z");
     expect(secondParams?.createdAfter).toBeUndefined();
     expect((await readState(account.id))?.cursor_time?.toISOString()).toBe(
@@ -149,21 +154,18 @@ describe("orders sync", () => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     await ensureSellerAccount(db, "My store");
-    const client = createMockClient();
-    const pagesSpy = vi.spyOn(client, "searchAllOrderPages");
-    const searchSpy = vi.spyOn(client, "searchOrders");
-
+    const client = createFixtureClient();
     await syncAllAccountsOrders(makeDeps(db, client, FIRST_SYNC_AT));
 
-    expect(pagesSpy.mock.calls[0]?.[1]).toEqual({ maxPages: ORDERS_MAX_PAGES });
+    expect(client.calls[0]?.options).toEqual({ maxPages: ORDERS_MAX_PAGES });
     expect(ORDERS_MAX_PAGES).toBe(50);
-    const firstParams = searchSpy.mock.calls[0]?.[0];
+    const firstParams = client.calls[0]?.params;
     expect(firstParams?.includedData).toEqual(["FULFILLMENT", "PACKAGES", "PROCEEDS"]);
     expect(firstParams?.maxResultsPerPage).toBe(100);
     expect(firstParams?.marketplaceIds).toEqual(["A21TJRUUN4KGV"]);
 
-    expect(searchSpy.mock.calls.length).toBeGreaterThan(0);
-    for (const [params] of searchSpy.mock.calls) {
+    expect(client.calls.length).toBeGreaterThan(0);
+    for (const { params } of client.calls) {
       expect(params.includedData ?? []).not.toContain("BUYER");
       expect(params.includedData ?? []).not.toContain("RECIPIENT");
     }
@@ -176,13 +178,11 @@ describe("orders sync", () => {
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
     const held = await acquireLease(db, account.id, "orders", 600);
-    const client = createMockClient();
-    const pagesSpy = vi.spyOn(client, "searchAllOrderPages");
-
+    const client = createFixtureClient();
     const [result] = await syncAllAccountsOrders(makeDeps(db, client, FIRST_SYNC_AT));
 
     expect(result?.status).toBe("skipped_lease_held");
-    expect(pagesSpy).not.toHaveBeenCalled();
+    expect(client.calls).toHaveLength(0);
     expect((await countRows(account.id)).orders).toBe(0);
     expect((await readState(account.id))?.lease_until?.toISOString()).toBe(
       held?.leaseUntil.toISOString(),
@@ -193,12 +193,12 @@ describe("orders sync", () => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
-    const realClient = createMockClient();
+    const realClient = createFixtureClient();
 
     await syncAllAccountsOrders(makeDeps(db, realClient, FIRST_SYNC_AT));
     const cursorBefore = (await readState(account.id))?.cursor_time?.toISOString();
 
-    // Wrap the mock client so one order has an unparseable lastUpdatedTime; saveOrder rejects it.
+    // Wrap the fixture client so one order has an unparseable lastUpdatedTime; saveOrder rejects it.
     const failingClient: OrdersClient = {
       async *searchAllOrderPages(params, options) {
         for await (const page of realClient.searchAllOrderPages(params, options)) {
@@ -231,7 +231,7 @@ describe("orders sync", () => {
     const { db } = testDb;
     const broken = await ensureSellerAccount(db, "Broken store");
     const healthy = await ensureSellerAccount(db, "Healthy store");
-    const mockClient = createMockClient();
+    const fixtureClient = createFixtureClient();
     const brokenClient: OrdersClient = {
       // eslint-disable-next-line require-yield
       async *searchAllOrderPages() {
@@ -240,8 +240,8 @@ describe("orders sync", () => {
     };
 
     const results = await syncAllAccountsOrders({
-      ...makeDeps(db, mockClient, FIRST_SYNC_AT),
-      createClient: (id) => (id === broken.id ? brokenClient : mockClient),
+      ...makeDeps(db, fixtureClient, FIRST_SYNC_AT),
+      createClient: (id) => (id === broken.id ? brokenClient : fixtureClient),
     });
 
     expect(results.map((r) => r.status)).toEqual(["failed", "success"]);

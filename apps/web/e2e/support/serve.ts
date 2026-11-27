@@ -2,18 +2,21 @@
  * E2E server harness, started by Playwright's `webServer` (see playwright.config.ts).
  *
  * 1. Creates a disposable, migrated PostgreSQL database (createTestDatabase).
- * 2. Fills it through the existing scripts with SPAPI_MODE=mock (never Amazon).
- * 3. Runs the production build with `next start` on the given port.
+ * 2. Creates the seller account with the existing `pnpm db:seed` script and, in `seeded` mode,
+ *    saves the synthetic ORDER_FIXTURES (test-only data, never real orders) with `saveOrder`.
+ * 3. Runs the production build with `next start` on the given port. SPAPI_MODE=mock: never Amazon.
  * 4. On SIGTERM/SIGINT stops only its own `next start` child (by PID) and drops the database.
  *
- * Modes: `seeded` (seller account + mock orders sync), `empty` (seller account, no orders),
+ * Modes: `seeded` (seller account + fixture orders), `empty` (seller account, no orders),
  * `db-error` (DATABASE_URL points at a database that no longer exists).
  * Connection strings are never printed.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { ensureSellerAccount, saveOrder } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 
 type Mode = "seeded" | "empty" | "db-error";
 
@@ -21,13 +24,11 @@ const WEB_DIR = path.resolve(import.meta.dirname, "../..");
 const REPO_ROOT = path.resolve(WEB_DIR, "../..");
 const MODES: readonly Mode[] = ["seeded", "empty", "db-error"];
 
-/** Fixed E2E environment: mock SP-API only, a non-India server timezone, and a backfill wide
- * enough to always include the fixed-date mock orders. */
+/** Fixed E2E environment: mock SP-API only (no Amazon calls) and a non-India server timezone. */
 const E2E_ENV = {
   SPAPI_MODE: "mock",
   TZ: "UTC",
   SELLER_NAME: "E2E store",
-  SYNC_BACKFILL_DAYS: "36500",
 } as const;
 
 function argument(name: string): string {
@@ -104,7 +105,10 @@ async function main(): Promise<void> {
     } else {
       await runScript(["db:seed"], databaseUrl);
       if (mode === "seeded") {
-        await runScript(["--filter", "@amazonxbaj/worker", "sync:once"], databaseUrl);
+        const account = await ensureSellerAccount(database.db, E2E_ENV.SELLER_NAME);
+        for (const order of ORDER_FIXTURES) {
+          await saveOrder(database.db, account.id, order);
+        }
       }
     }
 
