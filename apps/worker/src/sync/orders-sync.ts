@@ -12,13 +12,18 @@ import {
 import {
   SpApiAuthError,
   type createSpApiLogger,
+  type OrdersIncludedData,
   type SearchOrdersParams,
   type SpApiClient,
 } from "@amazonxbaj/spapi";
 
 export const ORDERS_STREAM = "orders";
 /** Never add BUYER or RECIPIENT: the worker must not request buyer personal data. */
-export const ORDERS_INCLUDED_DATA: readonly string[] = ["FULFILLMENT", "PACKAGES", "PROCEEDS"];
+export const ORDERS_INCLUDED_DATA: readonly OrdersIncludedData[] = [
+  "FULFILLMENT",
+  "PACKAGES",
+  "PROCEEDS",
+];
 export const ORDERS_LEASE_TTL_SECONDS = 10 * 60;
 export const ORDERS_MAX_RESULTS_PER_PAGE = 100;
 export const ORDERS_MAX_PAGES = 50;

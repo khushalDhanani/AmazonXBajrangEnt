@@ -20,7 +20,7 @@ const WITH_TOTAL: Order = {
   createdTime: "2026-11-20T08:00:00.000Z",
   lastUpdatedTime: "2026-11-20T09:00:00.000Z",
   salesChannel: SALES_CHANNEL,
-  fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MFN" },
+  fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
   proceeds: {
     grandTotal: { amount: "1234.56", currencyCode: "INR" },
     breakdowns: [{ type: "SHIPPING", monetaryAmount: { amount: "40.00", currencyCode: "INR" } }],

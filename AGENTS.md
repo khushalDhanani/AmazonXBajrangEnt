@@ -207,6 +207,7 @@ Use pnpm only.
 - `pnpm db:seed`: create one seller account named from `SELLER_NAME` (default "My store") if it does not exist.
 - `pnpm --filter @amazonxbaj/worker sync:once`: run one orders sync for all seller accounts, then exit.
 - `pnpm e2e`: build the web app, then run the Playwright E2E suite against disposable databases (mock SP-API only).
+- `pnpm --filter @amazonxbaj/spapi orders:sync --since <ISO>`: print order summaries from `syncOrders` (mock mode only).
 
 Do not assume a command exists. Verify package scripts before using unfamiliar commands.
 
@@ -295,6 +296,7 @@ For changes to `packages/shared` or code used by multiple apps:
 - Do not assume order fields exist if they are not verified.
 - Preserve raw API payloads when data fields or schemas are uncertain.
 - Do not fabricate order statuses or business interpretations.
+- Use the v2026-01-01 values from the OpenAPI model: `fulfilledBy` is `MERCHANT` or `AMAZON` (never v0 `MFN` or `AFN`), and `includedData` must be one of the typed `ORDERS_INCLUDED_DATA_VALUES`. The client rejects `BUYER` and `RECIPIENT`.
 
 # Worker Sync Rules
 

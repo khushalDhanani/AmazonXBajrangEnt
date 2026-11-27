@@ -8,8 +8,10 @@ export interface RateLimiter {
   updateRateLimit?(operation: string, rateLimitHeader: string): Promise<void> | void;
 }
 
+/** Default usage plans from the Orders API v2026-01-01 OpenAPI model. */
 export const OPERATION_RATE_LIMITS: Record<string, RateLimitRule> = {
   searchOrders: { ratePerSecond: 0.0056, burst: 20 },
+  getOrder: { ratePerSecond: 0.5, burst: 30 },
 };
 
 // Default rate limit for operations without verified SP-API limits (unverified).

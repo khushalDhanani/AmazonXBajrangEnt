@@ -74,9 +74,10 @@ export const MOCK_ORDERS: readonly Order[] = [
     createdTime: "2026-11-20T08:15:00.000Z",
     lastUpdatedTime: "2026-11-20T09:00:00.000Z",
     salesChannel: IN_SALES_CHANNEL,
+    programs: ["AMAZON_EASY_SHIP"],
     fulfillment: {
       fulfillmentStatus: "UNSHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: {
         earliestDateTime: "2026-11-21T00:00:00.000Z",
         latestDateTime: "2026-11-22T18:29:59.000Z",
@@ -97,7 +98,6 @@ export const MOCK_ORDERS: readonly Order[] = [
           proceedsTotal: { amount: "799.00", currencyCode: "INR" },
           breakdowns: BREAKDOWNS_1000001,
         },
-        programs: ["EASY_SHIP"],
       },
     ],
   },
@@ -106,9 +106,10 @@ export const MOCK_ORDERS: readonly Order[] = [
     createdTime: "2026-11-20T10:30:00.000Z",
     lastUpdatedTime: "2026-11-21T14:20:00.000Z",
     salesChannel: IN_SALES_CHANNEL,
+    programs: ["AMAZON_EASY_SHIP"],
     fulfillment: {
       fulfillmentStatus: "SHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: { latestDateTime: "2026-11-22T18:29:59.000Z" },
     },
     proceeds: { breakdowns: BREAKDOWNS_1000002 },
@@ -126,7 +127,6 @@ export const MOCK_ORDERS: readonly Order[] = [
           proceedsTotal: { amount: "1698.00", currencyCode: "INR" },
           breakdowns: BREAKDOWNS_1000002,
         },
-        programs: ["EASY_SHIP"],
       },
     ],
     packages: [
@@ -148,9 +148,10 @@ export const MOCK_ORDERS: readonly Order[] = [
     createdTime: "2026-11-21T06:45:00.000Z",
     lastUpdatedTime: "2026-11-24T11:10:00.000Z",
     salesChannel: IN_SALES_CHANNEL,
+    programs: ["PRIME"],
     fulfillment: {
       fulfillmentStatus: "SHIPPED",
-      fulfilledBy: "AFN",
+      fulfilledBy: "AMAZON",
       shipByWindow: { latestDateTime: "2026-11-22T18:29:59.000Z" },
     },
     proceeds: { breakdowns: BREAKDOWNS_1000003 },
@@ -168,7 +169,6 @@ export const MOCK_ORDERS: readonly Order[] = [
           proceedsTotal: { amount: "2499.00", currencyCode: "INR" },
           breakdowns: BREAKDOWNS_1000003,
         },
-        programs: ["FBA", "PRIME"],
       },
     ],
     packages: [
@@ -192,7 +192,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "CANCELLED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
     },
     orderItems: [
       {
@@ -215,7 +215,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "UNSHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: { latestDateTime: "2026-11-24T18:29:59.000Z" },
     },
     orderItems: [
@@ -239,7 +239,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "SHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: { latestDateTime: "2026-11-24T18:29:59.000Z" },
     },
     proceeds: { breakdowns: BREAKDOWNS_1000006 },
@@ -277,7 +277,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "UNSHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: { latestDateTime: "2026-11-25T18:29:59.000Z" },
     },
     orderItems: [
@@ -301,7 +301,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "SHIPPED",
-      fulfilledBy: "AFN",
+      fulfilledBy: "AMAZON",
       shipByWindow: { latestDateTime: "2026-11-25T18:29:59.000Z" },
     },
     proceeds: { breakdowns: BREAKDOWNS_1000008 },
@@ -319,7 +319,6 @@ export const MOCK_ORDERS: readonly Order[] = [
           proceedsTotal: { amount: "3499.00", currencyCode: "INR" },
           breakdowns: BREAKDOWNS_1000008,
         },
-        programs: ["FBA"],
       },
     ],
     packages: [
@@ -340,7 +339,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "CANCELLED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
     },
     orderItems: [
       {
@@ -361,9 +360,10 @@ export const MOCK_ORDERS: readonly Order[] = [
     createdTime: "2026-11-24T11:30:00.000Z",
     lastUpdatedTime: "2026-11-25T10:00:00.000Z",
     salesChannel: IN_SALES_CHANNEL,
+    programs: ["AMAZON_EASY_SHIP"],
     fulfillment: {
       fulfillmentStatus: "SHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: { latestDateTime: "2026-11-26T18:29:59.000Z" },
     },
     proceeds: { breakdowns: BREAKDOWNS_1000010 },
@@ -381,7 +381,6 @@ export const MOCK_ORDERS: readonly Order[] = [
           proceedsTotal: { amount: "798.00", currencyCode: "INR" },
           breakdowns: BREAKDOWNS_1000010,
         },
-        programs: ["EASY_SHIP"],
       },
     ],
     packages: [
@@ -402,7 +401,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "UNSHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       shipByWindow: { latestDateTime: "2026-11-27T18:29:59.000Z" },
     },
     orderItems: [
@@ -426,7 +425,7 @@ export const MOCK_ORDERS: readonly Order[] = [
     salesChannel: IN_SALES_CHANNEL,
     fulfillment: {
       fulfillmentStatus: "UNSHIPPED",
-      fulfilledBy: "AFN",
+      fulfilledBy: "AMAZON",
       shipByWindow: { latestDateTime: "2026-11-28T18:29:59.000Z" },
     },
     orderItems: [
@@ -440,7 +439,6 @@ export const MOCK_ORDERS: readonly Order[] = [
           price: { unitPrice: { amount: "949.00", currencyCode: "INR" } },
         },
         proceeds: { proceedsTotal: { amount: "949.00", currencyCode: "INR" } },
-        programs: ["FBA"],
       },
     ],
   },

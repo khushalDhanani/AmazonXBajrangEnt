@@ -13,6 +13,32 @@ const TWO_MINUTES_MS = 2 * 60 * 1000;
 const DEFAULT_MAX_PAGES = 100;
 const DEFAULT_MOCK_PAGE_SIZE = 100;
 
+/** `includedData` values from the Orders API v2026-01-01 OpenAPI model (searchOrders and getOrder). */
+export const ORDERS_INCLUDED_DATA_VALUES = [
+  "BUYER",
+  "RECIPIENT",
+  "PROCEEDS",
+  "EXPENSE",
+  "PROMOTION",
+  "CANCELLATION",
+  "FULFILLMENT",
+  "PACKAGES",
+  "TAX",
+  "PAYMENT",
+  "FULFILLMENT_ORDERS",
+] as const;
+export type OrdersIncludedData = (typeof ORDERS_INCLUDED_DATA_VALUES)[number];
+
+/**
+ * includedData values that return buyer personal data. This project never requests them
+ * (AGENTS.md data-privacy rules), so the client rejects them before any request is sent.
+ */
+export const PII_INCLUDED_DATA: readonly OrdersIncludedData[] = ["BUYER", "RECIPIENT"];
+
+/** `fulfilledBy` filter values from the OpenAPI model (v0 `MFN` / `AFN`). */
+export const FULFILLED_BY_VALUES = ["MERCHANT", "AMAZON"] as const;
+export type FulfilledBy = (typeof FULFILLED_BY_VALUES)[number];
+
 export interface SearchOrdersParams {
   marketplaceIds?: string[];
   createdAfter?: string;
@@ -20,14 +46,16 @@ export interface SearchOrdersParams {
   lastUpdatedAfter?: string;
   lastUpdatedBefore?: string;
   fulfillmentStatuses?: FulfillmentStatus[];
-  fulfilledBy?: string[];
-  includedData?: string[];
+  fulfilledBy?: FulfilledBy[];
+  /** Omit for basic order information only (the API default). */
+  includedData?: OrdersIncludedData[];
   maxResultsPerPage?: number;
   paginationToken?: string;
 }
 
 export interface GetOrderOptions {
-  includedData?: string[];
+  /** Omit for basic order information only; order items are always included. */
+  includedData?: OrdersIncludedData[];
 }
 
 export interface SearchAllOrdersOptions {
@@ -87,6 +115,20 @@ function validateBeforeWindow(label: string, value: string | undefined, nowMs: n
   }
 }
 
+/** Rejects unknown includedData values (they can arrive untyped at runtime) and buyer PII. */
+export function validateIncludedData(includedData: readonly string[] | undefined): void {
+  for (const value of includedData ?? []) {
+    if (!(ORDERS_INCLUDED_DATA_VALUES as readonly string[]).includes(value)) {
+      throw new SpApiValidationError(`Unknown includedData value: ${value}`);
+    }
+    if ((PII_INCLUDED_DATA as readonly string[]).includes(value)) {
+      throw new SpApiValidationError(
+        `includedData ${value} returns buyer personal data and is not allowed in this project`,
+      );
+    }
+  }
+}
+
 export function validateSearchOrdersParams(params: SearchOrdersParams, nowMs: number): void {
   const hasCreatedAfter = params.createdAfter !== undefined;
   const hasLastUpdatedAfter = params.lastUpdatedAfter !== undefined;
@@ -109,6 +151,14 @@ export function validateSearchOrdersParams(params: SearchOrdersParams, nowMs: nu
       throw new SpApiValidationError("maxResultsPerPage must be an integer between 1 and 100");
     }
   }
+
+  for (const value of params.fulfilledBy ?? []) {
+    if (!(FULFILLED_BY_VALUES as readonly string[]).includes(value)) {
+      throw new SpApiValidationError(`Unknown fulfilledBy value: ${value}`);
+    }
+  }
+
+  validateIncludedData(params.includedData);
 }
 
 function toCommaSeparated(values?: string[]): string | undefined {
@@ -139,7 +189,7 @@ function filterMockOrders(orders: readonly Order[], params: SearchOrdersParams):
       params.fulfilledBy &&
       params.fulfilledBy.length > 0 &&
       (!order.fulfillment?.fulfilledBy ||
-        !params.fulfilledBy.includes(order.fulfillment.fulfilledBy))
+        !(params.fulfilledBy as readonly string[]).includes(order.fulfillment.fulfilledBy))
     ) {
       return false;
     }
@@ -272,6 +322,7 @@ export class SpApiClient {
     if (!orderId.trim()) {
       throw new SpApiValidationError("orderId must be a non-empty string");
     }
+    validateIncludedData(options.includedData);
 
     await this.rateLimiter.acquire("getOrder");
 

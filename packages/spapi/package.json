@@ -14,7 +14,8 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --coverage",
-    "smoke": "tsx src/smoke.ts"
+    "smoke": "tsx src/smoke.ts",
+    "orders:sync": "tsx src/sync-orders-cli.ts"
   },
   "dependencies": {
     "@amazonxbaj/shared": "workspace:*",

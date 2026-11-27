@@ -29,12 +29,12 @@ const FIXTURE_ORDERS: Order[] = [
     },
     fulfillment: {
       fulfillmentStatus: "UNSHIPPED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
       fulfillmentServiceLevel: "Standard",
       shipByWindow: { latestDateTime: "2026-11-22T18:29:59.000Z" },
       deliverByWindow: { latestDateTime: "2026-11-26T18:29:59.000Z" },
     },
-    programs: ["EASY_SHIP"],
+    programs: ["AMAZON_EASY_SHIP"],
     proceeds: {
       grandTotal: { amount: "944.00", currencyCode: "INR" },
       breakdowns: [
@@ -67,7 +67,7 @@ const FIXTURE_ORDERS: Order[] = [
             },
           ],
         },
-        programs: ["EASY_SHIP"],
+        programs: ["AMAZON_EASY_SHIP"],
       },
     ],
   },
@@ -83,12 +83,12 @@ const FIXTURE_ORDERS: Order[] = [
     },
     fulfillment: {
       fulfillmentStatus: "SHIPPED",
-      fulfilledBy: "AFN",
+      fulfilledBy: "AMAZON",
       fulfillmentServiceLevel: "Expedited",
       shipByWindow: { latestDateTime: "2026-11-22T18:29:59.000Z" },
       deliverByWindow: { latestDateTime: "2026-11-25T18:29:59.000Z" },
     },
-    programs: ["FBA", "PRIME"],
+    programs: ["PRIME"],
     proceeds: {
       grandTotal: { amount: "2499.00", currencyCode: "INR" },
     },
@@ -109,7 +109,7 @@ const FIXTURE_ORDERS: Order[] = [
         proceeds: {
           proceedsTotal: { amount: "2499.00", currencyCode: "INR" },
         },
-        programs: ["FBA"],
+        programs: ["SUBSCRIBE_AND_SAVE"],
       },
     ],
     packages: [
@@ -138,7 +138,7 @@ const FIXTURE_ORDERS: Order[] = [
     },
     fulfillment: {
       fulfillmentStatus: "CANCELLED",
-      fulfilledBy: "MFN",
+      fulfilledBy: "MERCHANT",
     },
     proceeds: {
       grandTotal: { amount: "0.00", currencyCode: "INR" },

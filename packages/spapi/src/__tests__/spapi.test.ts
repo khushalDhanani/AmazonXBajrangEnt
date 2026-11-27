@@ -6,6 +6,8 @@ import {
   loadSpApiConfig,
   LwaTokenClient,
   MOCK_ORDERS,
+  OPERATION_RATE_LIMITS,
+  ORDERS_INCLUDED_DATA_VALUES,
   searchOrdersResponseSchema,
   SpApiAuthError,
   SpApiError,
@@ -13,7 +15,9 @@ import {
   SpApiSchemaError,
   SpApiTimeoutError,
   SpApiValidationError,
+  syncOrders,
   TokenBucketRateLimiter,
+  type OrdersIncludedData,
   type SpApiConfig,
 } from "../index.js";
 
@@ -256,7 +260,7 @@ describe("SpApiHttpClient", () => {
       createdAfter: "2026-11-01T00:00:00.000Z",
       includedData: ["FULFILLMENT", "PACKAGES"],
       fulfillmentStatuses: ["UNSHIPPED", "SHIPPED"],
-      fulfilledBy: ["MFN"],
+      fulfilledBy: ["MERCHANT"],
     });
 
     await client.getOrder("408-1000001-1111111", {
@@ -271,7 +275,7 @@ describe("SpApiHttpClient", () => {
     expect(searchUrl.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
     expect(searchUrl.searchParams.get("includedData")).toBe("FULFILLMENT,PACKAGES");
     expect(searchUrl.searchParams.get("fulfillmentStatuses")).toBe("UNSHIPPED,SHIPPED");
-    expect(searchUrl.searchParams.get("fulfilledBy")).toBe("MFN");
+    expect(searchUrl.searchParams.get("fulfilledBy")).toBe("MERCHANT");
 
     for (const call of [fetchMock.mock.calls[1], fetchMock.mock.calls[2]]) {
       const headers = call?.[1]?.headers as Record<string, string>;
@@ -696,7 +700,7 @@ describe("searchOrders validation and mock pagination", () => {
       lastUpdatedAfter: "2026-11-20T00:00:00.000Z",
       lastUpdatedBefore: "2026-11-26T23:59:59.000Z",
       fulfillmentStatuses: ["CANCELLED"],
-      fulfilledBy: ["MFN"],
+      fulfilledBy: ["MERCHANT"],
     });
     expect(filtered.orders.length).toBeGreaterThan(0);
     expect(filtered.orders.every((o) => o.fulfillment?.fulfillmentStatus === "CANCELLED")).toBe(
@@ -737,13 +741,31 @@ describe("TokenBucketRateLimiter", () => {
       },
     });
 
+    // Operations without a verified limit use the default rule (1 rps, burst 5).
     for (let i = 0; i < 5; i += 1) {
-      await defaultLimiter.acquire("getOrder");
+      await defaultLimiter.acquire("operationWithoutVerifiedLimit");
     }
     expect(defaultSleeps).toEqual([]);
 
-    await defaultLimiter.acquire("getOrder");
+    await defaultLimiter.acquire("operationWithoutVerifiedLimit");
     expect(defaultSleeps).toEqual([1000]);
+
+    // getOrder uses its documented limit: burst 30, then one request per 2 seconds.
+    const getOrderSleeps: number[] = [];
+    let getOrderNow = 0;
+    const getOrderLimiter = new TokenBucketRateLimiter({
+      nowFn: () => getOrderNow,
+      sleepFn: async (ms) => {
+        getOrderSleeps.push(ms);
+        getOrderNow += ms;
+      },
+    });
+    for (let i = 0; i < 30; i += 1) {
+      await getOrderLimiter.acquire("getOrder");
+    }
+    expect(getOrderSleeps).toEqual([]);
+    await getOrderLimiter.acquire("getOrder");
+    expect(getOrderSleeps).toEqual([2000]);
   });
 });
 
@@ -840,5 +862,245 @@ describe("createSpApiLogger name option", () => {
       access_token: "[Redacted]",
     });
     expect(lines.join("\n")).not.toContain("SECRET_TOKEN_VALUE");
+  });
+});
+
+describe("Retries: 429 backoff with jitter and limited 5xx retries", () => {
+  it("backs off exponentially with jitter on 429 when there is no Retry-After header", async () => {
+    const sleeps: number[] = [];
+    const jitter = [0, 1, 0.5];
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}, { status: 429 }))
+      .mockResolvedValueOnce(jsonResponse({}, { status: 429 }))
+      .mockResolvedValueOnce(jsonResponse({}, { status: 429 }))
+      .mockResolvedValueOnce(jsonResponse({ orders: [] }));
+
+    const client = new SpApiHttpClient({
+      baseUrl: "https://sellingpartnerapi-eu.amazon.com",
+      userAgent: "SellerDashboard/0.1 (Language=TypeScript; Platform=Node)",
+      tokenProvider: { getAccessToken: async () => "Atza|token" },
+      fetchFn: fetchMock,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      randomFn: () => jitter.shift() ?? 0,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+
+    expect(await client.request("/orders/2026-01-01/orders")).toEqual({ orders: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    // base 250ms doubling per attempt, multiplied by a jitter factor in [0.5, 1].
+    expect(sleeps).toEqual([125, 500, 750]);
+  });
+
+  it("retries 5xx a limited number of times, then fails with the x-amzn-RequestId logged", async () => {
+    const { stream, getLines } = createMemoryLogStream();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () =>
+        jsonResponse(
+          { errors: [{ code: "InternalFailure", message: "We encountered an internal error." }] },
+          { status: 503, headers: { "x-amzn-RequestId": "req-503" } },
+        ),
+      );
+
+    const client = new SpApiHttpClient({
+      baseUrl: "https://sellingpartnerapi-eu.amazon.com",
+      userAgent: "SellerDashboard/0.1 (Language=TypeScript; Platform=Node)",
+      tokenProvider: { getAccessToken: async () => "Atza|token" },
+      fetchFn: fetchMock,
+      sleepFn: async () => undefined,
+      randomFn: () => 0.5,
+      maxAttempts: 3,
+      logger: createSpApiLogger({ level: "info", destination: stream }),
+    });
+
+    await expect(client.request("/orders/2026-01-01/orders")).rejects.toMatchObject({
+      name: "SpApiError",
+      status: 503,
+      requestId: "req-503",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const entries = getLines().map((line) => JSON.parse(line) as Record<string, unknown>);
+    const failures = entries.filter((entry) => entry.status === 503);
+    expect(failures).toHaveLength(3);
+    expect(failures.every((entry) => entry.requestId === "req-503")).toBe(true);
+    expect(entries.at(-1)?.msg).toBe("SP-API request failed");
+  });
+});
+
+describe("includedData and fulfilledBy follow the v2026-01-01 model", () => {
+  it("lists exactly the 11 includedData values from the OpenAPI model", () => {
+    expect([...ORDERS_INCLUDED_DATA_VALUES].sort()).toEqual(
+      [
+        "BUYER",
+        "CANCELLATION",
+        "EXPENSE",
+        "FULFILLMENT",
+        "FULFILLMENT_ORDERS",
+        "PACKAGES",
+        "PAYMENT",
+        "PROCEEDS",
+        "PROMOTION",
+        "RECIPIENT",
+        "TAX",
+      ].sort(),
+    );
+  });
+
+  it("rejects BUYER, RECIPIENT and unknown values before any HTTP request", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const client = createSpApiClient({
+      config: createLiveConfig(),
+      fetchFn: fetchMock,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+    const search = (includedData: string[]) =>
+      client.searchOrders({
+        marketplaceIds: ["A21TJRUUN4KGV"],
+        lastUpdatedAfter: "2026-11-01T00:00:00.000Z",
+        includedData: includedData as OrdersIncludedData[],
+      });
+
+    await expect(search(["BUYER"])).rejects.toThrow(/buyer personal data/);
+    await expect(search(["PACKAGES", "RECIPIENT"])).rejects.toThrow(/buyer personal data/);
+    await expect(search(["BUYER_INFO"])).rejects.toThrow(/Unknown includedData value/);
+    await expect(
+      client.getOrder("408-1000001-1111111", { includedData: ["RECIPIENT"] }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+    await expect(
+      client.searchOrders({
+        lastUpdatedAfter: "2026-11-01T00:00:00.000Z",
+        fulfilledBy: ["MFN"] as unknown as ["MERCHANT"],
+      }),
+    ).rejects.toThrow(/Unknown fulfilledBy value: MFN/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("registers the documented getOrder rate limit (0.5 rps, burst 30)", () => {
+    expect(OPERATION_RATE_LIMITS.searchOrders).toEqual({ ratePerSecond: 0.0056, burst: 20 });
+    expect(OPERATION_RATE_LIMITS.getOrder).toEqual({ ratePerSecond: 0.5, burst: 30 });
+  });
+
+  it("mock orders use only v2026-01-01 fulfilledBy and programs values", () => {
+    const orderPrograms = new Set([
+      "AMAZON_BAZAAR",
+      "AMAZON_BUSINESS",
+      "AMAZON_EASY_SHIP",
+      "AMAZON_HAUL",
+      "DELIVERY_BY_AMAZON",
+      "FBM_SHIP_PLUS",
+      "INVOICE_BY_AMAZON",
+      "IN_STORE_PICK_UP",
+      "PREMIUM",
+      "PREORDER",
+      "PRIME",
+    ]);
+    const itemPrograms = new Set(["TRANSPARENCY", "SUBSCRIBE_AND_SAVE"]);
+    for (const order of MOCK_ORDERS) {
+      expect(["MERCHANT", "AMAZON"]).toContain(order.fulfillment?.fulfilledBy);
+      for (const program of order.programs ?? []) expect(orderPrograms).toContain(program);
+      for (const item of order.orderItems) {
+        for (const program of item.programs ?? []) expect(itemPrograms).toContain(program);
+      }
+    }
+  });
+});
+
+describe("syncOrders over HTTP (mocked fetch, no real Amazon calls)", () => {
+  it("refreshes the LWA token once, follows paginationToken to the end and yields every order", async () => {
+    const searchUrls: URL[] = [];
+    let tokenCalls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        tokenCalls += 1;
+        return jsonResponse({ access_token: "Atza|sync-token", expires_in: 3600 });
+      }
+      expect(new Headers(init?.headers).get("x-amz-access-token")).toBe("Atza|sync-token");
+      searchUrls.push(url);
+      const page = url.searchParams.get("paginationToken");
+      if (page === null) {
+        return jsonResponse({
+          orders: MOCK_ORDERS.slice(0, 2),
+          pagination: { nextToken: "page-2" },
+        });
+      }
+      if (page === "page-2") {
+        return jsonResponse({
+          orders: MOCK_ORDERS.slice(2, 3),
+          pagination: { nextToken: "page-3" },
+        });
+      }
+      return jsonResponse({ orders: MOCK_ORDERS.slice(3, 4) });
+    });
+
+    const client = createSpApiClient({
+      config: createLiveConfig(),
+      fetchFn: fetchMock,
+      logger: createSpApiLogger({ level: "silent" }),
+      rateLimiter: { acquire: async () => undefined },
+    });
+
+    const orderIds: string[] = [];
+    for await (const order of syncOrders(client, {
+      since: "2026-11-01T00:00:00.000Z",
+      until: "2026-11-20T00:00:00.000Z",
+      marketplaceIds: ["A21TJRUUN4KGV"],
+      includedData: ["FULFILLMENT", "PACKAGES"],
+      maxResultsPerPage: 2,
+    })) {
+      orderIds.push(order.orderId);
+    }
+
+    expect(orderIds).toEqual(MOCK_ORDERS.slice(0, 4).map((order) => order.orderId));
+    expect(tokenCalls).toBe(1);
+    expect(searchUrls).toHaveLength(3);
+
+    const [first, second, third] = searchUrls;
+    expect(first?.pathname).toBe("/orders/2026-01-01/orders");
+    expect(first?.searchParams.get("lastUpdatedAfter")).toBe("2026-11-01T00:00:00.000Z");
+    expect(first?.searchParams.get("lastUpdatedBefore")).toBe("2026-11-20T00:00:00.000Z");
+    expect(first?.searchParams.has("createdAfter")).toBe(false);
+    expect(first?.searchParams.get("includedData")).toBe("FULFILLMENT,PACKAGES");
+    expect(first?.searchParams.get("maxResultsPerPage")).toBe("2");
+    for (const next of [second, third]) {
+      expect(next?.searchParams.get("lastUpdatedAfter")).toBe("2026-11-01T00:00:00.000Z");
+      expect(next?.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(next?.searchParams.has("maxResultsPerPage")).toBe(false);
+      expect(next?.searchParams.has("includedData")).toBe(false);
+    }
+    expect(third?.searchParams.get("paginationToken")).toBe("page-3");
+  });
+
+  it("requests basic info only when includedData is omitted, and needs a marketplace", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async (input) =>
+        String(input).startsWith("https://api.amazon.com/")
+          ? jsonResponse({ access_token: "Atza|t", expires_in: 3600 })
+          : jsonResponse({ orders: [] }),
+      );
+    const client = createSpApiClient({
+      config: createLiveConfig(),
+      fetchFn: fetchMock,
+      logger: createSpApiLogger({ level: "silent" }),
+      rateLimiter: { acquire: async () => undefined },
+    });
+
+    for await (const order of syncOrders(client, {
+      since: "2026-11-01T00:00:00.000Z",
+      marketplaceIds: ["A21TJRUUN4KGV"],
+    })) {
+      expect.fail(`unexpected order ${order.orderId}`);
+    }
+    const searchUrl = new URL(String(fetchMock.mock.calls.at(-1)?.[0]));
+    expect(searchUrl.searchParams.has("includedData")).toBe(false);
+
+    await expect(
+      syncOrders(client, { since: "2026-11-01T00:00:00.000Z", marketplaceIds: [] }).next(),
+    ).rejects.toThrow(/marketplaceIds/);
   });
 });

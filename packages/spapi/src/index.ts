@@ -45,11 +45,18 @@ export {
 export { LwaTokenClient, type LwaTokenClientOptions } from "./token-client.js";
 export {
   createSpApiClient,
+  FULFILLED_BY_VALUES,
+  ORDERS_INCLUDED_DATA_VALUES,
+  PII_INCLUDED_DATA,
   SpApiClient,
+  validateIncludedData,
   validateSearchOrdersParams,
+  type FulfilledBy,
   type GetOrderOptions,
+  type OrdersIncludedData,
   type SearchAllOrdersOptions,
   type SearchOrdersParams,
   type SpApiClientDependencies,
 } from "./client.js";
+export { syncOrders, type SyncOrdersOptions } from "./sync-orders.js";
 export { MOCK_ORDERS } from "./mock-data.js";
