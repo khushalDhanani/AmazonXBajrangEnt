@@ -1,4 +1,5 @@
 import { listOrderMarketplaces, listOrders, listOrdersSyncStatus } from "@amazonxbaj/db";
+import { Search } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
@@ -122,20 +123,26 @@ function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketp
       action="/orders"
       role="search"
       aria-label="Filter orders"
-      className="flex min-w-0 flex-wrap items-end gap-3 rounded-xl border bg-card p-3 shadow-xs"
+      className="flex min-w-0 flex-wrap items-end gap-2.5 rounded-xl border bg-card p-3 shadow-xs"
     >
-      <div className="grid w-full gap-1 sm:w-56">
+      <div className="grid w-full gap-1 sm:min-w-56 sm:flex-1">
         <label htmlFor="orders-search" className="text-caption font-medium">
           Search
         </label>
-        <Input
-          id="orders-search"
-          name="q"
-          type="search"
-          defaultValue={state.q ?? ""}
-          placeholder="Order ID, SKU or ASIN"
-          className="h-touch md:h-8"
-        />
+        <div className="relative">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            id="orders-search"
+            name="q"
+            type="search"
+            defaultValue={state.q ?? ""}
+            placeholder="Search order ID, SKU or ASIN"
+            className="h-touch pl-9 md:h-8"
+          />
+        </div>
       </div>
       <div className="grid gap-1">
         <label htmlFor="orders-from" className="text-caption font-medium">
@@ -307,7 +314,14 @@ export default async function OrdersPage({
             )}
           </ul>
         }
-        actions={<RefreshButton />}
+        actions={
+          <>
+            <span className="rounded-lg border bg-card px-3 py-1.5 text-body text-foreground-subtle">
+              Orders: <strong className="text-foreground">{list.total}</strong>
+            </span>
+            <RefreshButton />
+          </>
+        }
       />
 
       <OrderFilters state={state} marketplaces={marketplaces} />

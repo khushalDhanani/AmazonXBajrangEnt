@@ -20,7 +20,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { getDb } from "@/server/db";
 
 export const metadata: Metadata = { title: "Order · Amazon India Seller Dashboard" };
@@ -47,11 +46,9 @@ function Section({
   children: ReactNode;
 }) {
   return (
-    <Card size="sm" className={cn("gap-2", className)}>
+    <Card size="sm" className={className}>
       <CardHeader>
-        <CardTitle className="text-caption font-semibold tracking-wide text-muted-foreground uppercase">
-          {title}
-        </CardTitle>
+        <CardTitle className="text-lead">{title}</CardTitle>
       </CardHeader>
       <CardContent className="text-body">{children}</CardContent>
     </Card>
@@ -60,11 +57,11 @@ function Section({
 
 function Fields({ entries }: { entries: [string, ReactNode][] }) {
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
       {entries.map(([label, value]) => (
         <div key={label} className="min-w-0">
-          <dt className="text-caption text-muted-foreground">{label}</dt>
-          <dd className="break-words">{value}</dd>
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="font-medium break-words">{value}</dd>
         </div>
       ))}
     </dl>
@@ -203,7 +200,7 @@ export default async function OrderDetailPage({
               </TableHeader>
               <TableBody>
                 {order.items.map((item) => (
-                  <TableRow key={item.id} className="h-10">
+                  <TableRow key={item.id}>
                     <TableCell className="font-mono">{formatText(item.sku)}</TableCell>
                     <TableCell className="font-mono">{formatText(item.asin)}</TableCell>
                     <TableCell className="max-w-96 truncate" title={item.title ?? undefined}>
@@ -246,7 +243,7 @@ export default async function OrderDetailPage({
               </TableHeader>
               <TableBody>
                 {order.proceedsLines.map((line) => (
-                  <TableRow key={line.id} className="h-10">
+                  <TableRow key={line.id}>
                     <TableCell className="font-mono">
                       {itemLabel(order, line.orderItemId)}
                     </TableCell>
@@ -280,7 +277,7 @@ export default async function OrderDetailPage({
               </TableHeader>
               <TableBody>
                 {order.packages.map((pkg) => (
-                  <TableRow key={pkg.id} className="h-10">
+                  <TableRow key={pkg.id}>
                     <TableCell className="font-mono">{pkg.packageReferenceId}</TableCell>
                     <TableCell>{formatText(pkg.carrier)}</TableCell>
                     <TableCell className="font-mono">{formatText(pkg.trackingNumber)}</TableCell>

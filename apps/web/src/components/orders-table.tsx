@@ -209,8 +209,8 @@ export function OrdersTable({
         </TableHeader>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={row.id} className="h-10">
-              <TableCell className="font-mono">
+            <TableRow key={row.id}>
+              <TableCell className="font-mono text-caption font-semibold">
                 <Link
                   href={`/orders/${row.id}`}
                   className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

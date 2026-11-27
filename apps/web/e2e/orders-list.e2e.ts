@@ -213,4 +213,19 @@ test.describe("orders list (synthetic test fixtures)", () => {
     const after = (await header.boundingBox())?.y ?? -1;
     expect(Math.abs(after - before)).toBeLessThan(2);
   });
+
+  test("uses the dense type scale: 12px nav, buttons and table cells, 11px badges", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    const fontSize = (locator: ReturnType<Page["getByRole"]>) =>
+      locator.evaluate((element) => getComputedStyle(element).fontSize);
+
+    const nav = page.getByRole("navigation", { name: "Main" });
+    expect(await fontSize(nav.getByRole("link", { name: "Orders" }))).toBe("12px");
+    expect(await fontSize(page.getByRole("button", { name: "Refresh" }))).toBe("12px");
+    expect(await fontSize(page.getByRole("table").getByRole("cell").nth(1))).toBe("12px");
+    const badge = page.getByRole("table").getByText("Shipped", { exact: true }).first();
+    expect(await badge.evaluate((element) => getComputedStyle(element).fontSize)).toBe("11px");
+  });
 });

@@ -15,6 +15,11 @@ const eslintConfig = defineConfig([
         {
           paths: [
             {
+              name: "cn",
+              message:
+                'Import cn from "@/lib/utils": it knows the project type scale (text-body, text-caption, ...).',
+            },
+            {
               name: "@amazonxbaj/spapi",
               message:
                 "@amazonxbaj/spapi is server-only and may only be imported from apps/web/src/server/** or app/api/**.",

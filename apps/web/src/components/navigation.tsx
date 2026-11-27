@@ -8,6 +8,7 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
+  ReceiptIndianRupee,
   Settings,
   Truck,
   Wallet,
@@ -38,13 +39,22 @@ const NAV_ITEMS: readonly NavItem[] = [
 ];
 
 const PRODUCT_NAME = "Seller Dashboard";
+const PRODUCT_TAGLINE = "Amazon India";
+
+function BrandMark() {
+  return (
+    <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+      <ReceiptIndianRupee aria-hidden="true" className="size-5" />
+    </div>
+  );
+}
 
 function isActive(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 }
 
 const itemClass =
-  "flex h-touch items-center gap-3 rounded-md px-3 text-body font-medium md:h-9 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+  "flex h-touch items-center gap-2.5 rounded-lg px-3 text-body font-medium transition-colors md:h-8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
 function NavList({
   collapsed = false,
@@ -92,7 +102,7 @@ function NavList({
               itemClass,
               "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
               active &&
-                "bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground",
+                "bg-primary text-primary-foreground shadow-2xs hover:bg-primary hover:text-primary-foreground",
               collapsed && "justify-center px-0",
             )}
           >
@@ -125,19 +135,21 @@ export function SidebarNav() {
   return (
     <aside
       className={cn(
-        "sticky top-0 hidden h-svh shrink-0 flex-col gap-4 border-r bg-card p-3 md:flex",
+        "sticky top-0 hidden h-svh shrink-0 flex-col border-r bg-card md:flex",
         collapsed ? "w-16" : "w-60",
       )}
     >
       <div
         className={cn(
-          "flex h-9 items-center",
-          collapsed ? "justify-center" : "justify-between pl-3",
+          "flex gap-2.5 border-b px-3 py-3",
+          collapsed ? "flex-col items-center" : "items-center",
         )}
       >
-        <span className={cn("text-body font-semibold", collapsed && "sr-only")}>
-          {PRODUCT_NAME}
-        </span>
+        <BrandMark />
+        <div className={cn("min-w-0 flex-1", collapsed && "sr-only")}>
+          <div className="text-lead font-bold tracking-tight">{PRODUCT_NAME}</div>
+          <div className="text-caption font-medium text-muted-foreground">{PRODUCT_TAGLINE}</div>
+        </div>
         <Button
           variant="ghost"
           size="icon"
@@ -149,7 +161,7 @@ export function SidebarNav() {
           <span className="sr-only">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</span>
         </Button>
       </div>
-      <nav id="sidebar-navigation" aria-label="Main">
+      <nav id="sidebar-navigation" aria-label="Main" className="p-3">
         <NavList collapsed={collapsed} />
       </nav>
     </aside>
@@ -168,9 +180,10 @@ export function MobileNav() {
           <span className="sr-only">Open navigation</span>
         </Button>
       </SheetTrigger>
-      <SheetContent side="left" className="w-72 gap-2 p-3">
-        <SheetHeader className="px-3 py-2">
-          <SheetTitle>{PRODUCT_NAME}</SheetTitle>
+      <SheetContent side="left" className="w-60 gap-2 p-3">
+        <SheetHeader className="flex-row items-center gap-2.5 px-1 py-2">
+          <BrandMark />
+          <SheetTitle className="text-lead font-bold tracking-tight">{PRODUCT_NAME}</SheetTitle>
         </SheetHeader>
         <nav aria-label="Main">
           <NavList onNavigate={() => setOpen(false)} />

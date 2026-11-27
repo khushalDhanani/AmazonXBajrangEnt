@@ -15,14 +15,16 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-col items-center gap-3 rounded-xl border border-status-danger-border bg-status-danger-bg px-gutter py-10 text-center text-status-danger-fg"
+      className="flex flex-col gap-3 rounded-xl border border-status-danger-border bg-status-danger-bg p-3 text-status-danger-fg shadow-xs sm:flex-row sm:items-center sm:justify-between"
     >
-      <CircleAlert aria-hidden="true" className="size-8" />
-      <div className="space-y-1">
-        <p className="text-title font-semibold">{title}</p>
-        <div className="mx-auto max-w-prose text-body">{message}</div>
+      <div className="flex items-start gap-2">
+        <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        <div className="space-y-0.5">
+          <p className="text-body font-semibold">{title}</p>
+          <div className="text-body">{message}</div>
+        </div>
       </div>
-      <Button variant="outline" onClick={onRetry} className="h-11 md:h-8">
+      <Button variant="outline" onClick={onRetry} className="h-touch shrink-0 md:h-8">
         <RotateCw aria-hidden="true" />
         Try again
       </Button>

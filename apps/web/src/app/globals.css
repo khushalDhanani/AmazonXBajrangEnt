@@ -27,6 +27,7 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-foreground-subtle: var(--foreground-subtle);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
@@ -62,6 +63,7 @@
   --color-chart-axis: var(--chart-axis);
 
   /* Shadow scale: very light, as in the reference (cards use shadow-xs). */
+  --shadow-2xs: 0 1px 0 0 var(--shadow-color);
   --shadow-xs: 0 1px 2px 0 var(--shadow-color);
   --shadow-sm: 0 1px 3px 0 var(--shadow-color), 0 1px 2px -1px var(--shadow-color);
   --shadow-md: 0 4px 6px -1px var(--shadow-color), 0 2px 4px -2px var(--shadow-color);
@@ -117,6 +119,9 @@
   --secondary-foreground: oklch(0.208 0.042 265.755);
   --muted: oklch(0.968 0.007 247.896); /* slate-100 */
   --muted-foreground: oklch(0.446 0.043 257.281); /* slate-600 */
+  --foreground-subtle: oklch(
+    0.372 0.044 257.287
+  ); /* slate-700: table cells, outline/ghost buttons */
   --accent: oklch(0.968 0.007 247.896); /* slate-100, hover surface */
   --accent-foreground: oklch(0.208 0.042 265.755);
   --destructive: oklch(0.586 0.253 17.585); /* rose-600 */
@@ -165,6 +170,7 @@
   --secondary-foreground: oklch(0.984 0.003 247.858);
   --muted: oklch(0.279 0.041 260.031); /* slate-800 */
   --muted-foreground: oklch(0.704 0.04 256.788); /* slate-400 */
+  --foreground-subtle: oklch(0.869 0.022 252.894); /* slate-300 */
   --accent: oklch(0.279 0.041 260.031); /* slate-800 */
   --accent-foreground: oklch(0.984 0.003 247.858);
   --destructive: oklch(0.712 0.194 13.428); /* rose-400 */

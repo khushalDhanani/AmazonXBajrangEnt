@@ -71,6 +71,7 @@ const COLOUR_TOKENS: { name: string; className: string }[] = [
   { name: "card", className: "bg-card" },
   { name: "muted", className: "bg-muted" },
   { name: "muted-foreground", className: "bg-muted-foreground" },
+  { name: "foreground-subtle", className: "bg-foreground-subtle" },
   { name: "primary", className: "bg-primary" },
   { name: "primary-foreground", className: "bg-primary-foreground" },
   { name: "secondary", className: "bg-secondary" },
