@@ -546,6 +546,7 @@ When a change touches a route, the app shell or a user flow, E2E covers:
 - Tests are independent and deterministic: fixed data, no reliance on test order, and an injected or controlled clock for time-relative output such as ship-by deadlines.
 - Do not use automatic retries to hide flaky tests. A flaky test is a bug: report it and fix it.
 - Confirm every new E2E test fails when the behaviour it covers is broken, before relying on it.
+- Break the behaviour in an isolated copy (`git worktree`), never in the working tree while a dev server is running: it hot-reloads the broken code into the developer's app.
 
 ## Running and reporting
 
