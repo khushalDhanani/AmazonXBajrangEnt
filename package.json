@@ -11,6 +11,7 @@
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r --if-present test",
+    "e2e": "pnpm --filter @amazonxbaj/web build && pnpm --filter @amazonxbaj/web e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:generate": "pnpm --filter @amazonxbaj/db db:generate",

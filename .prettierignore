@@ -7,3 +7,6 @@ coverage/
 packages/db/drizzle/
 pnpm-lock.yaml
 next-env.d.ts
+apps/web/test-results/
+apps/web/playwright-report/
+apps/web/blob-report/

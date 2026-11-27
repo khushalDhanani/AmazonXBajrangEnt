@@ -1,0 +1,134 @@
+/**
+ * E2E server harness, started by Playwright's `webServer` (see playwright.config.ts).
+ *
+ * 1. Creates a disposable, migrated PostgreSQL database (createTestDatabase).
+ * 2. Fills it through the existing scripts with SPAPI_MODE=mock (never Amazon).
+ * 3. Runs the production build with `next start` on the given port.
+ * 4. On SIGTERM/SIGINT stops only its own `next start` child (by PID) and drops the database.
+ *
+ * Modes: `seeded` (seller account + mock orders sync), `empty` (seller account, no orders),
+ * `db-error` (DATABASE_URL points at a database that no longer exists).
+ * Connection strings are never printed.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
+
+type Mode = "seeded" | "empty" | "db-error";
+
+const WEB_DIR = path.resolve(import.meta.dirname, "../..");
+const REPO_ROOT = path.resolve(WEB_DIR, "../..");
+const MODES: readonly Mode[] = ["seeded", "empty", "db-error"];
+
+/** Fixed E2E environment: mock SP-API only, a non-India server timezone, and a backfill wide
+ * enough to always include the fixed-date mock orders. */
+const E2E_ENV = {
+  SPAPI_MODE: "mock",
+  TZ: "UTC",
+  SELLER_NAME: "E2E store",
+  SYNC_BACKFILL_DAYS: "36500",
+} as const;
+
+function argument(name: string): string {
+  const prefix = `--${name}=`;
+  const value = process.argv.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+  if (!value) {
+    throw new Error(`Missing ${prefix}<value>`);
+  }
+  return value;
+}
+
+function parseMode(value: string): Mode {
+  const mode = MODES.find((candidate) => candidate === value);
+  if (!mode) {
+    throw new Error(`Unknown mode "${value}"; expected one of ${MODES.join(", ")}`);
+  }
+  return mode;
+}
+
+function runScript(args: string[], databaseUrl: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // shell: true so the pnpm launcher works however it is installed; args are fixed constants.
+    const child = spawn("pnpm", args, {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ...E2E_ENV, DATABASE_URL: databaseUrl },
+      stdio: ["ignore", "ignore", "inherit"],
+      shell: true,
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`pnpm ${args.join(" ")} exited with code ${String(code)}`));
+    });
+  });
+}
+
+async function main(): Promise<void> {
+  const mode = parseMode(argument("mode"));
+  const port = argument("port");
+
+  if (!existsSync(path.join(WEB_DIR, ".next", "BUILD_ID"))) {
+    throw new Error("No production build found. Run `pnpm --filter @amazonxbaj/web build` first.");
+  }
+
+  let database: TestDatabase | null = await createTestDatabase();
+  const databaseUrl = database.connectionString;
+
+  let server: ChildProcess | null = null;
+  let stopping = false;
+
+  async function stop(exitCode: number): Promise<void> {
+    if (stopping) return;
+    stopping = true;
+    if (server && server.exitCode === null && server.pid !== undefined) {
+      const exited = new Promise((resolve) => server?.once("exit", resolve));
+      server.kill("SIGTERM");
+      await exited;
+    }
+    if (database) {
+      await database.drop();
+      database = null;
+    }
+    process.exit(exitCode);
+  }
+
+  process.once("SIGTERM", () => void stop(0));
+  process.once("SIGINT", () => void stop(0));
+
+  try {
+    if (mode === "db-error") {
+      // Keep the (now dropped) database's URL: the server is up but every query fails.
+      await database.drop();
+      database = null;
+    } else {
+      await runScript(["db:seed"], databaseUrl);
+      if (mode === "seeded") {
+        await runScript(["--filter", "@amazonxbaj/worker", "sync:once"], databaseUrl);
+      }
+    }
+
+    server = spawn(path.join(WEB_DIR, "node_modules", ".bin", "next"), ["start", "--port", port], {
+      cwd: WEB_DIR,
+      env: { ...process.env, ...E2E_ENV, DATABASE_URL: databaseUrl },
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    server.once("exit", (code) => {
+      if (!stopping) {
+        console.error(`next start (${mode}) exited unexpectedly with code ${String(code)}`);
+        void stop(1);
+      }
+    });
+    console.log(`E2E server (${mode}) starting on port ${port}`);
+  } catch (error: unknown) {
+    console.error(
+      `E2E server (${mode}) failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    await stop(1);
+  }
+}
+
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

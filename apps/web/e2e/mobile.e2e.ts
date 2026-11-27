@@ -1,0 +1,65 @@
+import { expect, test } from "@playwright/test";
+import { expectNoPageHorizontalScroll, tabTo } from "./support/helpers";
+
+const MIN_TOUCH_TARGET = 44;
+
+test.describe("360px wide screen", () => {
+  test("pages never scroll sideways; wide tables scroll inside their own container", async ({
+    page,
+  }) => {
+    for (const path of ["/", "/orders"]) {
+      await page.goto(path);
+      await expectNoPageHorizontalScroll(page);
+    }
+
+    const table = page.getByRole("table");
+    const scrollsInside = await table.evaluate((element) => {
+      const container = element.parentElement;
+      return container !== null && container.scrollWidth > container.clientWidth;
+    });
+    expect(scrollsInside, "orders table should scroll inside its container").toBe(true);
+
+    await page.getByRole("table").getByRole("link").first().click();
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expectNoPageHorizontalScroll(page);
+  });
+
+  test("the sidebar is replaced by a drawer that works with the keyboard", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeHidden();
+
+    const openNav = page.getByRole("button", { name: "Open navigation" });
+    await tabTo(page, openNav);
+    await page.keyboard.press("Enter");
+
+    const drawer = page.getByRole("dialog", { name: "Seller Dashboard" });
+    await expect(drawer).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(openNav).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(drawer).toBeVisible();
+    const ordersLink = drawer.getByRole("link", { name: "Orders" });
+    await tabTo(page, ordersLink);
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/orders$/);
+    await expect(drawer).toBeHidden();
+  });
+
+  test("shell controls are at least 44px touch targets", async ({ page }) => {
+    await page.goto("/");
+    for (const name of ["Open navigation", "Change theme"]) {
+      const box = await page.getByRole("button", { name }).boundingBox();
+      expect(box?.width ?? 0, `${name} width`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
+      expect(box?.height ?? 0, `${name} height`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
+    }
+
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    const drawer = page.getByRole("dialog", { name: "Seller Dashboard" });
+    for (const link of await drawer.getByRole("link").all()) {
+      const box = await link.boundingBox();
+      expect(box?.height ?? 0).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
+    }
+  });
+});

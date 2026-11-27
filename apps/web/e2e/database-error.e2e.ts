@@ -1,0 +1,31 @@
+import { expect, test } from "@playwright/test";
+
+test.describe("database unavailable", () => {
+  test("Orders shows the error state with a retry action and no internal details", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("Check that the database is running, then try again.");
+
+    const retry = alert.getByRole("button", { name: "Try again" });
+    await expect(retry).toBeVisible();
+    await retry.click();
+    // The database is still missing, so the page must stay on the error state, not crash.
+    await expect(
+      page.getByRole("alert").filter({ hasText: "This page couldn't load" }),
+    ).toBeVisible();
+
+    const text = (await page.getByRole("main").textContent()) ?? "";
+    for (const leak of ["postgres", "amazonxbaj_test", "ECONNREFUSED", "does not exist"]) {
+      expect(text, `error UI leaks "${leak}"`).not.toContain(leak);
+    }
+  });
+
+  test("pages that do not need the database still work", async ({ page }) => {
+    const response = await page.goto("/");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+  });
+});

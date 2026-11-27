@@ -54,7 +54,17 @@ Amazon India (amazon.in) seller dashboard: orders, shipping, fees, GST/TCS. pnpm
 - Keep changes minimal, focused and maintainable.
 - Ask before expanding scope.
 
-## 4. Mandatory Implementation Workflow
+## 4. Requirement Traceability Policy (strict)
+
+- Before writing code, turn the request and any reference material into a numbered checklist: one line per numbered point, per named file or component, and per listed value (colour, size, variant, status, command, test case).
+- A reference that names a file or component (for example "badge.tsx has status colours") is satisfied only when that file or component has the feature. Similar behaviour in a different component does not count.
+- Every checklist item ends in exactly one state: done (with `file:line`), deviated (reason and the user's approval), or not done (reason). No item may be left unaccounted for.
+- When the request conflicts with an earlier spec, AGENTS.md or STANDARDS.md, list each conflict and ask before implementing. Never resolve it silently.
+- Verify every checklist item against the actual files, never from memory. Searches must tolerate formatter line breaks; confirm any "missing" result by reading the file before reporting it.
+- After a mechanical replacement (sed, codemod, find-and-replace), search for every remaining form of the pattern, not only the forms you replaced (for example all Tailwind text sizes: `text-xs`, `text-sm`, `text-base`, `text-lg`, `text-xl`, `text-[...]`).
+- Never write "complete", "matches the reference" or "nothing is missing" unless the full checklist was verified in this task. The final report includes the checklist with each item's state.
+
+## 5. Mandatory Implementation Workflow
 
 Follow this workflow for every code task:
 
@@ -175,6 +185,8 @@ Follow this workflow for every code task:
 - Do not assume services are running.
 - Verify service availability when the task requires interacting with them.
 - Do not start, stop, reset or destroy services unless the task requires it.
+- Never stop processes by name or pattern (`pkill`, `killall`, `pkill -f`). Stop only processes you started, by their PID.
+- Before starting a server, check that its port is free. If it is in use (the user may be running `pnpm dev`), use another port and leave the existing process alone.
 
 # Commands
 
@@ -194,6 +206,7 @@ Use pnpm only.
 - `pnpm db:migrate`: apply Drizzle migrations to Postgres.
 - `pnpm db:seed`: create one seller account named from `SELLER_NAME` (default "My store") if it does not exist.
 - `pnpm --filter @amazonxbaj/worker sync:once`: run one orders sync for all seller accounts, then exit.
+- `pnpm e2e`: build the web app, then run the Playwright E2E suite against disposable databases (mock SP-API only).
 
 Do not assume a command exists. Verify package scripts before using unfamiliar commands.
 
@@ -425,6 +438,9 @@ For changes to `packages/shared` or code used by multiple apps:
 - Display money only through `formatINR` and dates only through `formatDateTime` (`apps/web/src/lib/format.ts`).
 - Always show a status as text plus colour (use `StatusBadge`), never colour alone.
 - Add a new component only when the existing ones don't fit.
+- Use only the token type scale (`text-caption`, `text-body`, `text-lead`, `text-title`, `text-heading`, `text-display`). Never use Tailwind's default text sizes (`text-xs` … `text-9xl`) or arbitrary sizes (`text-[11px]`), including in `components/ui`. The one exception is the mobile `text-base` on `ui/input.tsx`, which stops iOS from zooming in on focus.
+- Status badges and pills use only the `Badge` tone variants (`success`, `warning`, `danger`, `info`, `neutral`) in `components/ui/badge.tsx`. Never rebuild a badge from `status-*` classes. Other status surfaces (error panels, indicator dots, warning text) may use the `status-*` tokens directly.
+- Every new colour, size, radius or shadow is a token in `globals.css` first, and must pass WCAG AA text contrast (4.5:1) in both light and dark themes before use.
 
 # Error Handling
 
@@ -451,6 +467,55 @@ For changes to `packages/shared` or code used by multiple apps:
 - Do not claim tests passed unless they were actually run.
 - Investigate test failures.
 - Clearly report skipped tests.
+
+# E2E Testing Policy
+
+End-to-end (E2E) tests drive the running web app in a real browser against a real PostgreSQL database filled by the mock orders sync.
+
+## Status and tooling
+
+- The runner is Playwright (`@playwright/test`, dev dependency of `apps/web`), with Chromium only. Adding browsers or another runner is a dependency change: ask first.
+- Run everything with `pnpm e2e` (builds the web app, then runs `playwright test`). CI runs the same command in the `e2e` job, with a PostgreSQL 16 service on port 5433.
+- `apps/web/playwright.config.ts` starts one server per data state on dedicated ports: 3101 (seeded with the mock sync), 3102 (empty: seller account, no orders), 3103 (database unavailable). Each server is started by `apps/web/e2e/support/serve.ts`, which creates and drops its own database. This harness runs as TypeScript directly under Node, so it needs Node 22.18 or later; `.nvmrc` pins the project version.
+- Projects: `desktop` (1280×800), `mobile-360` (360×740), `empty-database` and `database-error`. A new test file must be added to a project's `testMatch`, or it will not run.
+- HTTP checks (`curl` status codes, rendered HTML) are reported as "HTTP smoke checks", never as E2E tests.
+- E2E tests live in `apps/web/e2e/`, and their files end in `.e2e.ts`. They must not match Vitest's `*.test.*` or `*.spec.*` patterns, and must be excluded from the Vitest run, `tsc` build output and the Next.js build.
+
+## Safety
+
+- Run E2E with `SPAPI_MODE=mock` set explicitly in the command. Never rely on `.env` for the mode, and never use sandbox or live mode.
+- E2E tests never call Amazon. Data comes only from the mock client through the existing `pnpm db:seed` and `pnpm --filter @amazonxbaj/worker sync:once` scripts, or from synthetic fixtures.
+- Use a disposable database for every run (the `createTestDatabase` pattern from `@amazonxbaj/db/testing`), migrated through the existing workflow and dropped afterwards. Never run E2E against the developer database.
+- Never read or print `.env`. Pass the variables a run needs explicitly in the E2E command.
+- Start the app on a free, dedicated port. Never reuse, attach to or stop a developer's running server. Stop only the processes the run started, by PID.
+- No real buyer data in fixtures, assertions, screenshots, videos or traces. Test artefacts are git-ignored, never committed, and must not contain tokens, credentials or connection strings.
+
+## What E2E must cover
+
+When a change touches a route, the app shell or a user flow, E2E covers:
+
+- Every route in the `(app)` group renders with the expected status. `/design` must return 404 from a production build.
+- Critical flows: navigating from the Dashboard to Orders, and from the orders list to an order detail; the disabled navigation items are not links.
+- Loading, empty, error and not-found states, including the retry action on the error state.
+- Missing money shows as "Not available", never as `₹0.00`. Status always appears as text, not colour alone.
+- Timestamps display in Asia/Kolkata while the run uses a non-India machine timezone (for example `TZ=UTC`).
+- Keyboard use: the skip link, sidebar and drawer navigation, theme menu and dialogs work without a mouse, with visible focus.
+- A 360px-wide viewport (no horizontal page scroll; tables scroll inside their own container) and a desktop viewport.
+- Both light and dark themes.
+
+## Test quality
+
+- Select elements by role, label or visible text. Never by CSS class, generated ID or DOM position.
+- Never use fixed sleeps. Wait for a condition (an element, a URL, a network response).
+- Tests are independent and deterministic: fixed data, no reliance on test order, and an injected or controlled clock for time-relative output such as ship-by deadlines.
+- Do not use automatic retries to hide flaky tests. A flaky test is a bug: report it and fix it.
+- Confirm every new E2E test fails when the behaviour it covers is broken, before relying on it.
+
+## Running and reporting
+
+- Run E2E against a production build (`pnpm build`, then `next start`), not only against `next dev`.
+- Report the exact command, the pass, fail and skip counts, and the browser and viewport used.
+- If E2E could not run (no runner installed, PostgreSQL unavailable, port conflict), say so and why. Never mark it as passed.
 
 # Not Confirmed Yet — Do Not Guess
 
@@ -502,6 +567,11 @@ Before declaring any task complete, verify:
 - [ ] Actual command results were verified.
 - [ ] Diff was reviewed.
 - [ ] Failures and unresolved issues were reported honestly.
+- [ ] Every request and reference item is on the checklist and marked done (`file:line`), deviated (approved) or not done (reason).
+- [ ] Every checklist item was verified against the files in this task, not from memory.
+- [ ] `git status` was checked right before the final report, and any changes made outside the task (such as commits during the task) were reported.
+- [ ] No process was stopped that the task did not start.
+- [ ] For changes to routes, the shell or user flows: E2E was run and reported per the E2E Testing Policy, or reported as not run with the reason.
 
 # Restricted
 
