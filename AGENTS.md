@@ -421,6 +421,10 @@ For changes to `packages/shared` or code used by multiple apps:
 - Reuse existing components where appropriate.
 - Do not create duplicate components for existing functionality.
 - Ensure new UI is consistent with the existing application.
+- Style only with the design tokens in `apps/web/src/app/globals.css` and the components in `apps/web/src/components/ui`. Never hardcode colours (hex, rgb, oklch or Tailwind palette classes such as `bg-zinc-50`) in components.
+- Display money only through `formatINR` and dates only through `formatDateTime` (`apps/web/src/lib/format.ts`).
+- Always show a status as text plus colour (use `StatusBadge`), never colour alone.
+- Add a new component only when the existing ones don't fit.
 
 # Error Handling
 
