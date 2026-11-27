@@ -1,7 +1,7 @@
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import type { Database } from "./db.js";
-import { syncState, type SyncStream } from "./schema.js";
+import type { Database } from "./db.ts";
+import { syncState, type SyncStream } from "./schema.ts";
 
 export interface SyncLease {
   cursorTime: Date | null;

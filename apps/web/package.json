@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@amazonxbaj/db": "workspace:*",
     "@amazonxbaj/shared": "workspace:*",
     "next": "^16.4.6",
     "react": "^19.3.1",

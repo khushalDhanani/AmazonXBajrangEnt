@@ -9,8 +9,8 @@ import {
   renewLease,
   sellerAccounts,
   syncState,
-} from "../index.js";
-import { createTestDatabase, type TestDatabase } from "../testing.js";
+} from "../index.ts";
+import { createTestDatabase, type TestDatabase } from "../testing.ts";
 
 let testDb: TestDatabase | null = null;
 let skipReason: string | null = null;

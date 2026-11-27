@@ -13,8 +13,8 @@ import {
   sellerAccounts,
   syncState,
   toMinorUnits,
-} from "../index.js";
-import { createTestDatabase, type TestDatabase } from "../testing.js";
+} from "../index.ts";
+import { createTestDatabase, type TestDatabase } from "../testing.ts";
 
 const FIXTURE_ORDERS: Order[] = [
   {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { Database } from "./db.js";
-import { rawPayloads } from "./schema.js";
+import type { Database } from "./db.ts";
+import { rawPayloads } from "./schema.ts";
 
 const PII_KEYS = new Set(["buyer", "recipient"]);
 

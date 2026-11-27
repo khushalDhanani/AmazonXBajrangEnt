@@ -1,5 +1,5 @@
-import { createDb } from "./db.js";
-import { ensureSellerAccount } from "./seller-accounts.js";
+import { createDb } from "./db.ts";
+import { ensureSellerAccount } from "./seller-accounts.ts";
 
 const DEFAULT_SELLER_NAME = "My store";
 

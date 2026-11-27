@@ -1,8 +1,8 @@
 import type { Order, ProceedsBreakdown } from "@amazonxbaj/shared";
 import { and, eq } from "drizzle-orm";
-import type { Database } from "./db.js";
-import { toMinorUnits } from "./money.js";
-import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.js";
+import type { Database } from "./db.ts";
+import { toMinorUnits } from "./money.ts";
+import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.ts";
 
 export interface SaveOrderResult {
   saved: boolean;

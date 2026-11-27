@@ -1,6 +1,7 @@
 "use client";
 
 import type { HealthResponse, HealthStatus } from "@amazonxbaj/shared";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 
 export default function HomePage() {
@@ -39,6 +40,9 @@ export default function HomePage() {
         <p className="mt-3 font-mono text-sm">
           {status === "checking" ? "API: checking..." : `API: ${status}`}
         </p>
+        <Link href="/orders" className="mt-4 inline-block text-sm text-blue-700 hover:underline">
+          View orders →
+        </Link>
       </div>
     </main>
   );

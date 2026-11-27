@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
-import type { Database } from "./db.js";
-import { sellerAccounts } from "./schema.js";
+import type { Database } from "./db.ts";
+import { sellerAccounts } from "./schema.ts";
 
 export interface SellerAccountRef {
   id: string;

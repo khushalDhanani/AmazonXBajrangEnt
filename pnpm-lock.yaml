@@ -203,6 +203,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@amazonxbaj/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@amazonxbaj/shared':
         specifier: workspace:*
         version: link:../../packages/shared

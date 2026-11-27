@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
-import { createDb, type Database } from "./db.js";
-import { runMigrations } from "./migrate.js";
+import { createDb, type Database } from "./db.ts";
+import { runMigrations } from "./migrate.ts";
 
 const DEFAULT_TEST_BASE_URL = "postgresql://postgres:postgres@localhost:5433/seller_dashboard";
 
