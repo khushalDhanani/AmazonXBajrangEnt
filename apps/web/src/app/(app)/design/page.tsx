@@ -72,17 +72,27 @@ const COLOUR_TOKENS: { name: string; className: string }[] = [
   { name: "card", className: "bg-card" },
   { name: "muted", className: "bg-muted" },
   { name: "muted-foreground", className: "bg-muted-foreground" },
-  { name: "primary (accent)", className: "bg-primary" },
+  { name: "primary", className: "bg-primary" },
   { name: "primary-foreground", className: "bg-primary-foreground" },
   { name: "secondary", className: "bg-secondary" },
   { name: "destructive", className: "bg-destructive" },
   { name: "border", className: "bg-border" },
   { name: "input", className: "bg-input" },
-  { name: "ring", className: "bg-ring" },
+  { name: "ring (focus)", className: "bg-ring" },
   { name: "overlay", className: "bg-overlay" },
 ];
 
 const TONES: StatusTone[] = ["success", "warning", "danger", "info", "neutral"];
+
+const CHART_TOKENS: { name: string; className: string }[] = [
+  { name: "chart-primary", className: "bg-chart-primary" },
+  { name: "chart-positive", className: "bg-chart-positive" },
+  { name: "chart-secondary", className: "bg-chart-secondary" },
+  { name: "chart-payout", className: "bg-chart-payout" },
+  { name: "chart-muted", className: "bg-chart-muted" },
+  { name: "chart-grid", className: "bg-chart-grid" },
+  { name: "chart-axis", className: "bg-chart-axis" },
+];
 
 const TYPE_SCALE: { name: string; className: string }[] = [
   { name: "display", className: "text-display font-semibold" },
@@ -128,7 +138,7 @@ function GuideSection({ title, children }: { title: string; children: ReactNode 
 
 function ThemePreview({ theme }: { theme: "light" | "dark" }) {
   return (
-    <div className={`${theme} space-y-4 rounded-lg border bg-background p-gutter text-foreground`}>
+    <div className={`${theme} space-y-4 rounded-xl border bg-background p-gutter text-foreground`}>
       <p className="text-body font-semibold capitalize">{theme} theme</p>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {COLOUR_TOKENS.map((token) => (
@@ -146,6 +156,14 @@ function ThemePreview({ theme }: { theme: "light" | "dark" }) {
           >
             {tone}
           </span>
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {CHART_TOKENS.map((token) => (
+          <div key={token.name} className="flex items-center gap-2">
+            <span className={`size-3 rounded-sm ${token.className}`} />
+            <span className="text-caption text-muted-foreground">{token.name}</span>
+          </div>
         ))}
       </div>
     </div>
@@ -173,7 +191,7 @@ export default function DesignPage() {
       </GuideSection>
 
       <GuideSection title="Type scale (Inter, tabular numbers)">
-        <div className="space-y-2 rounded-lg border bg-card p-gutter">
+        <div className="space-y-2 rounded-xl border bg-card shadow-xs p-gutter">
           {TYPE_SCALE.map((step) => (
             <p key={step.name} className={step.className}>
               {step.name}: Orders ₹1,23,456.78 · 0123456789
@@ -216,7 +234,7 @@ export default function DesignPage() {
       </GuideSection>
 
       <GuideSection title="Status badges">
-        <div className="space-y-3 rounded-lg border bg-card p-gutter">
+        <div className="space-y-3 rounded-xl border bg-card shadow-xs p-gutter">
           <div className="flex flex-wrap items-center gap-2">
             <span className="w-20 text-caption text-muted-foreground">Order</span>
             {ORDER_STATUSES.map((status) => (
@@ -237,7 +255,7 @@ export default function DesignPage() {
       </GuideSection>
 
       <GuideSection title="Formatters">
-        <ul className="space-y-1 rounded-lg border bg-card p-gutter text-body">
+        <ul className="space-y-1 rounded-xl border bg-card shadow-xs p-gutter text-body">
           <li>formatINR(12345678) → {formatINR(12345678)}</li>
           <li>formatINR(-9999) → {formatINR(-9999)}</li>
           <li>
@@ -324,7 +342,7 @@ export default function DesignPage() {
       </GuideSection>
 
       <GuideSection title="Table">
-        <div className="rounded-lg border bg-card">
+        <div className="rounded-xl border bg-card shadow-xs">
           <Table>
             <TableHeader>
               <TableRow>

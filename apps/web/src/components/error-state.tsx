@@ -15,7 +15,7 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="flex flex-col items-center gap-3 rounded-lg border border-status-danger-border bg-status-danger-bg px-gutter py-10 text-center text-status-danger-fg"
+      className="flex flex-col items-center gap-3 rounded-xl border border-status-danger-border bg-status-danger-bg px-gutter py-10 text-center text-status-danger-fg"
     >
       <CircleAlert aria-hidden="true" className="size-8" />
       <div className="space-y-1">

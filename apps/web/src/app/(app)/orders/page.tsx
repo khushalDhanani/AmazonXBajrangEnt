@@ -34,7 +34,7 @@ function OrderFilters() {
     <fieldset
       disabled
       aria-describedby="order-filters-note"
-      className="flex min-w-0 flex-col gap-3 rounded-lg border bg-card p-gutter sm:flex-row sm:flex-wrap sm:items-end"
+      className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card shadow-xs p-gutter sm:flex-row sm:flex-wrap sm:items-end"
     >
       <legend className="sr-only">Filter orders</legend>
       <div className="grid gap-1.5 sm:w-64">
@@ -106,7 +106,7 @@ export default async function OrdersPage() {
                     ? formatDateTime(status.lastSuccessAt.toISOString())
                     : "never"}
                   {status.lastError ? (
-                    <span className="text-destructive">
+                    <span className="text-status-danger-fg">
                       {" "}
                       · most recent sync attempt failed (see worker logs)
                     </span>
@@ -132,7 +132,7 @@ export default async function OrdersPage() {
               ? `Showing the ${list.rows.length} most recent of ${list.total} orders.`
               : `${list.total} order${list.total === 1 ? "" : "s"}.`}
           </p>
-          <div className="rounded-lg border bg-card">
+          <div className="rounded-xl border bg-card shadow-xs">
             <Table>
               <TableHeader>
                 <TableRow>

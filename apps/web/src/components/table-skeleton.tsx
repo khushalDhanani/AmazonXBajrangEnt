@@ -11,7 +11,7 @@ export function TableSkeleton({
 }) {
   const columnKeys = Array.from({ length: columns }, (_, index) => index);
   return (
-    <div role="status" className="overflow-hidden rounded-lg border bg-card">
+    <div role="status" className="overflow-hidden rounded-xl border bg-card shadow-xs">
       <span className="sr-only">{label}</span>
       <div aria-hidden="true" className="divide-y">
         <div className="flex gap-4 bg-muted px-4 py-3">

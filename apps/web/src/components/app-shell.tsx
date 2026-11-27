@@ -14,7 +14,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
       <SidebarNav />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-background/95 px-gutter backdrop-blur md:px-page">
+        <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card/95 px-gutter backdrop-blur-xs md:px-page">
           <MobileNav />
           <div className="ml-auto flex items-center gap-3">
             <ApiHealthIndicator />

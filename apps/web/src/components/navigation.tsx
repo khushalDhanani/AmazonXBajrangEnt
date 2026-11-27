@@ -91,7 +91,8 @@ function NavList({
             className={cn(
               itemClass,
               "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-              active && "bg-accent text-foreground",
+              active &&
+                "bg-primary text-primary-foreground hover:bg-primary hover:text-primary-foreground",
               collapsed && "justify-center px-0",
             )}
           >

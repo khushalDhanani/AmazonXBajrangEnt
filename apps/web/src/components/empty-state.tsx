@@ -13,7 +13,7 @@ export function EmptyState({
   icon?: LucideIcon;
 }) {
   return (
-    <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed bg-card px-gutter py-10 text-center">
+    <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed bg-card px-gutter py-10 text-center">
       <Icon aria-hidden="true" className="size-8 text-muted-foreground" />
       <div className="space-y-1">
         <p className="text-title font-semibold">{title}</p>
