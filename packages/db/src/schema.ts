@@ -1,0 +1,278 @@
+import {
+  bigint,
+  char,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  unique,
+  uuid,
+  type AnyPgColumn,
+} from "drizzle-orm/pg-core";
+
+export type SyncStream = "orders" | "finances" | "reports";
+export type TaxReportType = "B2B" | "B2C";
+
+export const sellerAccounts = pgTable("seller_accounts", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull(),
+  marketplaceId: text("marketplace_id").notNull().default("A21TJRUUN4KGV"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+});
+
+export const syncState = pgTable(
+  "sync_state",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    stream: text("stream").$type<SyncStream>().notNull(),
+    cursorTime: timestamp("cursor_time", { withTimezone: true, mode: "date" }),
+    lastSuccessAt: timestamp("last_success_at", { withTimezone: true, mode: "date" }),
+    lastError: text("last_error"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("sync_state_seller_account_idx").on(t.sellerAccountId),
+    unique("sync_state_seller_stream_uidx").on(t.sellerAccountId, t.stream),
+  ],
+);
+
+export const rawPayloads = pgTable(
+  "raw_payloads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    source: text("source").notNull(),
+    externalId: text("external_id").notNull(),
+    requestId: text("request_id"),
+    payload: jsonb("payload").$type<unknown>().notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("raw_payloads_seller_account_idx").on(t.sellerAccountId),
+    unique("raw_payloads_dedup_uidx").on(t.sellerAccountId, t.source, t.externalId, t.payloadHash),
+  ],
+);
+
+export const orders = pgTable(
+  "orders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    sellerOrderId: text("seller_order_id"),
+    marketplaceId: text("marketplace_id"),
+    createdTime: timestamp("created_time", { withTimezone: true, mode: "date" }).notNull(),
+    lastUpdatedTime: timestamp("last_updated_time", { withTimezone: true, mode: "date" }).notNull(),
+    fulfillmentStatus: text("fulfillment_status"),
+    fulfilledBy: text("fulfilled_by"),
+    serviceLevel: text("service_level"),
+    shipByLatest: timestamp("ship_by_latest", { withTimezone: true, mode: "date" }),
+    deliverByLatest: timestamp("deliver_by_latest", { withTimezone: true, mode: "date" }),
+    programs: text("programs").array(),
+    grandTotalMinor: bigint("grand_total_minor", { mode: "bigint" }),
+    currency: char("currency", { length: 3 }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("orders_seller_account_idx").on(t.sellerAccountId),
+    index("orders_seller_created_desc_idx").on(t.sellerAccountId, t.createdTime.desc()),
+    index("orders_seller_fulfillment_status_idx").on(t.sellerAccountId, t.fulfillmentStatus),
+    index("orders_seller_last_updated_idx").on(t.sellerAccountId, t.lastUpdatedTime),
+    unique("orders_seller_amazon_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
+  ],
+);
+
+export const orderItems = pgTable(
+  "order_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    amazonOrderItemId: text("amazon_order_item_id").notNull(),
+    asin: text("asin"),
+    sku: text("sku"),
+    title: text("title"),
+    quantityOrdered: integer("quantity_ordered"),
+    quantityFulfilled: integer("quantity_fulfilled"),
+    quantityUnfulfilled: integer("quantity_unfulfilled"),
+    unitPriceMinor: bigint("unit_price_minor", { mode: "bigint" }),
+    proceedsTotalMinor: bigint("proceeds_total_minor", { mode: "bigint" }),
+    currency: char("currency", { length: 3 }),
+    programs: text("programs").array(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_items_seller_account_idx").on(t.sellerAccountId),
+    index("order_items_seller_sku_idx").on(t.sellerAccountId, t.sku),
+    unique("order_items_order_item_uidx").on(t.orderId, t.amazonOrderItemId),
+  ],
+);
+
+export const orderProceedsLines = pgTable(
+  "order_proceeds_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    orderItemId: uuid("order_item_id").references(() => orderItems.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    subtype: text("subtype"),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_proceeds_lines_seller_account_idx").on(t.sellerAccountId),
+    unique("order_proceeds_lines_uidx")
+      .on(t.orderId, t.orderItemId, t.type, t.subtype)
+      .nullsNotDistinct(),
+  ],
+);
+
+export const orderPackages = pgTable(
+  "order_packages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    packageReferenceId: text("package_reference_id").notNull(),
+    carrier: text("carrier"),
+    trackingNumber: text("tracking_number"),
+    shippingService: text("shipping_service"),
+    status: text("status"),
+    detailedStatus: text("detailed_status"),
+    packageCreatedTime: timestamp("package_created_time", { withTimezone: true, mode: "date" }),
+    shipTime: timestamp("ship_time", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_packages_seller_account_idx").on(t.sellerAccountId),
+    unique("order_packages_order_ref_uidx").on(t.orderId, t.packageReferenceId),
+  ],
+);
+
+export const finTransactions = pgTable(
+  "fin_transactions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    transactionId: text("transaction_id").notNull(),
+    amazonOrderId: text("amazon_order_id"),
+    transactionType: text("transaction_type").notNull(),
+    transactionStatus: text("transaction_status"),
+    description: text("description"),
+    postedDate: timestamp("posted_date", { withTimezone: true, mode: "date" }).notNull(),
+    totalAmountMinor: bigint("total_amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    relatedIdentifiers: jsonb("related_identifiers").$type<unknown>(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("fin_transactions_seller_account_idx").on(t.sellerAccountId),
+    index("fin_transactions_seller_order_idx").on(t.sellerAccountId, t.amazonOrderId),
+    index("fin_transactions_seller_posted_date_idx").on(t.sellerAccountId, t.postedDate),
+    unique("fin_transactions_seller_tx_uidx").on(t.sellerAccountId, t.transactionId),
+  ],
+);
+
+export const finBreakdownLines = pgTable(
+  "fin_breakdown_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    finTransactionId: uuid("fin_transaction_id")
+      .notNull()
+      .references(() => finTransactions.id, { onDelete: "cascade" }),
+    parentId: uuid("parent_id").references((): AnyPgColumn => finBreakdownLines.id, {
+      onDelete: "cascade",
+    }),
+    breakdownType: text("breakdown_type").notNull(),
+    path: text("path").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("fin_breakdown_lines_seller_account_idx").on(t.sellerAccountId),
+    index("fin_breakdown_lines_tx_idx").on(t.finTransactionId),
+  ],
+);
+
+export const taxLines = pgTable(
+  "tax_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportType: text("report_type").$type<TaxReportType>().notNull(),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    sku: text("sku").notNull(),
+    asin: text("asin"),
+    hsnCode: text("hsn_code"),
+    invoiceNumber: text("invoice_number").notNull(),
+    invoiceDate: timestamp("invoice_date", { withTimezone: true, mode: "date" }),
+    taxableValueMinor: bigint("taxable_value_minor", { mode: "bigint" }),
+    cgstMinor: bigint("cgst_minor", { mode: "bigint" }),
+    sgstMinor: bigint("sgst_minor", { mode: "bigint" }),
+    utgstMinor: bigint("utgst_minor", { mode: "bigint" }),
+    igstMinor: bigint("igst_minor", { mode: "bigint" }),
+    cessMinor: bigint("cess_minor", { mode: "bigint" }),
+    tcsCgstMinor: bigint("tcs_cgst_minor", { mode: "bigint" }),
+    tcsSgstMinor: bigint("tcs_sgst_minor", { mode: "bigint" }),
+    tcsUtgstMinor: bigint("tcs_utgst_minor", { mode: "bigint" }),
+    tcsIgstMinor: bigint("tcs_igst_minor", { mode: "bigint" }),
+    currency: char("currency", { length: 3 }).notNull(),
+    extra: jsonb("extra").$type<unknown>(),
+    sourceReportId: text("source_report_id"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("tax_lines_seller_account_idx").on(t.sellerAccountId),
+    unique("tax_lines_dedup_uidx").on(
+      t.sellerAccountId,
+      t.reportType,
+      t.amazonOrderId,
+      t.sku,
+      t.invoiceNumber,
+    ),
+  ],
+);
