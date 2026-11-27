@@ -266,8 +266,11 @@ export class SpApiClient {
   }
 
   /**
-   * Iterates searchOrders pages using paginationToken while keeping initial filter params,
-   * yielding each page response. Stops after maxPages pages even if a nextToken remains.
+   * Iterates searchOrders pages using paginationToken, yielding each page response. Every page
+   * repeats all the first request's parameters, including includedData and maxResultsPerPage:
+   * Amazon requires the other values to stay the same and only allows (not requires) changing
+   * those two, and pages sent without includedData come back without those datasets.
+   * Stops after maxPages pages even if a nextToken remains.
    */
   async *searchAllOrderPages(
     params: SearchOrdersParams,
@@ -283,18 +286,7 @@ export class SpApiClient {
 
     while (pageCount < maxPages) {
       const pageParams: SearchOrdersParams =
-        pageCount === 0
-          ? params
-          : {
-              marketplaceIds: params.marketplaceIds,
-              createdAfter: params.createdAfter,
-              createdBefore: params.createdBefore,
-              lastUpdatedAfter: params.lastUpdatedAfter,
-              lastUpdatedBefore: params.lastUpdatedBefore,
-              fulfillmentStatuses: params.fulfillmentStatuses,
-              fulfilledBy: params.fulfilledBy,
-              paginationToken: nextToken,
-            };
+        pageCount === 0 ? params : { ...params, paginationToken: nextToken };
 
       const response = await this.searchOrders(pageParams);
       pageCount += 1;

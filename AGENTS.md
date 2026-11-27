@@ -288,9 +288,7 @@ For changes to `packages/shared` or code used by multiple apps:
   - `lastUpdatedAfter`
 - Never provide both simultaneously.
 - Any `createdBefore` or `lastUpdatedBefore` value must be at least 2 minutes in the past.
-- For the next page, resend the same parameters except:
-  - `maxResultsPerPage`
-  - `includedData`
+- For the next page, resend every parameter of the first request (including `includedData` and `maxResultsPerPage`) plus `paginationToken`. Amazon: "All values in the subsequent request must remain the same as in the first request, with the exception of `maxResultsPerPage` and `includedData`, which may be modified between requests." Pages sent without `includedData` come back without those datasets.
 - Pagination tokens expire after 24 hours.
 - Handle pagination carefully.
 - Do not assume order fields exist if they are not verified.

@@ -120,8 +120,9 @@ In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` fr
 
 - **includedData:** omitted by default (basic order information). The 11 values from the OpenAPI
   model are typed; `BUYER` and `RECIPIENT` are rejected before any request.
-- **Pagination:** `nextToken` is passed back as `paginationToken` until it runs out. Pages after
-  the first repeat the filters but not `maxResultsPerPage` or `includedData`. Tokens are kept in
+- **Pagination:** `nextToken` is passed back as `paginationToken` until it runs out. Every page
+  repeats all the first request's parameters, including `includedData` (pages sent without it
+  come back without those datasets). Tokens are kept in
   memory only (they expire after 24 hours).
 - **Rate limits:** `searchOrders` 0.0056 requests/s (burst 20) and `getOrder` 0.5 requests/s
   (burst 30), from the OpenAPI model. The client lowers its limit when `x-amzn-RateLimit-Limit`

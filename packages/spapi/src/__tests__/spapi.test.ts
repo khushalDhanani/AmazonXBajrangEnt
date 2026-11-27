@@ -678,7 +678,7 @@ describe("searchOrders validation and pagination", () => {
     ).rejects.toBeInstanceOf(SpApiValidationError);
   });
 
-  it("searchAllOrders follows every page over HTTP and omits maxResultsPerPage/includedData after page 1", async () => {
+  it("searchAllOrders follows every page over HTTP and repeats includedData and maxResultsPerPage on each page", async () => {
     const { client, searchUrls } = createFixtureOrdersApi(5);
 
     const orders = [];
@@ -702,8 +702,9 @@ describe("searchOrders validation and pagination", () => {
     for (const next of [page2, page3]) {
       expect(next?.searchParams.get("paginationToken")).toBeTruthy();
       expect(next?.searchParams.get("createdAfter")).toBe("2026-11-01T00:00:00.000Z");
-      expect(next?.searchParams.has("maxResultsPerPage")).toBe(false);
-      expect(next?.searchParams.has("includedData")).toBe(false);
+      expect(next?.searchParams.get("maxResultsPerPage")).toBe("5");
+      // Without includedData, later pages come back without those datasets.
+      expect(next?.searchParams.get("includedData")).toBe("FULFILLMENT,PACKAGES");
     }
 
     // getOrder over HTTP: found, 404 when missing, and a blank id never reaches the network.
@@ -1101,8 +1102,8 @@ describe("syncOrders over HTTP (mocked fetch, no real Amazon calls)", () => {
     for (const next of [second, third]) {
       expect(next?.searchParams.get("lastUpdatedAfter")).toBe("2026-11-01T00:00:00.000Z");
       expect(next?.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
-      expect(next?.searchParams.has("maxResultsPerPage")).toBe(false);
-      expect(next?.searchParams.has("includedData")).toBe(false);
+      expect(next?.searchParams.get("maxResultsPerPage")).toBe("2");
+      expect(next?.searchParams.get("includedData")).toBe("FULFILLMENT,PACKAGES");
     }
     expect(third?.searchParams.get("paginationToken")).toBe("page-3");
   });
