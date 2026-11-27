@@ -26,7 +26,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           tabIndex={-1}
           className="min-w-0 flex-1 px-gutter py-section focus:outline-none md:px-page"
         >
-          <div className="mx-auto flex max-w-7xl flex-col gap-section">{children}</div>
+          <div className="flex w-full flex-col gap-section">{children}</div>
         </main>
       </div>
     </div>

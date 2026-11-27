@@ -1,10 +1,25 @@
-import { and, asc, count, desc, eq, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  ilike,
+  isNotNull,
+  lt,
+  or,
+  sql,
+  type AnyColumn,
+  type SQL,
+} from "drizzle-orm";
 import type { Database } from "./db.ts";
 import {
   orderItems,
   orderPackages,
   orderProceedsLines,
   orders,
+  rawPayloads,
   sellerAccounts,
   syncState,
 } from "./schema.ts";
@@ -13,11 +28,16 @@ export interface OrderListRow {
   id: string;
   amazonOrderId: string;
   sellerOrderId: string | null;
+  marketplaceId: string | null;
   createdTime: Date;
   lastUpdatedTime: Date;
   fulfillmentStatus: string | null;
   fulfilledBy: string | null;
+  programs: string[] | null;
   lineItemCount: number;
+  /** Sum of quantityOrdered over the order's items; null when no item reports a quantity. */
+  unitsOrdered: number | null;
+  trackingNumbers: string[];
   grandTotalMinor: bigint | null;
   currency: string | null;
 }
@@ -27,10 +47,38 @@ export interface OrderList {
   total: number;
 }
 
+export const ORDER_SORT_FIELDS = [
+  "createdTime",
+  "lastUpdatedTime",
+  "amazonOrderId",
+  "fulfillmentStatus",
+  "grandTotal",
+] as const;
+export type OrderSortField = (typeof ORDER_SORT_FIELDS)[number];
+export type SortDirection = "asc" | "desc";
+
+export interface OrderListQuery {
+  /** Inclusive lower bound on createdTime. */
+  createdFrom?: Date;
+  /** Exclusive upper bound on createdTime. */
+  createdBefore?: Date;
+  marketplaceId?: string;
+  fulfillmentStatus?: string;
+  fulfilledBy?: string;
+  /** Case-insensitive substring of the Amazon order ID, seller order ID, or an item SKU or ASIN. */
+  search?: string;
+  sort?: OrderSortField;
+  direction?: SortDirection;
+  limit: number;
+  offset?: number;
+}
+
 export type OrderDetail = typeof orders.$inferSelect & {
   items: (typeof orderItems.$inferSelect)[];
   proceedsLines: (typeof orderProceedsLines.$inferSelect)[];
   packages: (typeof orderPackages.$inferSelect)[];
+  /** The most recently saved SP-API payload for this order (buyer data already removed). */
+  rawPayload: { payload: unknown; fetchedAt: Date } | null;
 };
 
 export interface OrdersSyncStatus {
@@ -40,34 +88,100 @@ export interface OrdersSyncStatus {
   lastError: string | null;
 }
 
-/** Lists the most recently created orders with their line-item counts. Read-only. */
-export async function listOrders(db: Database, options: { limit: number }): Promise<OrderList> {
-  if (!Number.isInteger(options.limit) || options.limit < 1) {
+const SORT_COLUMNS = {
+  createdTime: orders.createdTime,
+  lastUpdatedTime: orders.lastUpdatedTime,
+  amazonOrderId: orders.amazonOrderId,
+  fulfillmentStatus: orders.fulfillmentStatus,
+  grandTotal: orders.grandTotalMinor,
+} satisfies Record<OrderSortField, AnyColumn>;
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
+
+function buildOrderFilters(query: OrderListQuery): SQL | undefined {
+  const conditions: SQL[] = [];
+  if (query.createdFrom) conditions.push(gte(orders.createdTime, query.createdFrom));
+  if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
+  if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
+  if (query.fulfillmentStatus) {
+    conditions.push(eq(orders.fulfillmentStatus, query.fulfillmentStatus));
+  }
+  if (query.fulfilledBy) conditions.push(eq(orders.fulfilledBy, query.fulfilledBy));
+
+  const search = query.search?.trim();
+  if (search) {
+    const pattern = `%${escapeLikePattern(search)}%`;
+    const searchCondition = or(
+      ilike(orders.amazonOrderId, pattern),
+      ilike(orders.sellerOrderId, pattern),
+      sql`exists (select 1 from ${orderItems} where ${orderItems.orderId} = ${orders.id}
+        and (${orderItems.sku} ilike ${pattern} or ${orderItems.asin} ilike ${pattern}))`,
+    );
+    if (searchCondition) conditions.push(searchCondition);
+  }
+  return conditions.length > 0 ? and(...conditions) : undefined;
+}
+
+/** Lists orders matching the filters, sorted and paged, with the total match count. Read-only. */
+export async function listOrders(db: Database, query: OrderListQuery): Promise<OrderList> {
+  if (!Number.isInteger(query.limit) || query.limit < 1) {
     throw new Error("limit must be a positive integer");
   }
+  const offset = query.offset ?? 0;
+  if (!Number.isInteger(offset) || offset < 0) {
+    throw new Error("offset must be a non-negative integer");
+  }
+
+  const where = buildOrderFilters(query);
+  const sortColumn = SORT_COLUMNS[query.sort ?? "createdTime"];
+  const direction = query.direction ?? "desc";
+  const orderBy =
+    direction === "asc" ? sql`${sortColumn} asc nulls last` : sql`${sortColumn} desc nulls last`;
 
   const rows = await db
     .select({
       id: orders.id,
       amazonOrderId: orders.amazonOrderId,
       sellerOrderId: orders.sellerOrderId,
+      marketplaceId: orders.marketplaceId,
       createdTime: orders.createdTime,
       lastUpdatedTime: orders.lastUpdatedTime,
       fulfillmentStatus: orders.fulfillmentStatus,
       fulfilledBy: orders.fulfilledBy,
+      programs: orders.programs,
       lineItemCount: count(orderItems.id),
+      unitsOrdered: sql<number | null>`cast(sum(${orderItems.quantityOrdered}) as integer)`,
+      trackingNumbers: sql<
+        string[]
+      >`coalesce((select array_agg(distinct ${orderPackages.trackingNumber})
+        from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}
+        and ${orderPackages.trackingNumber} is not null), '{}')`,
       grandTotalMinor: orders.grandTotalMinor,
       currency: orders.currency,
     })
     .from(orders)
     .leftJoin(orderItems, eq(orderItems.orderId, orders.id))
+    .where(where)
     .groupBy(orders.id)
-    .orderBy(desc(orders.createdTime), asc(orders.id))
-    .limit(options.limit);
+    .orderBy(orderBy, asc(orders.id))
+    .limit(query.limit)
+    .offset(offset);
 
-  const [totalRow] = await db.select({ total: count() }).from(orders);
+  const [totalRow] = await db.select({ total: count() }).from(orders).where(where);
 
   return { rows, total: totalRow?.total ?? 0 };
+}
+
+/** Distinct marketplace IDs present in synced orders, for the marketplace filter. */
+export async function listOrderMarketplaces(db: Database): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ marketplaceId: orders.marketplaceId })
+    .from(orders)
+    .where(isNotNull(orders.marketplaceId))
+    .orderBy(asc(orders.marketplaceId));
+  return rows.flatMap((row) => (row.marketplaceId ? [row.marketplaceId] : []));
 }
 
 /** Loads one order with its items, proceeds lines and packages, or null if it does not exist. */
@@ -100,7 +214,19 @@ export async function getOrderDetail(db: Database, orderId: string): Promise<Ord
       .orderBy(asc(orderPackages.packageReferenceId)),
   ]);
 
-  return { ...order, items, proceedsLines, packages };
+  const [raw] = await db
+    .select({ payload: rawPayloads.payload, fetchedAt: rawPayloads.fetchedAt })
+    .from(rawPayloads)
+    .where(
+      and(
+        eq(rawPayloads.sellerAccountId, order.sellerAccountId),
+        eq(rawPayloads.externalId, order.amazonOrderId),
+      ),
+    )
+    .orderBy(desc(rawPayloads.fetchedAt))
+    .limit(1);
+
+  return { ...order, items, proceedsLines, packages, rawPayload: raw ?? null };
 }
 
 /** Orders sync status for every seller account; accounts that never synced have null fields. */

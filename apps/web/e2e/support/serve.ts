@@ -3,7 +3,8 @@
  *
  * 1. Creates a disposable, migrated PostgreSQL database (createTestDatabase).
  * 2. Creates the seller account with the existing `pnpm db:seed` script and, in `seeded` mode,
- *    saves the synthetic ORDER_FIXTURES (test-only data, never real orders) with `saveOrder`.
+ *    saves the synthetic ORDER_FIXTURES (test-only data, never real orders) with
+ *    `saveRawPayload` and `saveOrder`, as the worker's sync does.
  * 3. Runs the production build with `next start` on the given port. SPAPI_MODE=mock: never Amazon.
  * 4. On SIGTERM/SIGINT stops only its own `next start` child (by PID) and drops the database.
  *
@@ -14,7 +15,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { ensureSellerAccount, saveOrder } from "@amazonxbaj/db";
+import { ensureSellerAccount, saveOrder, saveRawPayload } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 
@@ -107,6 +108,13 @@ async function main(): Promise<void> {
       if (mode === "seeded") {
         const account = await ensureSellerAccount(database.db, E2E_ENV.SELLER_NAME);
         for (const order of ORDER_FIXTURES) {
+          // Same writes as the worker's sync: the raw payload, then the normalised order.
+          await saveRawPayload(database.db, {
+            sellerAccountId: account.id,
+            source: "orders_v2026_01_01",
+            externalId: order.orderId,
+            payload: order,
+          });
           await saveOrder(database.db, account.id, order);
         }
       }

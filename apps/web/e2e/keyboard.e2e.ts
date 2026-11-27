@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { expectVisibleFocus, tabTo } from "./support/helpers";
 
 test.describe("keyboard use", () => {
@@ -52,6 +52,8 @@ test.describe("keyboard use", () => {
   test("the theme menu opens, changes theme and closes with the keyboard", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto("/");
+    // Keys pressed before hydration reach the plain server-rendered button, not the menu.
+    await page.waitForLoadState("networkidle");
     const themeButton = page.getByRole("button", { name: "Change theme" });
     await tabTo(page, themeButton);
     await expectVisibleFocus(themeButton);
@@ -59,8 +61,17 @@ test.describe("keyboard use", () => {
     await page.keyboard.press("Enter");
     const menu = page.getByRole("menu");
     await expect(menu).toBeVisible();
+    // Radix moves focus into the menu just after opening; wait for it before navigating.
+    await expect
+      .poll(() => menu.evaluate((element) => element.contains(document.activeElement)))
+      .toBe(true);
     const dark = menu.getByRole("menuitemradio", { name: "Dark" });
-    await tabFocusMenuItem(page, dark);
+    // Type-ahead ("d") focuses "Dark" wherever focus starts; retried until Radix has moved
+    // focus into the menu (it does so just after opening).
+    await expect(async () => {
+      await page.keyboard.press("d");
+      await expect(dark).toBeFocused({ timeout: 250 });
+    }).toPass();
     await page.keyboard.press("Enter");
 
     await expect(menu).toBeHidden();
@@ -76,12 +87,3 @@ test.describe("keyboard use", () => {
     await expect(page.getByRole("menu")).toBeHidden();
   });
 });
-
-/** Moves through an open menu with ArrowDown until `item` is focused. */
-async function tabFocusMenuItem(page: Page, item: Locator): Promise<void> {
-  for (let press = 0; press < 6; press += 1) {
-    if (await item.evaluate((element) => element === document.activeElement)) return;
-    await page.keyboard.press("ArrowDown");
-  }
-  await expect(item).toBeFocused();
-}

@@ -3,12 +3,17 @@ export { runMigrations } from "./migrate.ts";
 export { toMinorUnits } from "./money.ts";
 export {
   getOrderDetail,
+  listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
+  ORDER_SORT_FIELDS,
   type OrderDetail,
   type OrderList,
+  type OrderListQuery,
   type OrderListRow,
+  type OrderSortField,
   type OrdersSyncStatus,
+  type SortDirection,
 } from "./order-queries.ts";
 export {
   redactPii,

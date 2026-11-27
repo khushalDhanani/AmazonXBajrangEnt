@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { NOT_FOUND_TEXT } from "./support/helpers";
+import { NOT_FOUND_TEXT, orderLinks } from "./support/helpers";
 
 test.describe("routes (production build)", () => {
   test("Dashboard renders its placeholder metrics without numbers", async ({ page }) => {
@@ -18,7 +18,7 @@ test.describe("routes (production build)", () => {
     expect(response?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: "Orders" })).toBeVisible();
 
-    const firstOrder = page.getByRole("table").getByRole("link").first();
+    const firstOrder = orderLinks(page).first();
     const detail = await page.goto((await firstOrder.getAttribute("href")) ?? "");
     expect(detail?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^408-\d{7}-\d{7}$/);

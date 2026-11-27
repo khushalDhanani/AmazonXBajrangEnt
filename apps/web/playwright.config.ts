@@ -39,6 +39,8 @@ export default defineConfig({
         "orders.e2e.ts",
         "keyboard.e2e.ts",
         "theme.e2e.ts",
+        "orders-list.e2e.ts",
+        "order-detail.e2e.ts",
       ],
       use: { baseURL: baseURL("seeded"), viewport: { width: 1280, height: 800 } },
     },

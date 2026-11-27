@@ -1,14 +1,17 @@
 import type { Order } from "@amazonxbaj/shared";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireLease,
   ensureSellerAccount,
   getOrderDetail,
+  listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
   markSyncFailure,
   markSyncSuccess,
   saveOrder,
+  saveRawPayload,
 } from "../index.ts";
 import { createTestDatabase, type TestDatabase } from "../testing.ts";
 
@@ -160,5 +163,150 @@ describe("order queries", () => {
       lastSuccessAt: null,
       lastError: null,
     });
+  });
+});
+
+describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", () => {
+  let testDb: TestDatabase | null = null;
+
+  beforeEach(async (ctx) => {
+    try {
+      testDb = await createTestDatabase();
+    } catch (error: unknown) {
+      ctx.skip(
+        `PostgreSQL unreachable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  });
+
+  afterEach(async () => {
+    await testDb?.drop();
+    testDb = null;
+  });
+
+  async function seeded() {
+    if (!testDb) throw new Error("test database not created");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "Fixture store");
+    for (const order of ORDER_FIXTURES) await saveOrder(db, account.id, order);
+    return { db, account };
+  }
+
+  const fixtureIds = (predicate: (order: Order) => boolean) =>
+    ORDER_FIXTURES.filter(predicate)
+      .map((order) => order.orderId)
+      .sort();
+
+  it("filters by status, fulfillment channel and marketplace", async () => {
+    const { db } = await seeded();
+    const shipped = await listOrders(db, { limit: 100, fulfillmentStatus: "SHIPPED" });
+    expect(shipped.rows.map((r) => r.amazonOrderId).sort()).toEqual(
+      fixtureIds((o) => o.fulfillment?.fulfillmentStatus === "SHIPPED"),
+    );
+    expect(shipped.total).toBe(shipped.rows.length);
+
+    const amazon = await listOrders(db, { limit: 100, fulfilledBy: "AMAZON" });
+    expect(amazon.rows.map((r) => r.amazonOrderId).sort()).toEqual(
+      fixtureIds((o) => o.fulfillment?.fulfilledBy === "AMAZON"),
+    );
+
+    expect((await listOrders(db, { limit: 100, marketplaceId: "A21TJRUUN4KGV" })).total).toBe(12);
+    expect((await listOrders(db, { limit: 100, marketplaceId: "OTHER" })).total).toBe(0);
+    expect(await listOrderMarketplaces(db)).toEqual(["A21TJRUUN4KGV"]);
+  });
+
+  it("applies the created-time window as [createdFrom, createdBefore)", async () => {
+    const { db } = await seeded();
+    const from = new Date("2026-11-22T00:00:00.000Z");
+    const before = new Date("2026-11-24T00:00:00.000Z");
+    const window = await listOrders(db, { limit: 100, createdFrom: from, createdBefore: before });
+    expect(window.rows.map((r) => r.amazonOrderId).sort()).toEqual(
+      fixtureIds((o) => {
+        const created = Date.parse(o.createdTime);
+        return created >= from.getTime() && created < before.getTime();
+      }),
+    );
+    expect(window.total).toBeGreaterThan(0);
+  });
+
+  it("searches order IDs, SKUs and ASINs case-insensitively and treats % and _ literally", async () => {
+    const { db } = await seeded();
+    const byOrderId = await listOrders(db, { limit: 100, search: "1000012" });
+    expect(byOrderId.rows.map((r) => r.amazonOrderId)).toEqual(["408-1000012-1212121"]);
+
+    const firstItem = ORDER_FIXTURES[0]?.orderItems[0]?.product;
+    const bySku = await listOrders(db, { limit: 100, search: firstItem?.sellerSku?.toLowerCase() });
+    expect(bySku.rows.map((r) => r.amazonOrderId)).toContain(ORDER_FIXTURES[0]?.orderId);
+    const byAsin = await listOrders(db, { limit: 100, search: firstItem?.asin });
+    expect(byAsin.rows.map((r) => r.amazonOrderId)).toContain(ORDER_FIXTURES[0]?.orderId);
+
+    expect((await listOrders(db, { limit: 100, search: "%" })).total).toBe(0);
+    expect((await listOrders(db, { limit: 100, search: "408_" })).total).toBe(0);
+  });
+
+  it("sorts by the chosen column with nulls last, and pages with limit and offset", async () => {
+    const { db } = await seeded();
+    const ascending = await listOrders(db, { limit: 100, sort: "amazonOrderId", direction: "asc" });
+    const ids = ascending.rows.map((r) => r.amazonOrderId);
+    expect(ids).toEqual([...ids].sort());
+
+    const byUpdated = await listOrders(db, {
+      limit: 100,
+      sort: "lastUpdatedTime",
+      direction: "desc",
+    });
+    const updated = byUpdated.rows.map((r) => r.lastUpdatedTime.getTime());
+    expect(updated).toEqual([...updated].sort((a, b) => b - a));
+
+    const pageOne = await listOrders(db, {
+      limit: 5,
+      offset: 0,
+      sort: "amazonOrderId",
+      direction: "asc",
+    });
+    const pageThree = await listOrders(db, {
+      limit: 5,
+      offset: 10,
+      sort: "amazonOrderId",
+      direction: "asc",
+    });
+    expect(pageOne.rows.map((r) => r.amazonOrderId)).toEqual(ids.slice(0, 5));
+    expect(pageThree.rows.map((r) => r.amazonOrderId)).toEqual(ids.slice(10));
+    expect(pageThree.total).toBe(12);
+    await expect(listOrders(db, { limit: 5, offset: -1 })).rejects.toThrow(/offset/);
+  });
+
+  it("returns units, programs and tracking numbers per order", async () => {
+    const { db } = await seeded();
+    const { rows } = await listOrders(db, { limit: 100 });
+    for (const fixture of ORDER_FIXTURES) {
+      const row = rows.find((r) => r.amazonOrderId === fixture.orderId);
+      const units = fixture.orderItems.reduce((sum, item) => sum + (item.quantityOrdered ?? 0), 0);
+      expect(row?.unitsOrdered).toBe(units);
+      expect(row?.programs ?? []).toEqual(fixture.programs ?? []);
+      const tracking = (fixture.packages ?? []).flatMap((p) =>
+        p.trackingNumber ? [p.trackingNumber] : [],
+      );
+      expect([...(row?.trackingNumbers ?? [])].sort()).toEqual(tracking.sort());
+    }
+  });
+
+  it("getOrderDetail returns the latest raw payload for the order, or null", async () => {
+    const { db, account } = await seeded();
+    const fixture = ORDER_FIXTURES[1];
+    if (!fixture) throw new Error("missing fixture");
+    const { rows } = await listOrders(db, { limit: 100, search: fixture.orderId });
+    const orderId = rows[0]?.id ?? "";
+
+    expect((await getOrderDetail(db, orderId))?.rawPayload).toBeNull();
+    await saveRawPayload(db, {
+      sellerAccountId: account.id,
+      source: "orders_v2026_01_01",
+      externalId: fixture.orderId,
+      payload: fixture,
+    });
+    const detail = await getOrderDetail(db, orderId);
+    expect(detail?.rawPayload?.payload).toMatchObject({ orderId: fixture.orderId });
+    expect(detail?.rawPayload?.fetchedAt).toBeInstanceOf(Date);
   });
 });

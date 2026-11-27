@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { expectNoPageHorizontalScroll, tabTo } from "./support/helpers";
+import { expectNoPageHorizontalScroll, orderLinks, tabTo } from "./support/helpers";
 
 const MIN_TOUCH_TARGET = 44;
 
@@ -19,7 +19,7 @@ test.describe("360px wide screen", () => {
     });
     expect(scrollsInside, "orders table should scroll inside its container").toBe(true);
 
-    await page.getByRole("table").getByRole("link").first().click();
+    await orderLinks(page).first().click();
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await expectNoPageHorizontalScroll(page);
   });

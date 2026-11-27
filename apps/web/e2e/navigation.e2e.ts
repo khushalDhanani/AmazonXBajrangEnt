@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { orderLinks } from "./support/helpers";
 
 test.describe("navigation", () => {
   test("Dashboard → Orders → order detail → back to Orders", async ({ page }) => {
@@ -18,7 +19,7 @@ test.describe("navigation", () => {
       "page",
     );
 
-    const firstOrder = page.getByRole("table").getByRole("link").first();
+    const firstOrder = orderLinks(page).first();
     const orderId = (await firstOrder.textContent())?.trim() ?? "";
     await firstOrder.click();
     await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);

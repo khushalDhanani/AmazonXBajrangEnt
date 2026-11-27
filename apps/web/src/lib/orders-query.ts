@@ -1,0 +1,145 @@
+import {
+  ORDER_SORT_FIELDS,
+  type OrderListQuery,
+  type OrderSortField,
+  type SortDirection,
+} from "@amazonxbaj/db";
+import type { FulfillmentStatus } from "@amazonxbaj/shared";
+
+export const PAGE_SIZES = [10, 25, 50, 100] as const;
+export const DEFAULT_PAGE_SIZE = 50;
+export const FULFILLED_BY_OPTIONS = ["MERCHANT", "AMAZON"] as const;
+const FULFILLMENT_STATUSES: readonly FulfillmentStatus[] = [
+  "PENDING_AVAILABILITY",
+  "PENDING",
+  "UNSHIPPED",
+  "PARTIALLY_SHIPPED",
+  "SHIPPED",
+  "CANCELLED",
+  "UNFULFILLABLE",
+];
+/** Select value meaning "no filter" (a Select option cannot have an empty value). */
+export const ALL = "all";
+const MAX_SEARCH_LENGTH = 100;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** India Standard Time has a fixed +05:30 offset (no daylight saving). */
+const IST_OFFSET = "+05:30";
+
+/** Orders page state, always valid: unknown or malformed URL values fall back to defaults. */
+export interface OrdersPageState {
+  from: string | null;
+  to: string | null;
+  marketplace: string | null;
+  status: FulfillmentStatus | null;
+  channel: (typeof FULFILLED_BY_OPTIONS)[number] | null;
+  q: string | null;
+  sort: OrderSortField;
+  dir: SortDirection;
+  page: number;
+  size: (typeof PAGE_SIZES)[number];
+}
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+function single(params: SearchParams, key: string): string | null {
+  const value = params[key];
+  const first = Array.isArray(value) ? value[0] : value;
+  const trimmed = first?.trim();
+  return trimmed ? trimmed : null;
+}
+
+function oneOf<T extends string | number>(value: unknown, allowed: readonly T[]): T | null {
+  return allowed.find((candidate) => candidate === value) ?? null;
+}
+
+/** A real calendar date in YYYY-MM-DD form, or null. */
+function validDate(value: string | null): string | null {
+  if (!value || !DATE_PATTERN.test(value)) return null;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value) ? value : null;
+}
+
+/** Start of a calendar day in Asia/Kolkata, as a UTC instant. */
+export function istDayStart(date: string): Date {
+  return new Date(`${date}T00:00:00${IST_OFFSET}`);
+}
+
+export function parseOrdersPageState(params: SearchParams): OrdersPageState {
+  const page = Number(single(params, "page"));
+  const sizeValue = Number(single(params, "size"));
+  const q = single(params, "q");
+  return {
+    from: validDate(single(params, "from")),
+    to: validDate(single(params, "to")),
+    marketplace: single(params, "marketplace") === ALL ? null : single(params, "marketplace"),
+    status: oneOf(single(params, "status"), FULFILLMENT_STATUSES),
+    channel: oneOf(single(params, "channel"), FULFILLED_BY_OPTIONS),
+    q: q ? q.slice(0, MAX_SEARCH_LENGTH) : null,
+    sort: oneOf(single(params, "sort"), ORDER_SORT_FIELDS) ?? "createdTime",
+    dir: single(params, "dir") === "asc" ? "asc" : "desc",
+    page: Number.isInteger(page) && page >= 1 ? page : 1,
+    size: oneOf(sizeValue, PAGE_SIZES) ?? DEFAULT_PAGE_SIZE,
+  };
+}
+
+/** Converts page state to a database query. `from`/`to` are whole days in Asia/Kolkata. */
+export function toOrderListQuery(state: OrdersPageState): OrderListQuery {
+  return {
+    createdFrom: state.from ? istDayStart(state.from) : undefined,
+    createdBefore: state.to ? new Date(istDayStart(state.to).getTime() + DAY_MS) : undefined,
+    marketplaceId: state.marketplace ?? undefined,
+    fulfillmentStatus: state.status ?? undefined,
+    fulfilledBy: state.channel ?? undefined,
+    search: state.q ?? undefined,
+    sort: state.sort,
+    direction: state.dir,
+    limit: state.size,
+    offset: (state.page - 1) * state.size,
+  };
+}
+
+export function hasActiveFilters(state: OrdersPageState): boolean {
+  return Boolean(
+    state.from || state.to || state.marketplace || state.status || state.channel || state.q,
+  );
+}
+
+/** Builds an /orders URL from the state plus overrides, omitting default values. */
+export function ordersHref(
+  state: OrdersPageState,
+  overrides: Partial<OrdersPageState> = {},
+): string {
+  const next = { ...state, ...overrides };
+  const params = new URLSearchParams();
+  const entries: [string, string | number | null][] = [
+    ["from", next.from],
+    ["to", next.to],
+    ["marketplace", next.marketplace],
+    ["status", next.status],
+    ["channel", next.channel],
+    ["q", next.q],
+    ["sort", next.sort === "createdTime" ? null : next.sort],
+    ["dir", next.dir === "desc" ? null : next.dir],
+    ["size", next.size === DEFAULT_PAGE_SIZE ? null : next.size],
+    ["page", next.page === 1 ? null : next.page],
+  ];
+  for (const [key, value] of entries) {
+    if (value !== null) params.set(key, String(value));
+  }
+  const query = params.toString();
+  return query ? `/orders?${query}` : "/orders";
+}
+
+/** Clicking a column sorts by it; clicking the current sort column flips the direction. */
+export function sortHref(state: OrdersPageState, field: OrderSortField): string {
+  const dir: SortDirection =
+    state.sort === field
+      ? state.dir === "asc"
+        ? "desc"
+        : "asc"
+      : field === "amazonOrderId" || field === "fulfillmentStatus"
+        ? "asc"
+        : "desc";
+  return ordersHref(state, { sort: field, dir, page: 1 });
+}

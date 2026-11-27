@@ -9,14 +9,17 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     page,
   }) => {
     await page.goto("/orders");
-    await expect(page.getByText(`${SEEDED_ORDER_COUNT} orders.`)).toBeVisible();
+    await expect(
+      page.getByText(`Showing 1–${SEEDED_ORDER_COUNT} of ${SEEDED_ORDER_COUNT} orders`),
+    ).toBeVisible();
 
     const rows = page.getByRole("table").getByRole("row");
     await expect(rows).toHaveCount(SEEDED_ORDER_COUNT + 1); // header row + orders
 
     const headers = await rows.first().getByRole("columnheader").allTextContents();
-    const statusColumn = headers.indexOf("Status");
-    const totalColumn = headers.indexOf("Grand total");
+    // Sortable headers also carry screen-reader text such as ", sortable".
+    const statusColumn = headers.findIndex((header) => header.startsWith("Status"));
+    const totalColumn = headers.findIndex((header) => header.startsWith("Order total"));
     expect(statusColumn).toBeGreaterThan(-1);
     expect(totalColumn).toBeGreaterThan(-1);
 
@@ -52,7 +55,7 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("408-1000002-2222222");
 
     const main = page.getByRole("main");
-    await expect(main.getByText("Grand total", { exact: true })).toBeVisible();
+    await expect(main.getByText("Order total", { exact: true })).toBeVisible();
     await expect(main.getByText("Not available", { exact: true })).toBeVisible();
     await expect(main).not.toContainText("₹0.00");
 
@@ -69,18 +72,6 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     await expect(packages).toContainText("In transit");
     // Shipped 2026-11-21T14:00:00Z.
     await expect(packages).toContainText("21 Nov 2026, 7:30 pm");
-  });
-
-  test("the filter bar is visibly present but disabled, with labelled controls", async ({
-    page,
-  }) => {
-    await page.goto("/orders");
-    const filters = page.getByRole("group", { name: "Filter orders" });
-    await expect(filters).toBeVisible();
-    await expect(filters.getByLabel("Search")).toBeDisabled();
-    await expect(filters.getByLabel("Status")).toBeDisabled();
-    await expect(filters.getByLabel("Ship by")).toBeDisabled();
-    await expect(filters).toContainText("Filters are coming soon.");
   });
 
   test("shows the loading skeleton while the orders data is on its way", async ({ page }) => {

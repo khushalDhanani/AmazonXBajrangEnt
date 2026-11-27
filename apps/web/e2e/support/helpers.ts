@@ -34,4 +34,9 @@ export async function expectNoPageHorizontalScroll(page: Page): Promise<void> {
 }
 
 export const SEEDED_ORDER_COUNT = 12;
+
+/** Order links in the orders table (column headers are sort links too). */
+export function orderLinks(page: Page): Locator {
+  return page.getByRole("table").getByRole("link", { name: /^\d{3}-\d{7}-\d{7}$/ });
+}
 export const NOT_FOUND_TEXT = "This page could not be found.";

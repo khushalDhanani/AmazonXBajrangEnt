@@ -1,10 +1,19 @@
-import { listOrders, listOrdersSyncStatus } from "@amazonxbaj/db";
+import { listOrderMarketplaces, listOrders, listOrdersSyncStatus } from "@amazonxbaj/db";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
+import {
+  OrdersTable,
+  type ColumnSort,
+  type OrderColumnKey,
+  type OrdersTableRow,
+} from "@/components/orders-table";
 import { PageHeader } from "@/components/page-header";
-import { getStatusPresentation, ORDER_STATUSES, StatusBadge } from "@/components/status-badge";
+import { PageSizeSelect } from "@/components/page-size-select";
+import { RefreshButton } from "@/components/refresh-button";
+import { getStatusPresentation, ORDER_STATUSES } from "@/components/status-badge";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -13,82 +22,264 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
+import {
+  ALL,
+  FULFILLED_BY_OPTIONS,
+  hasActiveFilters,
+  ordersHref,
+  PAGE_SIZES,
+  parseOrdersPageState,
+  sortHref,
+  toOrderListQuery,
+  type OrdersPageState,
+} from "@/lib/orders-query";
 import { getDb } from "@/server/db";
+import type { OrderListRow, OrderSortField } from "@amazonxbaj/db";
 
 export const metadata: Metadata = { title: "Orders · Amazon India Seller Dashboard" };
 
-const ORDER_LIST_LIMIT = 100;
+/** Table columns that map to a database sort field. */
+const SORTABLE: Partial<Record<"orderId" | OrderColumnKey, OrderSortField>> = {
+  orderId: "amazonOrderId",
+  purchaseDate: "createdTime",
+  status: "fulfillmentStatus",
+  total: "grandTotal",
+  lastUpdated: "lastUpdatedTime",
+};
 
-/** The intended filters, shown disabled until filtering is built. */
-function OrderFilters() {
-  return (
-    <fieldset
-      disabled
-      aria-describedby="order-filters-note"
-      className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card shadow-xs p-gutter sm:flex-row sm:flex-wrap sm:items-end"
-    >
-      <legend className="sr-only">Filter orders</legend>
-      <div className="grid gap-1.5 sm:w-64">
-        <label htmlFor="order-search" className="text-caption font-medium">
-          Search
-        </label>
-        <Input id="order-search" type="search" placeholder="Order ID or SKU" disabled />
-      </div>
-      <div className="grid gap-1.5 sm:w-52">
-        <label htmlFor="order-status-filter" className="text-caption font-medium">
-          Status
-        </label>
-        <Select disabled>
-          <SelectTrigger id="order-status-filter" className="w-full">
-            <SelectValue placeholder="All statuses" />
-          </SelectTrigger>
-          <SelectContent>
-            {ORDER_STATUSES.map((status) => (
-              <SelectItem key={status} value={status}>
-                {getStatusPresentation("order", status).label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      <div className="grid gap-1.5 sm:w-52">
-        <label htmlFor="order-ship-by-filter" className="text-caption font-medium">
-          Ship by
-        </label>
-        <Select disabled>
-          <SelectTrigger id="order-ship-by-filter" className="w-full">
-            <SelectValue placeholder="Any time" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="overdue">Overdue</SelectItem>
-            <SelectItem value="due-24h">Due within 24 hours</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
-      <p id="order-filters-note" className="text-caption text-muted-foreground sm:pb-2">
-        Filters are coming soon.
-      </p>
-    </fieldset>
+function toTableRow(order: OrderListRow): OrdersTableRow {
+  return {
+    id: order.id,
+    orderId: order.amazonOrderId,
+    purchaseDate: formatDateTime(order.createdTime.toISOString()),
+    status: order.fulfillmentStatus,
+    channel: formatText(order.fulfilledBy),
+    marketplace: formatText(order.marketplaceId),
+    items: order.unitsOrdered === null ? formatText(null) : String(order.unitsOrdered),
+    total: formatStoredAmount(order.grandTotalMinor, order.currency),
+    programs: order.programs ?? [],
+    tracking:
+      order.trackingNumbers.length > 0 ? order.trackingNumbers.join(", ") : formatText(null),
+    lastUpdated: formatDateTime(order.lastUpdatedTime.toISOString()),
+  };
+}
+
+function columnSorts(state: OrdersPageState): Partial<Record<string, ColumnSort>> {
+  return Object.fromEntries(
+    Object.entries(SORTABLE).map(([column, field]) => [
+      column,
+      {
+        href: sortHref(state, field),
+        direction:
+          state.sort === field ? (state.dir === "asc" ? "ascending" : "descending") : "none",
+      } satisfies ColumnSort,
+    ]),
   );
 }
 
-export default async function OrdersPage() {
+function FilterSelect({
+  id,
+  name,
+  label,
+  value,
+  allLabel,
+  options,
+}: {
+  id: string;
+  name: string;
+  label: string;
+  value: string | null;
+  allLabel: string;
+  options: { value: string; label: string }[];
+}) {
+  return (
+    <div className="grid gap-1">
+      <label htmlFor={id} className="text-caption font-medium">
+        {label}
+      </label>
+      <Select name={name} defaultValue={value ?? ALL}>
+        <SelectTrigger id={id} className="h-touch w-full md:h-8 sm:w-44">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ALL}>{allLabel}</SelectItem>
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketplaces: string[] }) {
+  return (
+    <form
+      method="get"
+      action="/orders"
+      role="search"
+      aria-label="Filter orders"
+      className="flex min-w-0 flex-wrap items-end gap-3 rounded-xl border bg-card p-3 shadow-xs"
+    >
+      <div className="grid w-full gap-1 sm:w-56">
+        <label htmlFor="orders-search" className="text-caption font-medium">
+          Search
+        </label>
+        <Input
+          id="orders-search"
+          name="q"
+          type="search"
+          defaultValue={state.q ?? ""}
+          placeholder="Order ID, SKU or ASIN"
+          className="h-touch md:h-8"
+        />
+      </div>
+      <div className="grid gap-1">
+        <label htmlFor="orders-from" className="text-caption font-medium">
+          Purchased from
+        </label>
+        <Input
+          id="orders-from"
+          name="from"
+          type="date"
+          defaultValue={state.from ?? ""}
+          className="h-touch md:h-8"
+        />
+      </div>
+      <div className="grid gap-1">
+        <label htmlFor="orders-to" className="text-caption font-medium">
+          Purchased to
+        </label>
+        <Input
+          id="orders-to"
+          name="to"
+          type="date"
+          defaultValue={state.to ?? ""}
+          className="h-touch md:h-8"
+        />
+      </div>
+      <FilterSelect
+        id="orders-marketplace"
+        name="marketplace"
+        label="Marketplace"
+        value={state.marketplace}
+        allLabel="All marketplaces"
+        options={marketplaces.map((id) => ({ value: id, label: id }))}
+      />
+      <FilterSelect
+        id="orders-status"
+        name="status"
+        label="Status"
+        value={state.status}
+        allLabel="All statuses"
+        options={ORDER_STATUSES.map((status) => ({
+          value: status,
+          label: getStatusPresentation("order", status).label,
+        }))}
+      />
+      <FilterSelect
+        id="orders-channel"
+        name="channel"
+        label="Channel"
+        value={state.channel}
+        allLabel="All channels"
+        options={FULFILLED_BY_OPTIONS.map((channel) => ({ value: channel, label: channel }))}
+      />
+      {/* Keep the current sort and page size; any filter change starts again at page 1. */}
+      {state.sort !== "createdTime" ? <input type="hidden" name="sort" value={state.sort} /> : null}
+      {state.dir !== "desc" ? <input type="hidden" name="dir" value={state.dir} /> : null}
+      <input type="hidden" name="size" value={state.size} />
+      <div className="flex gap-2">
+        <Button type="submit" className="h-touch md:h-8">
+          Apply
+        </Button>
+        {hasActiveFilters(state) ? (
+          <Button asChild variant="ghost" className="h-touch md:h-8">
+            <Link
+              href={ordersHref(state, {
+                from: null,
+                to: null,
+                marketplace: null,
+                status: null,
+                channel: null,
+                q: null,
+                page: 1,
+              })}
+            >
+              Clear filters
+            </Link>
+          </Button>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+function Pagination({
+  state,
+  total,
+  shown,
+}: {
+  state: OrdersPageState;
+  total: number;
+  shown: number;
+}) {
+  const first = total === 0 || shown === 0 ? 0 : (state.page - 1) * state.size + 1;
+  const last = first === 0 ? 0 : first + shown - 1;
+  const hasPrevious = state.page > 1;
+  const hasNext = state.page * state.size < total;
+  const sizeHrefs = Object.fromEntries(
+    PAGE_SIZES.map((size) => [String(size), ordersHref(state, { size, page: 1 })]),
+  );
+
+  return (
+    <nav aria-label="Orders pages" className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-body text-muted-foreground">
+        {first === 0 ? `0 of ${total} orders` : `Showing ${first}–${last} of ${total} orders`}
+      </p>
+      <div className="flex flex-wrap items-center gap-3">
+        <PageSizeSelect value={state.size} hrefs={sizeHrefs} />
+        {hasPrevious ? (
+          <Button asChild variant="outline" className="h-touch md:h-8">
+            <Link href={ordersHref(state, { page: state.page - 1 })}>Previous</Link>
+          </Button>
+        ) : (
+          <Button variant="outline" disabled className="h-touch md:h-8">
+            Previous
+          </Button>
+        )}
+        {hasNext ? (
+          <Button asChild variant="outline" className="h-touch md:h-8">
+            <Link href={ordersHref(state, { page: state.page + 1 })}>Next</Link>
+          </Button>
+        ) : (
+          <Button variant="outline" disabled className="h-touch md:h-8">
+            Next
+          </Button>
+        )}
+      </div>
+    </nav>
+  );
+}
+
+export default async function OrdersPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   // Orders come from the database that the worker keeps in sync; render per request.
   await connection();
+  const state = parseOrdersPageState(await searchParams);
   const db = getDb();
-  const [list, syncStatus] = await Promise.all([
-    listOrders(db, { limit: ORDER_LIST_LIMIT }),
+  const [list, syncStatus, marketplaces] = await Promise.all([
+    listOrders(db, toOrderListQuery(state)),
     listOrdersSyncStatus(db),
+    listOrderMarketplaces(db),
   ]);
+  const filtered = hasActiveFilters(state);
 
   return (
     <>
@@ -116,67 +307,52 @@ export default async function OrdersPage() {
             )}
           </ul>
         }
+        actions={<RefreshButton />}
       />
 
-      <OrderFilters />
+      <OrderFilters state={state} marketplaces={marketplaces} />
 
-      {list.rows.length === 0 ? (
+      {list.total === 0 && !filtered ? (
         <EmptyState
           title="No orders synced yet"
           description="Orders appear here after the worker's next successful sync."
         />
+      ) : list.total === 0 ? (
+        <EmptyState
+          title="No orders match these filters"
+          description="Change or clear the filters to see more orders."
+          action={
+            <Button asChild variant="outline" className="h-touch md:h-8">
+              <Link
+                href={ordersHref(state, {
+                  from: null,
+                  to: null,
+                  marketplace: null,
+                  status: null,
+                  channel: null,
+                  q: null,
+                  page: 1,
+                })}
+              >
+                Clear filters
+              </Link>
+            </Button>
+          }
+        />
+      ) : list.rows.length === 0 ? (
+        <EmptyState
+          title="No orders on this page"
+          description="This page is past the last page of results."
+          action={
+            <Button asChild variant="outline" className="h-touch md:h-8">
+              <Link href={ordersHref(state, { page: 1 })}>Go to the first page</Link>
+            </Button>
+          }
+        />
       ) : (
-        <section aria-labelledby="orders-table-summary" className="space-y-2">
-          <p id="orders-table-summary" className="text-body text-muted-foreground">
-            {list.total > list.rows.length
-              ? `Showing the ${list.rows.length} most recent of ${list.total} orders.`
-              : `${list.total} order${list.total === 1 ? "" : "s"}.`}
-          </p>
-          <div className="rounded-xl border bg-card shadow-xs">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Order ID</TableHead>
-                  <TableHead>Seller order ID</TableHead>
-                  <TableHead>Created</TableHead>
-                  <TableHead>Last updated</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Fulfilled by</TableHead>
-                  <TableHead className="text-right">Line items</TableHead>
-                  <TableHead className="text-right">Grand total</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {list.rows.map((order) => (
-                  <TableRow key={order.id}>
-                    <TableCell className="font-mono">
-                      <Link
-                        href={`/orders/${order.id}`}
-                        className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                      >
-                        {order.amazonOrderId}
-                      </Link>
-                    </TableCell>
-                    <TableCell className="font-mono">{formatText(order.sellerOrderId)}</TableCell>
-                    <TableCell>{formatDateTime(order.createdTime.toISOString())}</TableCell>
-                    <TableCell>{formatDateTime(order.lastUpdatedTime.toISOString())}</TableCell>
-                    <TableCell>
-                      {order.fulfillmentStatus ? (
-                        <StatusBadge kind="order" status={order.fulfillmentStatus} />
-                      ) : (
-                        formatText(null)
-                      )}
-                    </TableCell>
-                    <TableCell>{formatText(order.fulfilledBy)}</TableCell>
-                    <TableCell className="text-right">{order.lineItemCount}</TableCell>
-                    <TableCell className="text-right">
-                      {formatStoredAmount(order.grandTotalMinor, order.currency)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+        <section aria-label="Orders" className="space-y-3">
+          <OrdersTable rows={list.rows.map(toTableRow)} sorts={columnSorts(state)} />
+          <Pagination state={state} total={list.total} shown={list.rows.length} />
         </section>
       )}
     </>
