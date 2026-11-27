@@ -42,6 +42,33 @@ export {
   type SaveFinTransactionsOptions,
 } from "./finances.ts";
 export {
+  computeOrderCostAndProfit,
+  getOrderFinanceDetail,
+  getPendingFinancesCount,
+  listFinanceOrders,
+  listFinancesSyncStatus,
+  summarizeTransactionBreakdowns,
+  type FinanceFilterStatus,
+  type FinanceOrderRow,
+  type FinanceOrdersAggregates,
+  type FinanceOrdersQuery,
+  type FinanceOrdersResult,
+  type NamedBreakdownAmount,
+  type OrderCostAndProfit,
+  type OrderCostItemInput,
+  type OrderFinanceDetail,
+  type OrderFinanceStatus,
+  type OrderFinanceSummary,
+  type SkuCostLookup,
+} from "./finance-summary.ts";
+export {
+  getSkuCostMapForAccount,
+  listSkuCostsCatalog,
+  upsertSkuCost,
+  type SkuCostCatalogRow,
+  type UpsertSkuCostInput,
+} from "./sku-costs.ts";
+export {
   listStoredReportRows,
   saveOrderReturns,
   type OrderReturnInput,

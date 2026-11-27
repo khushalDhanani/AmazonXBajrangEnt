@@ -33,7 +33,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Dashboard", icon: LayoutDashboard, href: "/" },
   { label: "Orders", icon: Package, href: "/orders" },
   { label: "Shipping", icon: Truck },
-  { label: "Finance", icon: Wallet },
+  { label: "Finance", icon: Wallet, href: "/finance" },
   { label: "GST and Tax", icon: Landmark },
   { label: "Settings", icon: Settings },
 ];

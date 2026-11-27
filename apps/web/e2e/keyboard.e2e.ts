@@ -40,13 +40,13 @@ test.describe("keyboard use", () => {
       await page.keyboard.press("Tab");
       visited.push(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ""));
     }
-    for (const label of ["Shipping", "Finance", "GST and Tax", "Settings"]) {
+    for (const label of ["Shipping", "GST and Tax", "Settings"]) {
       expect(
         visited.some((text) => text.startsWith(label)),
         label,
       ).toBe(false);
     }
-    await expect(nav.getByRole("link")).toHaveCount(2);
+    await expect(nav.getByRole("link")).toHaveCount(3);
   });
 
   test("the theme menu opens, changes theme and closes with the keyboard", async ({ page }) => {

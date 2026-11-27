@@ -15,9 +15,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { ensureSellerAccount, saveOrder, saveOrderReturns, saveRawPayload } from "@amazonxbaj/db";
+import {
+  ensureSellerAccount,
+  saveFinTransactions,
+  saveOrder,
+  saveOrderReturns,
+  saveRawPayload,
+  type FinanceTransactionInput,
+} from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { RETURN_FIXTURES } from "./return-fixtures.ts";
 
 type Mode = "seeded" | "empty" | "db-error";
@@ -120,6 +127,18 @@ async function main(): Promise<void> {
           await saveOrder(database.db, account.id, order);
         }
         await saveOrderReturns(database.db, account.id, RETURN_FIXTURES);
+        for (const [orderId, rawTxs] of Object.entries(FINANCE_TRANSACTION_FIXTURES)) {
+          const txs = rawTxs as unknown as FinanceTransactionInput[];
+          for (const tx of txs) {
+            await saveRawPayload(database.db, {
+              sellerAccountId: account.id,
+              source: "finances_v2024_06_19",
+              externalId: tx.transactionId ?? orderId,
+              payload: tx,
+            });
+          }
+          await saveFinTransactions(database.db, account.id, txs, { amazonOrderId: orderId });
+        }
       }
     }
 

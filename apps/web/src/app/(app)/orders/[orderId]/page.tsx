@@ -1,4 +1,4 @@
-import { getOrderDetail, type OrderDetail } from "@amazonxbaj/db";
+import { getOrderDetail, getOrderFinanceDetail, type OrderDetail } from "@amazonxbaj/db";
 import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -109,6 +109,12 @@ export default async function OrderDetailPage({
     notFound();
   }
 
+  const finance = await getOrderFinanceDetail(
+    getDb(),
+    order.sellerAccountId,
+    order.amazonOrderId,
+    order.items,
+  );
   const programs = order.programs ?? [];
 
   return (
@@ -344,6 +350,143 @@ export default async function OrderDetailPage({
                 ))}
               </TableBody>
             </Table>
+          )}
+        </Section>
+
+        <Section
+          title="Finances & profit (Finances API v2024-06-19)"
+          className="md:col-span-2 xl:col-span-4"
+        >
+          {finance.transactions.length === 0 ? (
+            <NoRows>
+              No financial transactions posted yet (Amazon Finances data can lag up to 48 hours).
+            </NoRows>
+          ) : (
+            <div className="space-y-4">
+              <Fields
+                entries={[
+                  [
+                    "Product charges",
+                    formatStoredAmount(
+                      finance.summary.productChargesMinor,
+                      finance.summary.currency,
+                    ),
+                  ],
+                  [
+                    "Tax collected",
+                    formatStoredAmount(finance.summary.taxMinor, finance.summary.currency),
+                  ],
+                  ["TCS", formatStoredAmount(finance.summary.tcsMinor, finance.summary.currency)],
+                  [
+                    "Amazon fees",
+                    formatStoredAmount(finance.summary.amazonFeesMinor, finance.summary.currency),
+                  ],
+                  [
+                    "Other / unclassified",
+                    formatStoredAmount(finance.summary.otherChargesMinor, finance.summary.currency),
+                  ],
+                  [
+                    "Net settlement (Amazon)",
+                    formatStoredAmount(
+                      finance.summary.netSettlementMinor,
+                      finance.summary.currency,
+                    ),
+                  ],
+                  [
+                    "COGS + Packaging",
+                    finance.costAndProfit.totalCostMinor !== null ? (
+                      formatStoredAmount(
+                        finance.costAndProfit.totalCostMinor,
+                        finance.costAndProfit.currency,
+                      )
+                    ) : (
+                      <span>
+                        {formatStoredAmount(null, null)}{" "}
+                        <Link
+                          href="/finance?tab=costs"
+                          className="text-primary underline-offset-4 hover:underline"
+                        >
+                          Enter SKU costs
+                        </Link>
+                      </span>
+                    ),
+                  ],
+                  [
+                    "Net profit",
+                    formatStoredAmount(
+                      finance.costAndProfit.netProfitMinor,
+                      finance.costAndProfit.currency,
+                    ),
+                  ],
+                ]}
+              />
+
+              {finance.summary.feeLines.length > 0 || finance.summary.otherLines.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {finance.summary.feeLines.length > 0 ? (
+                    <div className="rounded-lg border bg-muted/30 p-3">
+                      <p className="text-caption font-medium text-muted-foreground">
+                        Fee breakdown
+                      </p>
+                      <dl className="mt-1.5 space-y-1">
+                        {finance.summary.feeLines.map((line) => (
+                          <div key={line.breakdownType} className="flex justify-between gap-2">
+                            <dt className="font-mono text-caption">{line.breakdownType}</dt>
+                            <dd className="font-medium">
+                              {formatStoredAmount(line.amountMinor, line.currency)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  ) : null}
+                  {finance.summary.otherLines.length > 0 ? (
+                    <div className="rounded-lg border bg-muted/30 p-3">
+                      <p className="text-caption font-medium text-muted-foreground">
+                        Other / unclassified breakdown
+                      </p>
+                      <dl className="mt-1.5 space-y-1">
+                        {finance.summary.otherLines.map((line) => (
+                          <div key={line.breakdownType} className="flex justify-between gap-2">
+                            <dt className="font-mono text-caption">{line.breakdownType}</dt>
+                            <dd className="font-medium">
+                              {formatStoredAmount(line.amountMinor, line.currency)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Posted date</TableHead>
+                    <TableHead>Transaction ID</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Description</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Amount</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {finance.transactions.map((tx) => (
+                    <TableRow key={tx.id}>
+                      <TableCell>{formatStoredDateTime(tx.postedDate)}</TableCell>
+                      <TableCell className="font-mono">{tx.transactionId}</TableCell>
+                      <TableCell>{tx.transactionType}</TableCell>
+                      <TableCell>{formatText(tx.description)}</TableCell>
+                      <TableCell>{formatText(tx.transactionStatus)}</TableCell>
+                      <TableCell className="text-right font-medium">
+                        {formatStoredAmount(tx.totalAmountMinor, tx.currency)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
         </Section>
 

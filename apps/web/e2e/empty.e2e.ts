@@ -9,4 +9,16 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByText("E2E store: last successful sync never")).toBeVisible();
     await expect(page.getByRole("table")).toHaveCount(0);
   });
+
+  test("Finance shows empty state and Not available metrics without fake zeros", async ({
+    page,
+  }) => {
+    const response = await page.goto("/finance");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
+    await expect(page.getByText("No orders synced yet", { exact: true })).toBeVisible();
+    const metrics = page.getByRole("region", { name: "Finance metrics" });
+    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(3);
+    await expect(metrics.getByText("0", { exact: true })).toBeVisible();
+  });
 });

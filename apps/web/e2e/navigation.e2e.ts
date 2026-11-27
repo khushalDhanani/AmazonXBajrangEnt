@@ -35,7 +35,8 @@ test.describe("navigation", () => {
   }) => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: "Main" });
-    for (const label of ["Shipping", "Finance", "GST and Tax", "Settings"]) {
+    await expect(nav.getByRole("link", { name: "Finance" })).toHaveAttribute("href", "/finance");
+    for (const label of ["Shipping", "GST and Tax", "Settings"]) {
       await expect(nav.getByRole("link", { name: label })).toHaveCount(0);
       const item = nav.getByRole("listitem").filter({ hasText: label });
       await expect(item).toContainText("Soon");

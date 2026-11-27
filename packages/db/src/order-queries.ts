@@ -76,7 +76,7 @@ const countedReturnsFor = sql`${R("seller_account_id")} = ${O("seller_account_id
   and ${R("amazon_order_id")} = ${O("amazon_order_id")}
   and ${R("resolution")} is distinct from 'ReturnlessRefund'`;
 
-const displayStatusSql = sql<string | null>`case
+export const displayStatusSql = sql<string | null>`case
   when exists (select 1 from "order_returns" where ${countedReturnsFor}) then
     case
       when exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")})
