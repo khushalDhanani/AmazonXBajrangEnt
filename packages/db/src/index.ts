@@ -31,6 +31,17 @@ export {
 } from "./redact.ts";
 export { saveOrder, type SaveOrderResult } from "./save-order.ts";
 export {
+  listOrderFinTransactions,
+  listOrderIdsForFinanceSync,
+  saveFinTransactions,
+  type FinanceBreakdownInput,
+  type FinanceCurrencyInput,
+  type FinanceItemInput,
+  type FinanceTransactionInput,
+  type FinTransactionWithBreakdowns,
+  type SaveFinTransactionsOptions,
+} from "./finances.ts";
+export {
   listStoredReportRows,
   saveOrderReturns,
   type OrderReturnInput,

@@ -43,6 +43,13 @@ export {
   salesChannelSchema,
   searchOrdersResponseSchema,
 } from "./schemas.js";
+export {
+  financeBreakdownSchema,
+  financeTransactionSchema,
+  listTransactionsResponseSchema,
+  type FinanceBreakdown,
+  type FinanceTransaction,
+} from "./finances.js";
 export { LwaTokenClient, type LwaTokenClientOptions } from "./token-client.js";
 export {
   createSpApiClient,

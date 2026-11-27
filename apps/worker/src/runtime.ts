@@ -14,12 +14,14 @@ import {
   type WorkerLogger,
 } from "./sync/orders-sync.js";
 import { syncAllAccountsReturns, type ReturnsSyncResult } from "./sync/returns-sync.js";
+import { syncAllAccountsFinances, type FinancesSyncResult } from "./sync/finances-sync.js";
 
 export interface WorkerRuntime {
   config: WorkerConfig;
   logger: WorkerLogger;
   runOrdersSync(signal?: AbortSignal): Promise<AccountSyncResult[]>;
   runReturnsSync(signal?: AbortSignal): Promise<ReturnsSyncResult[]>;
+  runFinancesSync(signal?: AbortSignal): Promise<FinancesSyncResult[]>;
   /** Throws PendingMigrationsError when the database is behind the code. Call before any sync. */
   assertSchemaUpToDate(): Promise<void>;
   close(): Promise<void>;
@@ -84,6 +86,14 @@ export function createWorkerRuntime(): WorkerRuntime {
         logger,
         marketplaceId: spApiConfig.marketplaceId,
         lookbackDays: config.returnsLookbackDays,
+        signal,
+      }),
+    runFinancesSync: (signal) =>
+      syncAllAccountsFinances({
+        db,
+        createClient,
+        logger,
+        lookbackDays: config.financesLookbackDays,
         signal,
       }),
     assertSchemaUpToDate: () => assertNoPendingMigrations(databaseUrl),

@@ -450,3 +450,290 @@ export const ORDER_FIXTURES: readonly Order[] = [
     ],
   },
 ];
+
+/*
+ * SYNTHETIC Finances API v2024-06-19 listTransactions transactions for orders in ORDER_FIXTURES.
+ * The shape follows a real response (transaction-level summary breakdowns plus item-level
+ * detail); every ID and amount here is invented. Refund transactions use the documented
+ * description "Refund Order", but their breakdown types are NOT verified against a real refund.
+ * "SyntheticUnknownCharge" is deliberately unknown, to exercise "Other / unclassified".
+ */
+type FixtureBreakdown = { breakdownType: string; amount: number; breakdowns?: FixtureBreakdown[] };
+
+function toBreakdown(b: FixtureBreakdown): Record<string, unknown> {
+  return {
+    breakdownType: b.breakdownType,
+    breakdownAmount: { currencyCode: "INR", currencyAmount: b.amount },
+    ...(b.breakdowns ? { breakdowns: b.breakdowns.map(toBreakdown) } : {}),
+  };
+}
+
+function fixtureTransaction(input: {
+  transactionId: string;
+  orderId: string;
+  transactionType: string;
+  description: string;
+  status: string;
+  postedDate: string;
+  total: number;
+  summary: FixtureBreakdown[];
+  items: { sku: string; quantity: number; total: number; breakdowns: FixtureBreakdown[] }[];
+}): Record<string, unknown> {
+  return {
+    sellingPartnerMetadata: { accountType: "PAYABLE", marketplaceId: "A21TJRUUN4KGV" },
+    relatedIdentifiers: [
+      { relatedIdentifierName: "ORDER_ID", relatedIdentifierValue: input.orderId },
+      { relatedIdentifierName: "SETTLEMENT_ID", relatedIdentifierValue: "00000000001" },
+    ],
+    transactionType: input.transactionType,
+    transactionId: input.transactionId,
+    transactionStatus: input.status,
+    description: input.description,
+    postedDate: input.postedDate,
+    totalAmount: { currencyCode: "INR", currencyAmount: input.total },
+    marketplaceDetails: { marketplaceId: "A21TJRUUN4KGV", marketplaceName: "Amazon.in" },
+    contexts: [
+      {
+        contextType: "DeferredContext",
+        deferralReason: "DD7",
+        maturityDate: "2026-11-30T09:52:05Z",
+      },
+    ],
+    breakdowns: input.summary.map(toBreakdown),
+    items: input.items.map((item) => ({
+      totalAmount: { currencyCode: "INR", currencyAmount: item.total },
+      contexts: [
+        {
+          contextType: "ProductContext",
+          sku: item.sku,
+          quantityShipped: item.quantity,
+          fulfillmentNetwork: "MFN",
+        },
+      ],
+      breakdowns: item.breakdowns.map(toBreakdown),
+    })),
+  };
+}
+
+const fee = (name: string, base: number, tax: number): FixtureBreakdown => ({
+  breakdownType: name,
+  amount: Math.round((base + tax) * 100) / 100,
+  breakdowns: [
+    { breakdownType: "Base", amount: base },
+    { breakdownType: "Tax", amount: tax },
+  ],
+});
+
+function orderPayment(
+  id: string,
+  orderId: string,
+  sku: string,
+  quantity: number,
+  principal: number,
+  tax: number,
+  tcs: number,
+  total: number,
+): Record<string, unknown> {
+  return fixtureTransaction({
+    transactionId: id,
+    orderId,
+    transactionType: "Shipment",
+    description: "Order Payment",
+    status: "DEFERRED",
+    postedDate: "2026-11-19T07:37:15Z",
+    total,
+    summary: [
+      {
+        breakdownType: "Sales",
+        amount: Math.round((principal + tax) * 100) / 100,
+        breakdowns: [
+          { breakdownType: "ProductCharges", amount: principal },
+          { breakdownType: "Tax", amount: tax },
+        ],
+      },
+      {
+        breakdownType: "Expenses",
+        amount: Math.round((tcs - 56.64) * 100) / 100,
+        breakdowns: [
+          { breakdownType: "TaxCollectedAtSource", amount: tcs },
+          {
+            breakdownType: "AmazonFees",
+            amount: -56.64,
+            breakdowns: [fee("FixedClosingFee", -48, -8.64)],
+          },
+        ],
+      },
+    ],
+    items: [
+      {
+        sku,
+        quantity,
+        total,
+        breakdowns: [
+          {
+            breakdownType: "ProductCharges",
+            amount: principal,
+            breakdowns: [{ breakdownType: "OurPricePrincipal", amount: principal }],
+          },
+          {
+            breakdownType: "Tax",
+            amount: tax,
+            breakdowns: [{ breakdownType: "OurPriceTax", amount: tax }],
+          },
+          {
+            breakdownType: "TaxCollectedAtSource",
+            amount: tcs,
+            breakdowns: [{ breakdownType: "TCS-IGST", amount: tcs }],
+          },
+          {
+            breakdownType: "AmazonFees",
+            amount: -56.64,
+            breakdowns: [fee("FixedClosingFee", -48, -8.64)],
+          },
+        ],
+      },
+    ],
+  });
+}
+
+function refundOrder(
+  id: string,
+  orderId: string,
+  sku: string,
+  quantity: number,
+  principal: number,
+  tax: number,
+  tcs: number,
+  unknown: number,
+  total: number,
+): Record<string, unknown> {
+  const itemBreakdowns: FixtureBreakdown[] = [
+    {
+      breakdownType: "ProductCharges",
+      amount: principal,
+      breakdowns: [{ breakdownType: "OurPricePrincipal", amount: principal }],
+    },
+    {
+      breakdownType: "Tax",
+      amount: tax,
+      breakdowns: [{ breakdownType: "OurPriceTax", amount: tax }],
+    },
+    {
+      breakdownType: "TaxCollectedAtSource",
+      amount: tcs,
+      breakdowns: [{ breakdownType: "TCS-IGST", amount: tcs }],
+    },
+    ...(unknown !== 0 ? [{ breakdownType: "SyntheticUnknownCharge", amount: unknown }] : []),
+  ];
+  return fixtureTransaction({
+    transactionId: id,
+    orderId,
+    transactionType: "Refund",
+    description: "Refund Order",
+    status: "DEFERRED",
+    postedDate: "2026-11-26T07:00:00Z",
+    total,
+    summary: [{ breakdownType: "Refund", amount: total }],
+    items: [{ sku, quantity, total, breakdowns: itemBreakdowns }],
+  });
+}
+
+const MFN_POSTAGE = (id: string, orderId: string): Record<string, unknown> =>
+  fixtureTransaction({
+    transactionId: id,
+    orderId,
+    transactionType: "ServiceFee",
+    description: "MfnPostageFee",
+    status: "DEFERRED",
+    postedDate: "2026-11-19T07:38:12Z",
+    total: -88.5,
+    summary: [
+      {
+        breakdownType: "Expenses",
+        amount: -88.5,
+        breakdowns: [{ breakdownType: "AmazonFees", amount: -88.5 }],
+      },
+    ],
+    items: [
+      {
+        sku: "",
+        quantity: 0,
+        total: -88.5,
+        breakdowns: [
+          {
+            breakdownType: "AmazonFees",
+            amount: -88.5,
+            breakdowns: [fee("MFNPostageFee", -75, -13.5)],
+          },
+        ],
+      },
+    ],
+  });
+
+/** Synthetic listTransactions results by order ID (see the comment above). */
+export const FINANCE_TRANSACTION_FIXTURES: Readonly<
+  Record<string, readonly Record<string, unknown>[]>
+> = {
+  // Not returned: sale 798.00, net 649.48.
+  "408-1000010-1010101": [
+    orderPayment(
+      "TX-TEST-0010-SALE",
+      "408-1000010-1010101",
+      "STOLE-BG-OS",
+      2,
+      676.27,
+      121.73,
+      -3.38,
+      737.98,
+    ),
+    MFN_POSTAGE("TX-TEST-0010-POST", "408-1000010-1010101"),
+  ],
+  // Partially returned (1 of 2): sale 1698.00, refund -850.40, net 783.76.
+  "408-1000002-2222222": [
+    orderPayment(
+      "TX-TEST-0002-SALE",
+      "408-1000002-2222222",
+      "KURTI-RD-L",
+      2,
+      1438.98,
+      259.02,
+      -7.2,
+      1634.16,
+    ),
+    refundOrder(
+      "TX-TEST-0002-RFND",
+      "408-1000002-2222222",
+      "KURTI-RD-L",
+      1,
+      -719.49,
+      -129.51,
+      3.6,
+      -5,
+      -850.4,
+    ),
+  ],
+  // Fully returned: sale 2499.00, refund -2488.41, net -56.64.
+  "408-1000003-3333333": [
+    orderPayment(
+      "TX-TEST-0003-SALE",
+      "408-1000003-3333333",
+      "SAREE-SLK-MR",
+      1,
+      2117.8,
+      381.2,
+      -10.59,
+      2431.77,
+    ),
+    refundOrder(
+      "TX-TEST-0003-RFND",
+      "408-1000003-3333333",
+      "SAREE-SLK-MR",
+      1,
+      -2117.8,
+      -381.2,
+      10.59,
+      0,
+      -2488.41,
+    ),
+  ],
+};

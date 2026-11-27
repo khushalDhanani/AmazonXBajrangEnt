@@ -2,6 +2,7 @@ import type { FulfillmentStatus, Order, SearchOrdersResponse } from "@amazonxbaj
 import type { Logger } from "pino";
 import { loadSpApiConfig, type SpApiConfig } from "./config.js";
 import { SpApiError, SpApiReportError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
+import { listTransactionsResponseSchema, type FinanceTransaction } from "./finances.js";
 import { SpApiHttpClient } from "./http-client.js";
 import { createSpApiLogger } from "./logger.js";
 import { TokenBucketRateLimiter, type RateLimiter } from "./rate-limiter.js";
@@ -289,6 +290,43 @@ export class SpApiClient {
     );
 
     return this.validateOrderPayload(data, requestId);
+  }
+
+  /**
+   * GET /finances/2024-06-19/transactions filtered by relatedIdentifierName=ORDER_ID for one order,
+   * following nextToken (same arguments) until it is absent. Data can lag up to 48 hours, so an
+   * empty result means "not posted yet", never zero. In mock mode returns no transactions.
+   */
+  async listOrderTransactions(amazonOrderId: string): Promise<FinanceTransaction[]> {
+    if (!amazonOrderId.trim()) {
+      throw new SpApiValidationError("amazonOrderId must be a non-empty string");
+    }
+    if (!this.httpClient) return [];
+    const transactions: FinanceTransaction[] = [];
+    let nextToken: string | undefined;
+    for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
+      await this.rateLimiter.acquire("listTransactions");
+      const { data } = await this.httpClient.requestWithMeta<unknown>(
+        "/finances/2024-06-19/transactions",
+        {
+          operation: "listTransactions",
+          query: {
+            relatedIdentifierName: "ORDER_ID",
+            relatedIdentifierValue: amazonOrderId,
+            // Without marketplaceId the API returns US MFN data.
+            marketplaceId: this.config.marketplaceId,
+            nextToken,
+          },
+        },
+      );
+      const payload = listTransactionsResponseSchema.parse(data).payload;
+      transactions.push(...(payload?.transactions ?? []));
+      nextToken = payload?.nextToken ?? undefined;
+      if (!nextToken) return transactions;
+    }
+    throw new SpApiValidationError(
+      `listTransactions for ${amazonOrderId} exceeded ${DEFAULT_MAX_PAGES} pages`,
+    );
   }
 
   /** POST /reports/2021-06-30/reports. Returns the new reportId. */

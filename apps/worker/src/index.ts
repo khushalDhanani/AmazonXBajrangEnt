@@ -33,10 +33,22 @@ const returnsScheduler = startScheduler({
   logger: runtime.logger,
 });
 
+const financesScheduler = startScheduler({
+  intervalMs: runtime.config.financesSyncIntervalMinutes * 60 * 1000,
+  run: async (signal) => {
+    await runtime.runFinancesSync(signal);
+  },
+  logger: runtime.logger,
+});
+
 const shutdown = createShutdownHandler({
   scheduler: {
     stop: async () => {
-      await Promise.all([ordersScheduler.stop(), returnsScheduler.stop()]);
+      await Promise.all([
+        ordersScheduler.stop(),
+        returnsScheduler.stop(),
+        financesScheduler.stop(),
+      ]);
     },
   },
   cleanup: () => runtime.close(),

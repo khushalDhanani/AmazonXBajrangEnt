@@ -322,3 +322,24 @@ export const orderReturns = pgTable(
     ),
   ],
 );
+
+/**
+ * The seller's own costs per SKU (entered in the dashboard, never from Amazon). Null means
+ * "not entered", which is different from zero.
+ */
+export const skuCosts = pgTable(
+  "sku_costs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    sku: text("sku").notNull(),
+    cogsMinor: bigint("cogs_minor", { mode: "bigint" }),
+    packagingMinor: bigint("packaging_minor", { mode: "bigint" }),
+    currency: char("currency", { length: 3 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [unique("sku_costs_seller_sku_uidx").on(t.sellerAccountId, t.sku)],
+);

@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   createSpApiClient,
@@ -1308,5 +1308,53 @@ describe("Reports API v2021-06-30 (mocked fetch, synthetic report rows)", () => 
       { a: "3", b: "" },
     ]);
     expect(parseTabDelimitedReport("")).toEqual([]);
+  });
+});
+
+describe("Finances API v2024-06-19 listTransactions (mocked fetch, synthetic transactions)", () => {
+  const ORDER_ID = "408-1000002-2222222";
+  const [sale, refund] = FINANCE_TRANSACTION_FIXTURES[ORDER_ID] ?? [];
+
+  it("filters by ORDER_ID, sends the India marketplace and follows nextToken with the same arguments", async () => {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|finances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return url.searchParams.get("nextToken")
+        ? jsonResponse({ payload: { transactions: [refund] } })
+        : jsonResponse({ payload: { transactions: [sale], nextToken: "page-2" } });
+    });
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const transactions = await client.listOrderTransactions(ORDER_ID);
+
+    expect(transactions.map((t) => t.transactionId)).toEqual([
+      "TX-TEST-0002-SALE",
+      "TX-TEST-0002-RFND",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.host).toBe("sellingpartnerapi-eu.amazon.com");
+      expect(url.pathname).toBe("/finances/2024-06-19/transactions");
+      expect(url.searchParams.get("relatedIdentifierName")).toBe("ORDER_ID");
+      expect(url.searchParams.get("relatedIdentifierValue")).toBe(ORDER_ID);
+      expect(url.searchParams.get("marketplaceId")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.has("postedAfter")).toBe(false);
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    // Undocumented fields are kept (passthrough), and the nested tree is intact.
+    expect(JSON.stringify(transactions[0])).toContain("OurPricePrincipal");
+    expect(OPERATION_RATE_LIMITS.listTransactions).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("returns no transactions in mock mode without any request, and rejects an empty order ID", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(await client.listOrderTransactions(ORDER_ID)).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await expect(client.listOrderTransactions(" ")).rejects.toBeInstanceOf(SpApiValidationError);
   });
 });
