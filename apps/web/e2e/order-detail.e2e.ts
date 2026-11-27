@@ -29,7 +29,9 @@ test.describe("order detail (synthetic test fixtures)", () => {
     await expect(flags).toContainText("Yes");
     await expect(main.getByText("PRIME", { exact: true })).toBeVisible();
 
-    const items = main.getByRole("table").first();
+    const items = main
+      .getByRole("table")
+      .filter({ has: page.getByRole("columnheader", { name: "Tax (proceeds)" }) });
     await expect(items.getByRole("columnheader", { name: "Tax (proceeds)" })).toBeVisible();
     await expect(items.getByRole("row").nth(1)).toContainText("₹");
   });

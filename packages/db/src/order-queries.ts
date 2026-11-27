@@ -17,6 +17,7 @@ import type { Database } from "./db.ts";
 import {
   orderItems,
   orderPackages,
+  orderReturns,
   orderProceedsLines,
   orders,
   rawPayloads,
@@ -40,7 +41,54 @@ export interface OrderListRow {
   trackingNumbers: string[];
   grandTotalMinor: bigint | null;
   currency: string | null;
+  returnState: ReturnState | null;
+  deliveryState: DeliveryState | null;
 }
+
+/**
+ * Derived from synced returns; the stored order status is never changed. "RETURNED" needs every
+ * item's returned quantity (matched on sku) to reach its known ordered quantity; any other order
+ * with returns, including unknown ordered quantities, is "PARTIALLY_RETURNED".
+ */
+export type ReturnState = "RETURNED" | "PARTIALLY_RETURNED";
+/**
+ * MERCHANT orders: "DELIVERED" when every package has status DELIVERED. AMAZON (FBA) orders:
+ * "UNKNOWN", because the Orders API has no delivery flag for them.
+ */
+export type DeliveryState = "DELIVERED" | "UNKNOWN";
+
+/**
+ * A table-qualified column reference. Drizzle omits table names in single-table selects, which
+ * would make the correlated subqueries below resolve columns against the inner table.
+ */
+function col(table: string, column: string): SQL {
+  return sql`${sql.identifier(table)}.${sql.identifier(column)}`;
+}
+
+const O = (column: string) => col("orders", column);
+const I = (column: string) => col("order_items", column);
+const R = (column: string) => col("order_returns", column);
+const P = (column: string) => col("order_packages", column);
+
+const returnStateSql = sql<ReturnState | null>`case
+  when not exists (select 1 from "order_returns" where ${R("seller_account_id")} = ${O("seller_account_id")}
+    and ${R("amazon_order_id")} = ${O("amazon_order_id")}) then null
+  when exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")})
+    and not exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")}
+      and (${I("quantity_ordered")} is null or coalesce((select sum(${R("quantity")})
+        from "order_returns" where ${R("seller_account_id")} = ${O("seller_account_id")}
+        and ${R("amazon_order_id")} = ${O("amazon_order_id")}
+        and ${R("sku")} = ${I("sku")}), 0) < ${I("quantity_ordered")}))
+    then 'RETURNED'
+  else 'PARTIALLY_RETURNED' end`;
+
+const deliveryStateSql = sql<DeliveryState | null>`case
+  when ${O("fulfilled_by")} = 'AMAZON' then 'UNKNOWN'
+  when ${O("fulfilled_by")} = 'MERCHANT'
+    and exists (select 1 from "order_packages" where ${P("order_id")} = ${O("id")})
+    and not exists (select 1 from "order_packages" where ${P("order_id")} = ${O("id")}
+      and ${P("status")} is distinct from 'DELIVERED') then 'DELIVERED'
+  else null end`;
 
 export interface OrderList {
   rows: OrderListRow[];
@@ -79,6 +127,9 @@ export type OrderDetail = typeof orders.$inferSelect & {
   packages: (typeof orderPackages.$inferSelect)[];
   /** The most recently saved SP-API payload for this order (buyer data already removed). */
   rawPayload: { payload: unknown; fetchedAt: Date } | null;
+  returns: (typeof orderReturns.$inferSelect)[];
+  returnState: ReturnState | null;
+  deliveryState: DeliveryState | null;
 };
 
 export interface OrdersSyncStatus {
@@ -160,6 +211,8 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
         and ${orderPackages.trackingNumber} is not null), '{}')`,
       grandTotalMinor: orders.grandTotalMinor,
       currency: orders.currency,
+      returnState: returnStateSql,
+      deliveryState: deliveryStateSql,
     })
     .from(orders)
     .leftJoin(orderItems, eq(orderItems.orderId, orders.id))
@@ -214,6 +267,21 @@ export async function getOrderDetail(db: Database, orderId: string): Promise<Ord
       .orderBy(asc(orderPackages.packageReferenceId)),
   ]);
 
+  const [states] = await db
+    .select({ returnState: returnStateSql, deliveryState: deliveryStateSql })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  const returns = await db
+    .select()
+    .from(orderReturns)
+    .where(
+      and(
+        eq(orderReturns.sellerAccountId, order.sellerAccountId),
+        eq(orderReturns.amazonOrderId, order.amazonOrderId),
+      ),
+    )
+    .orderBy(sql`${orderReturns.returnDate} asc nulls last`, asc(orderReturns.sku));
+
   const [raw] = await db
     .select({ payload: rawPayloads.payload, fetchedAt: rawPayloads.fetchedAt })
     .from(rawPayloads)
@@ -226,7 +294,16 @@ export async function getOrderDetail(db: Database, orderId: string): Promise<Ord
     .orderBy(desc(rawPayloads.fetchedAt))
     .limit(1);
 
-  return { ...order, items, proceedsLines, packages, rawPayload: raw ?? null };
+  return {
+    ...order,
+    items,
+    proceedsLines,
+    packages,
+    rawPayload: raw ?? null,
+    returns,
+    returnState: states?.returnState ?? null,
+    deliveryState: states?.deliveryState ?? null,
+  };
 }
 
 /** Orders sync status for every seller account; accounts that never synced have null fields. */

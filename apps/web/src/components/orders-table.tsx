@@ -29,6 +29,8 @@ export interface OrdersTableRow {
   orderId: string;
   purchaseDate: string;
   status: string | null;
+  returnState: string | null;
+  deliveryState: string | null;
   channel: string;
   marketplace: string;
   items: string;
@@ -126,7 +128,13 @@ function SortHeader({ label, sort }: { label: string; sort: ColumnSort | undefin
 function cellContent(row: OrdersTableRow, key: OrderColumnKey) {
   switch (key) {
     case "status":
-      return row.status ? <StatusBadge kind="order" status={row.status} /> : "—";
+      return (
+        <span className="flex flex-wrap gap-1">
+          {row.status ? <StatusBadge kind="order" status={row.status} /> : "—"}
+          {row.returnState ? <StatusBadge kind="return" status={row.returnState} /> : null}
+          {row.deliveryState ? <StatusBadge kind="delivery" status={row.deliveryState} /> : null}
+        </span>
+      );
     case "programs":
       return row.programs.length === 0 ? (
         "—"

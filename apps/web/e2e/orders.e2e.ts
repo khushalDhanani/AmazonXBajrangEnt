@@ -29,7 +29,11 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
       // Fixture orders carry no grand total: it must say so, never show zero.
       await expect(cells.nth(totalColumn)).toHaveText("Not available");
       const status = (await cells.nth(statusColumn).textContent())?.trim() ?? "";
-      expect(ORDER_STATUS_LABELS.has(status), `unexpected status text "${status}"`).toBe(true);
+      // The cell starts with Amazon's status; derived return/delivery badges may follow.
+      expect(
+        [...ORDER_STATUS_LABELS].some((label) => status.startsWith(label)),
+        `unexpected status text "${status}"`,
+      ).toBe(true);
     }
     await expect(page.getByRole("table")).not.toContainText("₹0.00");
   });
@@ -59,7 +63,9 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     await expect(main.getByText("Not available", { exact: true })).toBeVisible();
     await expect(main).not.toContainText("₹0.00");
 
-    const proceeds = main.getByRole("table").nth(1);
+    const proceeds = main
+      .getByRole("table")
+      .filter({ has: page.getByRole("columnheader", { name: "Applies to" }) });
     await expect(proceeds.getByRole("row").filter({ hasText: "ITEM" }).first()).toContainText(
       "₹1,698.00",
     );
@@ -67,7 +73,9 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
       "-₹100.00",
     );
 
-    const packages = main.getByRole("table").nth(2);
+    const packages = main
+      .getByRole("table")
+      .filter({ has: page.getByRole("columnheader", { name: "Tracking number" }) });
     await expect(packages).toContainText("pkg-1000002-1");
     await expect(packages).toContainText("In transit");
     // Shipped 2026-11-21T14:00:00Z.

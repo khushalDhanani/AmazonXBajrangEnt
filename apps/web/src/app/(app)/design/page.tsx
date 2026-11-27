@@ -257,6 +257,13 @@ export default function DesignPage() {
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <span className="w-20 text-caption text-muted-foreground">Derived</span>
+            <StatusBadge kind="return" status="PARTIALLY_RETURNED" />
+            <StatusBadge kind="return" status="RETURNED" />
+            <StatusBadge kind="delivery" status="DELIVERED" />
+            <StatusBadge kind="delivery" status="UNKNOWN" />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <span className="w-20 text-caption text-muted-foreground">Unknown</span>
             <StatusBadge kind="order" status="SOME_NEW_STATUS" />
           </div>

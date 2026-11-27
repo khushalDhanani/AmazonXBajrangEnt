@@ -128,3 +128,16 @@ export class SpApiValidationError extends Error {
     this.name = "SpApiValidationError";
   }
 }
+
+/** A report finished without a document (FATAL or CANCELLED), or polling gave up. */
+export class SpApiReportError extends Error {
+  readonly reportId: string;
+  readonly processingStatus: string | undefined;
+
+  constructor(reportId: string, processingStatus: string | undefined, message: string) {
+    super(message);
+    this.name = "SpApiReportError";
+    this.reportId = reportId;
+    this.processingStatus = processingStatus;
+  }
+}

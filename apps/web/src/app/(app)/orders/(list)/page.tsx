@@ -55,6 +55,8 @@ function toTableRow(order: OrderListRow): OrdersTableRow {
     orderId: order.amazonOrderId,
     purchaseDate: formatDateTime(order.createdTime.toISOString()),
     status: order.fulfillmentStatus,
+    returnState: order.returnState,
+    deliveryState: order.deliveryState,
     channel: formatText(order.fulfilledBy),
     marketplace: formatText(order.marketplaceId),
     items: order.unitsOrdered === null ? formatText(null) : String(order.unitsOrdered),

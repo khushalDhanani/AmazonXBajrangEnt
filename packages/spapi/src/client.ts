@@ -1,10 +1,21 @@
 import type { FulfillmentStatus, Order, SearchOrdersResponse } from "@amazonxbaj/shared";
 import type { Logger } from "pino";
 import { loadSpApiConfig, type SpApiConfig } from "./config.js";
-import { SpApiError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
+import { SpApiError, SpApiReportError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
 import { SpApiHttpClient } from "./http-client.js";
 import { createSpApiLogger } from "./logger.js";
 import { TokenBucketRateLimiter, type RateLimiter } from "./rate-limiter.js";
+import {
+  createReportResponseSchema,
+  decodeReportDocument,
+  parseTabDelimitedReport,
+  reportDocumentSchema,
+  reportSchema,
+  type Report,
+  type ReportDocument,
+  type ReportRequest,
+  type ReportRow,
+} from "./reports.js";
 import { getOrderApiResponseSchema, searchOrdersResponseSchema } from "./schemas.js";
 import { LwaTokenClient } from "./token-client.js";
 
@@ -59,6 +70,16 @@ export interface GetOrderOptions {
 export interface SearchAllOrdersOptions {
   maxPages?: number;
 }
+
+export interface FetchReportRowsOptions {
+  /** Wait between getReport polls (default 30 s). */
+  pollIntervalMs?: number;
+  /** Polls before giving up (default 60, about 30 minutes). */
+  maxPolls?: number;
+}
+
+const DEFAULT_REPORT_POLL_INTERVAL_MS = 30_000;
+const DEFAULT_REPORT_MAX_POLLS = 60;
 
 export interface SpApiClientDependencies {
   config?: SpApiConfig;
@@ -146,10 +167,15 @@ export class SpApiClient {
   private readonly logger: Logger;
   private readonly rateLimiter: RateLimiter;
   private readonly httpClient: SpApiHttpClient | null;
+  private readonly fetchFn: typeof fetch;
+  private readonly sleepFn: (ms: number) => Promise<void>;
 
   constructor(deps: SpApiClientDependencies = {}) {
     this.config = deps.config ?? loadSpApiConfig();
     this.nowFn = deps.nowFn ?? Date.now;
+    this.fetchFn = deps.fetchFn ?? fetch;
+    this.sleepFn =
+      deps.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.strictSchema = deps.strictSchema ?? this.config.strictSchema;
     this.logger = deps.logger ?? createSpApiLogger();
     this.rateLimiter =
@@ -263,6 +289,101 @@ export class SpApiClient {
     );
 
     return this.validateOrderPayload(data, requestId);
+  }
+
+  /** POST /reports/2021-06-30/reports. Returns the new reportId. */
+  async createReport(request: ReportRequest): Promise<string> {
+    const httpClient = this.requireHttpClient("createReport");
+    await this.rateLimiter.acquire("createReport");
+    const { data } = await httpClient.requestWithMeta<unknown>("/reports/2021-06-30/reports", {
+      method: "POST",
+      operation: "createReport",
+      body: request,
+    });
+    return createReportResponseSchema.parse(data).reportId;
+  }
+
+  /** GET /reports/2021-06-30/reports/{reportId}. */
+  async getReport(reportId: string): Promise<Report> {
+    const httpClient = this.requireHttpClient("getReport");
+    await this.rateLimiter.acquire("getReport");
+    const { data } = await httpClient.requestWithMeta<unknown>(
+      `/reports/2021-06-30/reports/${encodeURIComponent(reportId)}`,
+      { operation: "getReport" },
+    );
+    return reportSchema.parse(data);
+  }
+
+  /** GET /reports/2021-06-30/documents/{reportDocumentId}. The URL expires after 5 minutes. */
+  async getReportDocument(reportDocumentId: string): Promise<ReportDocument> {
+    const httpClient = this.requireHttpClient("getReportDocument");
+    await this.rateLimiter.acquire("getReportDocument");
+    const { data } = await httpClient.requestWithMeta<unknown>(
+      `/reports/2021-06-30/documents/${encodeURIComponent(reportDocumentId)}`,
+      { operation: "getReportDocument" },
+    );
+    return reportDocumentSchema.parse(data);
+  }
+
+  /**
+   * createReport, then poll getReport until DONE, then getReportDocument, then download, decompress
+   * and parse the tab-delimited document. FATAL and CANCELLED throw SpApiReportError (the docs I
+   * checked do not say CANCELLED means "no data", so it is not treated as an empty report).
+   * In mock mode there is no data: returns [] without any request.
+   */
+  async fetchReportRows(
+    request: ReportRequest,
+    options: FetchReportRowsOptions = {},
+  ): Promise<ReportRow[]> {
+    if (!this.httpClient) {
+      return [];
+    }
+    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REPORT_POLL_INTERVAL_MS;
+    const maxPolls = options.maxPolls ?? DEFAULT_REPORT_MAX_POLLS;
+
+    const reportId = await this.createReport(request);
+    let report: Report | null = null;
+    for (let poll = 1; poll <= maxPolls; poll += 1) {
+      report = await this.getReport(reportId);
+      if (report.processingStatus === "DONE" || report.processingStatus === "FATAL") break;
+      if (report.processingStatus === "CANCELLED") break;
+      await this.sleepFn(pollIntervalMs);
+    }
+
+    const status = report?.processingStatus;
+    if (status !== "DONE" || !report?.reportDocumentId) {
+      throw new SpApiReportError(
+        reportId,
+        status,
+        status === "DONE"
+          ? `Report ${reportId} is DONE but has no reportDocumentId`
+          : `Report ${reportId} ended with status ${status ?? "unknown"} after polling`,
+      );
+    }
+
+    const document = await this.getReportDocument(report.reportDocumentId);
+    // The presigned document URL is not an SP-API endpoint: no access token is sent to it.
+    const response = await this.fetchFn(document.url);
+    if (!response.ok) {
+      throw new SpApiReportError(
+        reportId,
+        status,
+        `Report document download failed with HTTP ${response.status}`,
+      );
+    }
+    const text = decodeReportDocument(
+      new Uint8Array(await response.arrayBuffer()),
+      document.compressionAlgorithm,
+      response.headers.get("content-type"),
+    );
+    return parseTabDelimitedReport(text);
+  }
+
+  private requireHttpClient(operation: string): SpApiHttpClient {
+    if (!this.httpClient) {
+      throw new SpApiValidationError(`${operation} is not available in mock mode`);
+    }
+    return this.httpClient;
   }
 
   /**

@@ -73,6 +73,32 @@ describe("getStatusPresentation", () => {
   });
 });
 
+describe("derived return and delivery states", () => {
+  it("labels return states and delivery states with a tone", () => {
+    expect(getStatusPresentation("return", "PARTIALLY_RETURNED")).toEqual({
+      label: "Partially returned",
+      tone: "warning",
+    });
+    expect(getStatusPresentation("return", "RETURNED")).toEqual({
+      label: "Returned",
+      tone: "danger",
+    });
+    expect(getStatusPresentation("delivery", "DELIVERED")).toEqual({
+      label: "Delivered",
+      tone: "success",
+    });
+    expect(getStatusPresentation("delivery", "UNKNOWN")).toEqual({
+      label: "Delivery unknown",
+      tone: "neutral",
+    });
+    // Derived kinds never accept Amazon order statuses.
+    expect(getStatusPresentation("return", "SHIPPED")).toEqual({
+      label: "SHIPPED",
+      tone: "neutral",
+    });
+  });
+});
+
 describe("StatusBadge", () => {
   it("always renders the text label alongside the tone classes", () => {
     const html = renderToStaticMarkup(

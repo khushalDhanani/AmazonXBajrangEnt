@@ -3,6 +3,7 @@ import { createWorkerRuntime } from "./runtime.js";
 async function main(): Promise<number> {
   const runtime = createWorkerRuntime();
   try {
+    await runtime.assertSchemaUpToDate();
     const results = await runtime.runOrdersSync();
     const failed = results.filter((r) => r.status !== "success");
     runtime.logger.info(

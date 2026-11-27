@@ -204,6 +204,7 @@ Use pnpm only.
 - `pnpm --filter @amazonxbaj/spapi smoke`: mock mode only.
 - `pnpm db:generate`: generate Drizzle SQL migrations for `packages/db`.
 - `pnpm db:migrate`: apply Drizzle migrations to Postgres.
+- `pnpm db:check`: compare the migrations in `packages/db/drizzle` with the database; exits 1 and lists any pending ones. `pnpm dev` runs it first.
 - `pnpm db:seed`: create one seller account named from `SELLER_NAME` (default "My store") if it does not exist.
 - `pnpm --filter @amazonxbaj/worker sync:once`: run one orders sync for all seller accounts, then exit.
 - `pnpm e2e`: build the web app, then run the Playwright E2E suite against disposable databases (mock SP-API only).
@@ -302,6 +303,16 @@ For changes to `packages/shared` or code used by multiple apps:
 - The sync cursor moves only after a fully successful run (every page fetched, every order saved).
 - Sync is idempotent: re-running it must leave the same rows.
 
+# Returns and Delivery Rules
+
+- The Orders API has no return status. Returns come from the Reports API v2021-06-30 (`createReport`, then poll `getReport`, then `getReportDocument`, then download): `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (MFN, at most 60 days per request) and `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA` (FBA).
+- Roles (Amazon docs): MFN needs Inventory and Order Tracking plus Direct to Consumer Shipping (Restricted); FBA needs Pricing or Amazon Fulfillment.
+- Every report row is saved raw (`raw_payloads`, source `returns_report_<reportType>`). FBA rows are mapped with their documented keys into `order_returns`; MFN rows stay raw until the exact header text is verified.
+- `order_returns` holds one row per return event (unique on seller, fulfillment type, order ID, SKU and return-event ID), so repeat returns add up. The FBA report has no RMA ID or refund amount: keep them null, never zero.
+- "Returned" and "Partially returned" are derived at read time; never overwrite `orders.fulfillment_status`. "Delivered" for MERCHANT orders means every package is `DELIVERED`; FBA delivery is "unknown".
+- Report documents are GZIP-compressed when `compressionAlgorithm` says so, and decoded with the charset from the download's Content-Type. The presigned URL is not an SP-API endpoint: never send the access token to it.
+- `FATAL`, `CANCELLED` and polling timeouts fail the run (do not assume `CANCELLED` means "no data").
+
 # Amazon Finances API Rules
 
 - Use Finances API `v2024-06-19`.
@@ -386,6 +397,24 @@ For changes to `packages/shared` or code used by multiple apps:
 - Never expose access tokens, refresh tokens, credentials or secrets.
 - Use placeholders in examples.
 - Protect sensitive information in UI, API responses and logs.
+
+# Schema Change Flow (strict)
+
+A dev server hot-reloads new code instantly, but a migration only exists in the database once it is applied. Code that needs a new table or column breaks the running app until then. E2E cannot catch this: it always builds fresh, fully migrated databases.
+
+For every task that adds or changes a migration:
+
+1. Generate the migration with `pnpm db:generate` and review the SQL. Additive only, unless the user approves otherwise.
+2. Prove it on disposable databases: the unit tests and E2E (which migrate fresh databases).
+3. Before reporting done, ask the user's approval to apply it to the development database. Confirm the target first (database name, applied migrations from `pnpm db:check`, row counts), then run `pnpm db:migrate` and show `pnpm db:check` before and after.
+4. Real-environment check: request the affected pages from the running dev server (HTTP smoke check: status 200 and no error markers) and report the result.
+5. If the user declines step 3, say plainly that every page or job using the new schema will fail until `pnpm db:migrate` runs, including pages already open in a dev server.
+
+The guards behind this flow (do not remove them):
+
+- `pnpm dev` runs `pnpm db:check` first and stops if migrations are pending.
+- The worker (`index.ts`, `sync:once`) refuses to run when migrations are pending.
+- The web server refuses to start when the database is reachable but missing migrations (`src/instrumentation.ts`). An unreachable database only warns, so pages show their error state.
 
 # Database Policy
 
@@ -520,6 +549,10 @@ When a change touches a route, the app shell or a user flow, E2E covers:
 - Report the exact command, the pass, fail and skip counts, and the browser and viewport used.
 - If E2E could not run (no runner installed, PostgreSQL unavailable, port conflict), say so and why. Never mark it as passed.
 
+## What E2E does not prove
+
+E2E runs the code against fresh, fully migrated, disposable databases with synthetic data. It cannot detect problems in the real environment, such as a development database that is behind the code (pending migrations), different configuration, or real Amazon data shapes. Passing E2E is necessary, not sufficient. When a task changes the database schema, configuration, environment variables or a data-sync path, also run the real-environment check in the Schema Change Flow and report it separately as an "HTTP smoke check on the dev server".
+
 # Not Confirmed Yet — Do Not Guess
 
 The following are not confirmed and must not be hardcoded or assumed:
@@ -531,6 +564,10 @@ The following are not confirmed and must not be hardcoded or assumed:
 - Some item-level tax fields.
 - Unverified tax calculation rules.
 - Unverified Amazon API fields or behaviours.
+- The exact column headers of `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (the docs list display names only).
+- Whether the returns reports are available in the India store.
+- What a `CANCELLED` report processing status means.
+- The `return-date` format in the FBA returns report.
 
 Keep raw API payloads when necessary.
 
@@ -575,6 +612,7 @@ Before declaring any task complete, verify:
 - [ ] `git status` was checked right before the final report, and any changes made outside the task (such as commits during the task) were reported.
 - [ ] No process was stopped that the task did not start.
 - [ ] For changes to routes, the shell or user flows: E2E was run and reported per the E2E Testing Policy, or reported as not run with the reason.
+- [ ] For schema changes: the Schema Change Flow was followed. The migration was applied to the development database with approval (or the user was told exactly what breaks until it is), and `pnpm db:check` plus an HTTP smoke check on the dev server were reported.
 
 # Restricted
 

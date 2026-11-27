@@ -1,4 +1,10 @@
 export { createDb, type Database, type DbConnection } from "./db.ts";
+export {
+  assertNoPendingMigrations,
+  getMigrationStatus,
+  PendingMigrationsError,
+  type MigrationStatus,
+} from "./migration-status.ts";
 export { runMigrations } from "./migrate.ts";
 export { toMinorUnits } from "./money.ts";
 export {
@@ -13,6 +19,8 @@ export {
   type OrderListRow,
   type OrderSortField,
   type OrdersSyncStatus,
+  type DeliveryState,
+  type ReturnState,
   type SortDirection,
 } from "./order-queries.ts";
 export {
@@ -22,6 +30,7 @@ export {
   type SaveRawPayloadResult,
 } from "./redact.ts";
 export { saveOrder, type SaveOrderResult } from "./save-order.ts";
+export { saveOrderReturns, type OrderReturnInput } from "./order-returns.ts";
 export { ensureSellerAccount, type SellerAccountRef } from "./seller-accounts.ts";
 export {
   acquireLease,

@@ -2,6 +2,7 @@ export interface WorkerConfig {
   syncIntervalMinutes: number;
   syncBackfillDays: number;
   syncOverlapMinutes: number;
+  returnsLookbackDays: number;
 }
 
 function readInteger(
@@ -30,5 +31,6 @@ export function loadWorkerConfig(
     syncIntervalMinutes: readInteger(env, "SYNC_INTERVAL_MINUTES", 15, 1),
     syncBackfillDays: readInteger(env, "SYNC_BACKFILL_DAYS", 30, 1),
     syncOverlapMinutes: readInteger(env, "SYNC_OVERLAP_MINUTES", 5, 0),
+    returnsLookbackDays: readInteger(env, "RETURNS_LOOKBACK_DAYS", 60, 1),
   };
 }

@@ -3,7 +3,20 @@ import { createShutdownHandler, startScheduler } from "./scheduler.js";
 
 const runtime = createWorkerRuntime();
 
-const scheduler = startScheduler({
+try {
+  await runtime.assertSchemaUpToDate();
+} catch (error: unknown) {
+  runtime.logger.error(
+    { error: error instanceof Error ? error.message : String(error) },
+    "Worker not started: the database schema is not ready",
+  );
+  await runtime.close();
+  process.exit(1);
+}
+
+const RETURNS_SYNC_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+const ordersScheduler = startScheduler({
   intervalMs: runtime.config.syncIntervalMinutes * 60 * 1000,
   run: async (signal) => {
     await runtime.runOrdersSync(signal);
@@ -11,8 +24,21 @@ const scheduler = startScheduler({
   logger: runtime.logger,
 });
 
+// Daily: returns reports are slow to generate and their rate limits are low.
+const returnsScheduler = startScheduler({
+  intervalMs: RETURNS_SYNC_INTERVAL_MS,
+  run: async (signal) => {
+    await runtime.runReturnsSync(signal);
+  },
+  logger: runtime.logger,
+});
+
 const shutdown = createShutdownHandler({
-  scheduler,
+  scheduler: {
+    stop: async () => {
+      await Promise.all([ordersScheduler.stop(), returnsScheduler.stop()]);
+    },
+  },
   cleanup: () => runtime.close(),
   exit: (code) => process.exit(code),
   logger: runtime.logger,

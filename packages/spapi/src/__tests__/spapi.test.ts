@@ -1,4 +1,5 @@
 import { Writable } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -8,12 +9,15 @@ import {
   LwaTokenClient,
   OPERATION_RATE_LIMITS,
   ORDERS_INCLUDED_DATA_VALUES,
+  parseTabDelimitedReport,
+  RETURNS_REPORT_TYPES,
   searchOrdersResponseSchema,
   SpApiAuthError,
   SpApiError,
   SpApiHttpClient,
   SpApiSchemaError,
   SpApiTimeoutError,
+  SpApiReportError,
   SpApiValidationError,
   syncOrders,
   TokenBucketRateLimiter,
@@ -1135,5 +1139,174 @@ describe("syncOrders over HTTP (mocked fetch, no real Amazon calls)", () => {
     await expect(
       syncOrders(client, { since: "2026-11-01T00:00:00.000Z", marketplaceIds: [] }).next(),
     ).rejects.toThrow(/marketplaceIds/);
+  });
+});
+
+describe("Reports API v2021-06-30 (mocked fetch, synthetic report rows)", () => {
+  const DOCUMENT_URL = "https://reports-bucket.example/document-1?signature=abc";
+  // Synthetic FBA returns rows using the documented column keys; not real orders.
+  const FBA_TSV = [
+    "return-date\torder-id\tsku\tasin\tquantity\treason\tstatus\tlicense-plate-number",
+    "2026-11-20T10:00:00+00:00\t408-0000001-0000001\tSKU-A\tB0TEST0001\t1\tDEFECTIVE\tReimbursed\tLPN-1",
+    "",
+  ].join("\r\n");
+
+  function reportsApi(
+    statuses: string[],
+    documentBody: Uint8Array,
+    headers: Record<string, string> = {},
+    throttleFirstCreate = false,
+  ) {
+    let throttled = !throttleFirstCreate;
+    const calls: { url: URL; init: RequestInit | undefined }[] = [];
+    const queue = [...statuses];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      calls.push({ url, init });
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|reports", expires_in: 3600 });
+      }
+      if (url.pathname === "/reports/2021-06-30/reports" && init?.method === "POST") {
+        if (!throttled) {
+          throttled = true;
+          return jsonResponse({}, { status: 429, headers: { "Retry-After": "3" } });
+        }
+        return jsonResponse({ reportId: "R1" }, { status: 202 });
+      }
+      if (url.pathname === "/reports/2021-06-30/reports/R1") {
+        const processingStatus = queue.shift() ?? "DONE";
+        return jsonResponse({
+          reportId: "R1",
+          reportType: RETURNS_REPORT_TYPES.FBA,
+          processingStatus,
+          ...(processingStatus === "DONE" ? { reportDocumentId: "D1" } : {}),
+        });
+      }
+      if (url.pathname === "/reports/2021-06-30/documents/D1") {
+        return jsonResponse({
+          reportDocumentId: "D1",
+          url: DOCUMENT_URL,
+          compressionAlgorithm: "GZIP",
+        });
+      }
+      if (url.href === DOCUMENT_URL) {
+        return new Response(documentBody, { status: 200, headers });
+      }
+      throw new Error(`unexpected request ${url.href}`);
+    });
+    const sleeps: number[] = [];
+    const client = createSpApiClient({
+      config: createLiveConfig(),
+      fetchFn,
+      sleepFn: async (ms) => {
+        sleeps.push(ms);
+      },
+      logger: createSpApiLogger({ level: "silent" }),
+      rateLimiter: { acquire: async () => undefined },
+    });
+    return { client, calls, sleeps };
+  }
+
+  const request = {
+    reportType: RETURNS_REPORT_TYPES.FBA,
+    marketplaceIds: ["A21TJRUUN4KGV"],
+    dataStartTime: "2026-10-01T00:00:00.000Z",
+    dataEndTime: "2026-11-25T00:00:00.000Z",
+  };
+
+  it("creates, polls until DONE, downloads the gzipped document without a token and parses rows", async () => {
+    const { client, calls, sleeps } = reportsApi(
+      ["IN_QUEUE", "IN_PROGRESS", "DONE"],
+      gzipSync(Buffer.from(FBA_TSV, "utf8")),
+      { "content-type": "text/plain; charset=UTF-8" },
+    );
+
+    const rows = await client.fetchReportRows(request, { pollIntervalMs: 15_000 });
+
+    expect(rows).toEqual([
+      {
+        "return-date": "2026-11-20T10:00:00+00:00",
+        "order-id": "408-0000001-0000001",
+        sku: "SKU-A",
+        asin: "B0TEST0001",
+        quantity: "1",
+        reason: "DEFECTIVE",
+        status: "Reimbursed",
+        "license-plate-number": "LPN-1",
+      },
+    ]);
+    expect(sleeps).toEqual([15_000, 15_000]);
+
+    const create = calls.find((c) => c.url.pathname === "/reports/2021-06-30/reports");
+    expect(JSON.parse(String(create?.init?.body))).toEqual(request);
+    expect(new Headers(create?.init?.headers).get("content-type")).toBe("application/json");
+    expect(new Headers(create?.init?.headers).get("x-amz-access-token")).toBe("Atza|reports");
+
+    const download = calls.find((c) => c.url.href === DOCUMENT_URL);
+    expect(new Headers(download?.init?.headers).get("x-amz-access-token")).toBeNull();
+  });
+
+  it("decodes the document with the charset from Content-Type", async () => {
+    const latin1 = Buffer.from("order-id\treason\n408-1\tCaf\u00e9\n", "latin1");
+    const { client } = reportsApi(["DONE"], gzipSync(latin1), {
+      "content-type": "text/plain; charset=ISO-8859-1",
+    });
+    expect(await client.fetchReportRows(request)).toEqual([
+      { "order-id": "408-1", reason: "Caf\u00e9" },
+    ]);
+  });
+
+  it("fails on FATAL or CANCELLED, and when polling runs out, without downloading", async () => {
+    for (const status of ["FATAL", "CANCELLED"]) {
+      const { client, calls } = reportsApi([status], new Uint8Array());
+      await expect(client.fetchReportRows(request)).rejects.toMatchObject({
+        name: "SpApiReportError",
+        reportId: "R1",
+        processingStatus: status,
+      });
+      expect(calls.some((c) => c.url.href === DOCUMENT_URL)).toBe(false);
+    }
+
+    const { client } = reportsApi(["IN_QUEUE", "IN_QUEUE", "IN_QUEUE"], new Uint8Array());
+    await expect(client.fetchReportRows(request, { maxPolls: 2 })).rejects.toBeInstanceOf(
+      SpApiReportError,
+    );
+  });
+
+  it("retries createReport on HTTP 429 using Retry-After", async () => {
+    const { client, calls, sleeps } = reportsApi(
+      ["DONE"],
+      gzipSync(Buffer.from(FBA_TSV)),
+      {},
+      true,
+    );
+    expect(await client.fetchReportRows(request)).toHaveLength(1);
+    expect(sleeps).toContain(3000);
+    expect(calls.filter((c) => c.url.pathname === "/reports/2021-06-30/reports")).toHaveLength(2);
+  });
+
+  it("mock mode returns no rows and makes no request", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({
+      config: loadSpApiConfig({ SPAPI_MODE: "mock" }),
+      fetchFn,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+    expect(await client.fetchReportRows(request)).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("registers the documented Reports API rate limits", () => {
+    expect(OPERATION_RATE_LIMITS.createReport).toEqual({ ratePerSecond: 0.0167, burst: 15 });
+    expect(OPERATION_RATE_LIMITS.getReport).toEqual({ ratePerSecond: 2, burst: 15 });
+    expect(OPERATION_RATE_LIMITS.getReportDocument).toEqual({ ratePerSecond: 0.0167, burst: 15 });
+  });
+
+  it("parseTabDelimitedReport handles a BOM, CRLF, blank lines and short rows", () => {
+    expect(parseTabDelimitedReport("\uFEFFa\tb\r\n1\t2\r\n\r\n3\r\n")).toEqual([
+      { a: "1", b: "2" },
+      { a: "3", b: "" },
+    ]);
+    expect(parseTabDelimitedReport("")).toEqual([]);
   });
 });

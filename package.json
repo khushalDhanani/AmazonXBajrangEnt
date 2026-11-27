@@ -6,7 +6,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "pnpm --parallel --filter @amazonxbaj/web --filter @amazonxbaj/worker dev",
+    "dev": "pnpm db:check && pnpm --parallel --filter @amazonxbaj/web --filter @amazonxbaj/worker dev",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
@@ -16,6 +16,7 @@
     "format:check": "prettier --check .",
     "db:generate": "pnpm --filter @amazonxbaj/db db:generate",
     "db:migrate": "pnpm --filter @amazonxbaj/db db:migrate",
+    "db:check": "pnpm --filter @amazonxbaj/db db:check",
     "db:seed": "pnpm --filter @amazonxbaj/db db:seed",
     "prepare": "husky"
   },

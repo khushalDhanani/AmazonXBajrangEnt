@@ -12,7 +12,8 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
-export type SyncStream = "orders" | "finances" | "reports";
+export type SyncStream = "orders" | "finances" | "reports" | "returns";
+export type ReturnFulfillmentType = "MFN" | "FBA";
 export type TaxReportType = "B2B" | "B2C";
 
 export const sellerAccounts = pgTable("seller_accounts", {
@@ -273,6 +274,49 @@ export const taxLines = pgTable(
       t.amazonOrderId,
       t.sku,
       t.invoiceNumber,
+    ),
+  ],
+);
+
+/**
+ * Customer returns from the Reports API returns reports. Joined to orders on
+ * (seller_account_id, amazon_order_id) and sku; there is no foreign key because a return can
+ * arrive before its order is synced. One row per return event, so repeat returns of the same
+ * order line add up instead of overwriting each other.
+ */
+export const orderReturns = pgTable(
+  "order_returns",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    fulfillmentType: text("fulfillment_type").$type<ReturnFulfillmentType>().notNull(),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    sku: text("sku").notNull(),
+    asin: text("asin"),
+    /** MFN: Amazon RMA ID. FBA: license-plate-number, else the return date as sent. */
+    returnEventId: text("return_event_id").notNull(),
+    returnDate: timestamp("return_date", { withTimezone: true, mode: "date" }),
+    quantity: integer("quantity"),
+    reason: text("reason"),
+    status: text("status"),
+    rmaId: text("rma_id"),
+    refundAmountMinor: bigint("refund_amount_minor", { mode: "bigint" }),
+    currency: char("currency", { length: 3 }),
+    reportType: text("report_type").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_returns_seller_account_idx").on(t.sellerAccountId),
+    index("order_returns_seller_order_idx").on(t.sellerAccountId, t.amazonOrderId),
+    unique("order_returns_event_uidx").on(
+      t.sellerAccountId,
+      t.fulfillmentType,
+      t.amazonOrderId,
+      t.sku,
+      t.returnEventId,
     ),
   ],
 );

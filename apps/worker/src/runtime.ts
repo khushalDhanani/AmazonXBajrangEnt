@@ -1,23 +1,27 @@
-import { createDb } from "@amazonxbaj/db";
+import { assertNoPendingMigrations, createDb } from "@amazonxbaj/db";
 import {
   createSpApiClient,
   createSpApiLogger,
   loadSpApiConfig,
   RedisRateLimiter,
+  type SpApiClient,
 } from "@amazonxbaj/spapi";
 import { Redis } from "ioredis";
 import { loadWorkerConfig, type WorkerConfig } from "./config.js";
 import {
   syncAllAccountsOrders,
   type AccountSyncResult,
-  type OrdersClient,
   type WorkerLogger,
 } from "./sync/orders-sync.js";
+import { syncAllAccountsReturns, type ReturnsSyncResult } from "./sync/returns-sync.js";
 
 export interface WorkerRuntime {
   config: WorkerConfig;
   logger: WorkerLogger;
   runOrdersSync(signal?: AbortSignal): Promise<AccountSyncResult[]>;
+  runReturnsSync(signal?: AbortSignal): Promise<ReturnsSyncResult[]>;
+  /** Throws PendingMigrationsError when the database is behind the code. Call before any sync. */
+  assertSchemaUpToDate(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -29,7 +33,11 @@ export function createWorkerRuntime(): WorkerRuntime {
   const logger = createSpApiLogger({ name: "worker" });
   const config = loadWorkerConfig();
   const spApiConfig = loadSpApiConfig();
-  const { db, pool } = createDb();
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL environment variable is required");
+  }
+  const { db, pool } = createDb(databaseUrl);
 
   let redis: Redis | null = null;
   if (spApiConfig.mode !== "mock") {
@@ -42,8 +50,8 @@ export function createWorkerRuntime(): WorkerRuntime {
     });
   }
 
-  const clients = new Map<string, OrdersClient>();
-  const createClient = (sellerAccountId: string): OrdersClient => {
+  const clients = new Map<string, SpApiClient>();
+  const createClient = (sellerAccountId: string): SpApiClient => {
     const existing = clients.get(sellerAccountId);
     if (existing) return existing;
     const client = createSpApiClient({
@@ -69,6 +77,16 @@ export function createWorkerRuntime(): WorkerRuntime {
         overlapMinutes: config.syncOverlapMinutes,
         signal,
       }),
+    runReturnsSync: (signal) =>
+      syncAllAccountsReturns({
+        db,
+        createClient,
+        logger,
+        marketplaceId: spApiConfig.marketplaceId,
+        lookbackDays: config.returnsLookbackDays,
+        signal,
+      }),
+    assertSchemaUpToDate: () => assertNoPendingMigrations(databaseUrl),
     async close() {
       await pool.end();
       await redis?.quit();

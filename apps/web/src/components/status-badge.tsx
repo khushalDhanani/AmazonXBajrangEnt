@@ -1,8 +1,9 @@
+import type { DeliveryState, ReturnState } from "@amazonxbaj/db";
 import type { FulfillmentStatus, PackageStatusCode } from "@amazonxbaj/shared";
 import { Badge } from "@/components/ui/badge";
 
 export type StatusTone = "success" | "warning" | "danger" | "info" | "neutral";
-export type StatusKind = "order" | "package";
+export type StatusKind = "order" | "package" | "return" | "delivery";
 
 export interface StatusPresentation {
   label: string;
@@ -28,9 +29,23 @@ const PACKAGE_STATUS_PRESENTATION: Record<PackageStatusCode, StatusPresentation>
   UNDELIVERABLE: { label: "Undeliverable", tone: "danger" },
 };
 
+/** Derived from synced returns reports; the stored Amazon order status is unchanged. */
+const RETURN_STATE_PRESENTATION: Record<ReturnState, StatusPresentation> = {
+  RETURNED: { label: "Returned", tone: "danger" },
+  PARTIALLY_RETURNED: { label: "Partially returned", tone: "warning" },
+};
+
+/** MERCHANT orders from package tracking; FBA orders have no delivery flag in the Orders API. */
+const DELIVERY_STATE_PRESENTATION: Record<DeliveryState, StatusPresentation> = {
+  DELIVERED: { label: "Delivered", tone: "success" },
+  UNKNOWN: { label: "Delivery unknown", tone: "neutral" },
+};
+
 const PRESENTATION: Record<StatusKind, Readonly<Record<string, StatusPresentation>>> = {
   order: ORDER_STATUS_PRESENTATION,
   package: PACKAGE_STATUS_PRESENTATION,
+  return: RETURN_STATE_PRESENTATION,
+  delivery: DELIVERY_STATE_PRESENTATION,
 };
 
 export const ORDER_STATUSES = Object.keys(ORDER_STATUS_PRESENTATION) as FulfillmentStatus[];

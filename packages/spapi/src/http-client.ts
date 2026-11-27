@@ -30,6 +30,8 @@ export interface SpApiRequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   query?: Record<string, string | undefined>;
   operation?: string;
+  /** JSON request body (sent with content-type application/json). */
+  body?: unknown;
 }
 
 export interface SpApiResponseWithMeta<T> {
@@ -132,7 +134,9 @@ export class SpApiHttpClient {
             "x-amz-access-token": accessToken,
             "user-agent": this.userAgent,
             accept: "application/json",
+            ...(options.body === undefined ? {} : { "content-type": "application/json" }),
           },
+          body: options.body === undefined ? undefined : JSON.stringify(options.body),
           signal: AbortSignal.timeout(this.timeoutMs),
         });
       } catch (error: unknown) {

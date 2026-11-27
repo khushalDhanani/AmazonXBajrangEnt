@@ -135,6 +135,13 @@ In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` fr
   Merchant-fulfilled tracking is in `packages[]`. Statuses are `UPPER_SNAKE_CASE`.
 - **Not confirmed:** the claim that orders older than 2 years are not returned (except in JP, AU
   and SG) does not appear in the Orders documentation I checked. Verify it before relying on it.
+- **Returns and delivery:** the worker pulls the MFN and FBA returns reports once a day for the
+  last `RETURNS_LOOKBACK_DAYS` (default 60), in windows of at most 60 days, with retries and the
+  shared rate limits. FBA returns are saved per return event; MFN rows are stored raw until their
+  column headers are verified. Orders show "Returned" or "Partially returned" next to Amazon's
+  status (which is never changed), "Delivered" for merchant orders whose packages are all
+  delivered, and "Delivery unknown" for FBA orders. Run `pnpm db:migrate` to create the
+  `order_returns` table.
 - **Not built:** event-driven sync through `ORDER_CHANGE` notifications. It would need the
   Notifications API and an Amazon SQS or EventBridge destination; polling is used instead.
 

@@ -15,9 +15,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { ensureSellerAccount, saveOrder, saveRawPayload } from "@amazonxbaj/db";
+import { ensureSellerAccount, saveOrder, saveOrderReturns, saveRawPayload } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { RETURN_FIXTURES } from "./return-fixtures.ts";
 
 type Mode = "seeded" | "empty" | "db-error";
 
@@ -52,7 +53,8 @@ function parseMode(value: string): Mode {
 function runScript(args: string[], databaseUrl: string): Promise<void> {
   return new Promise((resolve, reject) => {
     // shell: true so the pnpm launcher works however it is installed; args are fixed constants.
-    const child = spawn("pnpm", args, {
+    // One command string: the args are fixed constants (Node deprecates args + shell: true).
+    const child = spawn(`pnpm ${args.join(" ")}`, {
       cwd: REPO_ROOT,
       env: { ...process.env, ...E2E_ENV, DATABASE_URL: databaseUrl },
       stdio: ["ignore", "ignore", "inherit"],
@@ -117,6 +119,7 @@ async function main(): Promise<void> {
           });
           await saveOrder(database.db, account.id, order);
         }
+        await saveOrderReturns(database.db, account.id, RETURN_FIXTURES);
       }
     }
 

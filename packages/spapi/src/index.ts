@@ -2,6 +2,7 @@ export { loadSpApiConfig, SPAPI_MODES, type SpApiConfig, type SpApiMode } from "
 export {
   SpApiAuthError,
   SpApiError,
+  SpApiReportError,
   SpApiSchemaError,
   SpApiTimeoutError,
   SpApiValidationError,
@@ -45,6 +46,7 @@ export {
 export { LwaTokenClient, type LwaTokenClientOptions } from "./token-client.js";
 export {
   createSpApiClient,
+  type FetchReportRowsOptions,
   FULFILLED_BY_VALUES,
   ORDERS_INCLUDED_DATA_VALUES,
   PII_INCLUDED_DATA,
@@ -59,3 +61,13 @@ export {
   type SpApiClientDependencies,
 } from "./client.js";
 export { syncOrders, type SyncOrdersOptions } from "./sync-orders.js";
+export {
+  decodeReportDocument,
+  MFN_RETURNS_MAX_RANGE_DAYS,
+  parseTabDelimitedReport,
+  RETURNS_REPORT_TYPES,
+  type Report,
+  type ReportDocument,
+  type ReportRequest,
+  type ReportRow,
+} from "./reports.js";
