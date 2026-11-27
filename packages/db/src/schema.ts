@@ -301,6 +301,8 @@ export const orderReturns = pgTable(
     quantity: integer("quantity"),
     reason: text("reason"),
     status: text("status"),
+    /** MFN "Resolution" (e.g. StandardRefund, ReturnlessRefund); null for FBA. */
+    resolution: text("resolution"),
     rmaId: text("rma_id"),
     refundAmountMinor: bigint("refund_amount_minor", { mode: "bigint" }),
     currency: char("currency", { length: 3 }),

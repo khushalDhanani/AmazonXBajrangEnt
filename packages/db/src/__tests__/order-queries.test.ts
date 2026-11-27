@@ -199,10 +199,18 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
 
   it("filters by status, fulfillment channel and marketplace", async () => {
     const { db } = await seeded();
-    const shipped = await listOrders(db, { limit: 100, fulfillmentStatus: "SHIPPED" });
+    // The filter uses the displayed status: merchant orders whose every package is DELIVERED
+    // show as DELIVERED, not SHIPPED.
+    const allDelivered = (o: Order) =>
+      o.fulfillment?.fulfilledBy === "MERCHANT" &&
+      (o.packages ?? []).length > 0 &&
+      (o.packages ?? []).every((p) => p.packageStatus?.status === "DELIVERED");
+    const shipped = await listOrders(db, { limit: 100, status: "SHIPPED" });
     expect(shipped.rows.map((r) => r.amazonOrderId).sort()).toEqual(
-      fixtureIds((o) => o.fulfillment?.fulfillmentStatus === "SHIPPED"),
+      fixtureIds((o) => o.fulfillment?.fulfillmentStatus === "SHIPPED" && !allDelivered(o)),
     );
+    const delivered = await listOrders(db, { limit: 100, status: "DELIVERED" });
+    expect(delivered.rows.map((r) => r.amazonOrderId).sort()).toEqual(fixtureIds(allDelivered));
     expect(shipped.total).toBe(shipped.rows.length);
 
     const amazon = await listOrders(db, { limit: 100, fulfilledBy: "AMAZON" });

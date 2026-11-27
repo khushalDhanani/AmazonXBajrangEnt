@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
+  DERIVED_ORDER_STATUSES,
   getStatusPresentation,
   ORDER_STATUSES,
   PACKAGE_STATUSES,
@@ -73,28 +74,20 @@ describe("getStatusPresentation", () => {
   });
 });
 
-describe("derived return and delivery states", () => {
-  it("labels return states and delivery states with a tone", () => {
-    expect(getStatusPresentation("return", "PARTIALLY_RETURNED")).toEqual({
-      label: "Partially returned",
-      tone: "warning",
-    });
-    expect(getStatusPresentation("return", "RETURNED")).toEqual({
+describe("derived displayed statuses", () => {
+  it("labels Returned, Partially returned and Delivered in the order kind", () => {
+    expect(DERIVED_ORDER_STATUSES).toEqual(["RETURNED", "PARTIALLY_RETURNED", "DELIVERED"]);
+    expect(getStatusPresentation("order", "RETURNED")).toEqual({
       label: "Returned",
       tone: "danger",
     });
-    expect(getStatusPresentation("delivery", "DELIVERED")).toEqual({
+    expect(getStatusPresentation("order", "PARTIALLY_RETURNED")).toEqual({
+      label: "Partially returned",
+      tone: "warning",
+    });
+    expect(getStatusPresentation("order", "DELIVERED")).toEqual({
       label: "Delivered",
       tone: "success",
-    });
-    expect(getStatusPresentation("delivery", "UNKNOWN")).toEqual({
-      label: "Delivery unknown",
-      tone: "neutral",
-    });
-    // Derived kinds never accept Amazon order statuses.
-    expect(getStatusPresentation("return", "SHIPPED")).toEqual({
-      label: "SHIPPED",
-      tone: "neutral",
     });
   });
 });

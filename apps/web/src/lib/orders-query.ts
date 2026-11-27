@@ -1,4 +1,5 @@
 import {
+  DERIVED_DISPLAY_STATUSES,
   ORDER_SORT_FIELDS,
   type OrderListQuery,
   type OrderSortField,
@@ -31,7 +32,8 @@ export interface OrdersPageState {
   from: string | null;
   to: string | null;
   marketplace: string | null;
-  status: FulfillmentStatus | null;
+  /** Displayed status: Amazon's status or a derived one (RETURNED, PARTIALLY_RETURNED, DELIVERED). */
+  status: FulfillmentStatus | (typeof DERIVED_DISPLAY_STATUSES)[number] | null;
   channel: (typeof FULFILLED_BY_OPTIONS)[number] | null;
   q: string | null;
   sort: OrderSortField;
@@ -73,7 +75,7 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
     from: validDate(single(params, "from")),
     to: validDate(single(params, "to")),
     marketplace: single(params, "marketplace") === ALL ? null : single(params, "marketplace"),
-    status: oneOf(single(params, "status"), FULFILLMENT_STATUSES),
+    status: oneOf(single(params, "status"), [...FULFILLMENT_STATUSES, ...DERIVED_DISPLAY_STATUSES]),
     channel: oneOf(single(params, "channel"), FULFILLED_BY_OPTIONS),
     q: q ? q.slice(0, MAX_SEARCH_LENGTH) : null,
     sort: oneOf(single(params, "sort"), ORDER_SORT_FIELDS) ?? "createdTime",
@@ -89,7 +91,7 @@ export function toOrderListQuery(state: OrdersPageState): OrderListQuery {
     createdFrom: state.from ? istDayStart(state.from) : undefined,
     createdBefore: state.to ? new Date(istDayStart(state.to).getTime() + DAY_MS) : undefined,
     marketplaceId: state.marketplace ?? undefined,
-    fulfillmentStatus: state.status ?? undefined,
+    status: state.status ?? undefined,
     fulfilledBy: state.channel ?? undefined,
     search: state.q ?? undefined,
     sort: state.sort,

@@ -7,6 +7,7 @@ import {
   saveOrderReturns,
   saveRawPayload,
   sellerAccounts,
+  toMinorUnits,
   type Database,
   type OrderReturnInput,
 } from "@amazonxbaj/db";
@@ -44,15 +45,19 @@ export interface ReturnsSyncDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
-export type ReturnsSyncStatus = "success" | "failed" | "aborted" | "skipped_lease_held";
+export type ReturnsSyncStatus =
+  "success" | "partially_failed" | "failed" | "aborted" | "skipped_lease_held";
 
 export interface ReturnsSyncResult {
   accountId: string;
   status: ReturnsSyncStatus;
   reports: number;
-  fbaReturnsSaved: number;
-  fbaRowsSkipped: number;
-  mfnRowsStored: number;
+  /** Return events upserted into order_returns (MFN and FBA). */
+  returnsSaved: number;
+  /** Rows without an order ID, SKU or return-event identifier (still stored raw). */
+  rowsSkipped: number;
+  /** Report types that failed this run (the others still saved their data). */
+  failedReports: string[];
   durationMs: number;
 }
 
@@ -77,10 +82,86 @@ function text(row: ReportRow, key: string): string | null {
   return value ? value : null;
 }
 
+const MONTHS: Record<string, string> = {
+  Jan: "01",
+  Feb: "02",
+  Mar: "03",
+  Apr: "04",
+  May: "05",
+  Jun: "06",
+  Jul: "07",
+  Aug: "08",
+  Sep: "09",
+  Oct: "10",
+  Nov: "11",
+  Dec: "12",
+};
+
+/**
+ * MFN report dates look like "26-Nov-2026" with no time or zone (seen in real reports; the
+ * format is not documented). Stored as that calendar day at 00:00 Asia/Kolkata; anything else
+ * becomes null and the raw row keeps the original text.
+ */
+export function parseMfnReportDate(value: string | null): Date | null {
+  const match = value ? /^(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(value) : null;
+  const month = match?.[2] ? MONTHS[match[2]] : undefined;
+  if (!match || !month) return null;
+  const iso = `${match[3]}-${month}-${match[1]}`;
+  const date = new Date(`${iso}T00:00:00+05:30`);
+  // Reject impossible days such as 31-Feb (Date would roll them over).
+  return new Date(date.getTime() + 5.5 * 3600_000).toISOString().startsWith(iso) ? date : null;
+}
+
+function amountMinor(amount: string | null, currency: string | null): bigint | null {
+  if (!amount || !currency) return null;
+  try {
+    return toMinorUnits(amount, currency);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Maps one MFN returns row of GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE. Header names are the
+ * documented display names, confirmed against real report files. Returns null when a row lacks
+ * the order ID, SKU or a return-event identifier (RMA ID, or order item + request date).
+ */
+export function mapMfnReturnRow(row: ReportRow): OrderReturnInput | null {
+  const amazonOrderId = text(row, "Order ID");
+  const sku = text(row, "Merchant SKU");
+  const rmaId = text(row, "Amazon RMA ID");
+  const requestDate = text(row, "Return request date");
+  const eventBasis = text(row, "Order Item ID") ?? sku;
+  const returnEventId =
+    rmaId ?? (requestDate && eventBasis ? `${eventBasis}@${requestDate}` : null);
+  if (!amazonOrderId || !sku || !returnEventId) return null;
+
+  const quantityText = text(row, "Return quantity");
+  const currency = text(row, "Currency code");
+  const refundAmountMinor = amountMinor(text(row, "Refunded Amount"), currency);
+  return {
+    fulfillmentType: "MFN",
+    amazonOrderId,
+    sku,
+    asin: text(row, "ASIN"),
+    returnEventId,
+    returnDate: parseMfnReportDate(requestDate),
+    quantity: quantityText && /^\d+$/.test(quantityText) ? Number(quantityText) : null,
+    reason: text(row, "Return Reason"),
+    status: text(row, "Return request status"),
+    resolution: text(row, "Resolution"),
+    rmaId,
+    refundAmountMinor,
+    currency: refundAmountMinor === null ? null : currency,
+    reportType: RETURNS_REPORT_TYPES.MFN,
+  };
+}
+
 /**
  * Maps one FBA customer returns row using the documented column keys of
- * GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA. The report has no RMA ID or refund amount, so those
- * stay null. Returns null when a row lacks the order ID, SKU or any return-event identifier.
+ * GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA. The report has no RMA ID, refund amount or
+ * resolution, so those stay null. Returns null when a row lacks the order ID, SKU or any
+ * return-event identifier.
  */
 export function mapFbaReturnRow(row: ReportRow): OrderReturnInput | null {
   const amazonOrderId = text(row, "order-id");
@@ -101,11 +182,17 @@ export function mapFbaReturnRow(row: ReportRow): OrderReturnInput | null {
     quantity: quantityText && /^\d+$/.test(quantityText) ? Number(quantityText) : null,
     reason: text(row, "reason"),
     status: text(row, "status"),
+    resolution: null,
     rmaId: null,
     refundAmountMinor: null,
     currency: null,
     reportType: RETURNS_REPORT_TYPES.FBA,
   };
+}
+
+/** Maps a returns report row by report type. */
+export function mapReturnRow(reportType: string, row: ReportRow): OrderReturnInput | null {
+  return reportType === RETURNS_REPORT_TYPES.MFN ? mapMfnReturnRow(row) : mapFbaReturnRow(row);
 }
 
 function errorMessage(error: unknown): string {
@@ -138,8 +225,7 @@ async function withRetry<T>(
 
 /**
  * Pulls the MFN and FBA returns reports for the last `lookbackDays` (in windows of at most 60
- * days), saving every row raw and upserting mapped FBA returns. MFN rows are stored raw only:
- * the exact MFN column headers are not documented, so they are mapped once verified.
+ * days), saving every row raw and upserting the mapped return events.
  */
 export async function syncAccountReturns(
   deps: ReturnsSyncDeps,
@@ -152,9 +238,9 @@ export async function syncAccountReturns(
     accountId,
     status: "failed",
     reports: 0,
-    fbaReturnsSaved: 0,
-    fbaRowsSkipped: 0,
-    mfnRowsStored: 0,
+    returnsSaved: 0,
+    rowsSkipped: 0,
+    failedReports: [],
     durationMs: 0,
   };
   const finish = (status: ReturnsSyncStatus): ReturnsSyncResult => {
@@ -179,49 +265,61 @@ export async function syncAccountReturns(
     );
 
     let aborted = false;
+    const failures: string[] = [];
     for (const reportType of [RETURNS_REPORT_TYPES.MFN, RETURNS_REPORT_TYPES.FBA]) {
-      for (const window of windows) {
-        if (deps.signal?.aborted) {
-          aborted = true;
-          break;
-        }
-        const rows = await withRetry(deps, reportType, () =>
-          client.fetchReportRows({
-            reportType,
-            marketplaceIds: [deps.marketplaceId],
-            dataStartTime: window.start.toISOString(),
-            dataEndTime: window.end.toISOString(),
-          }),
-        );
-        result.reports += 1;
+      // Each report type succeeds or fails on its own, so a CANCELLED FBA report never
+      // discards MFN data. Authentication errors stop the whole run.
+      try {
+        for (const window of windows) {
+          if (deps.signal?.aborted) {
+            aborted = true;
+            break;
+          }
+          const rows = await withRetry(deps, reportType, () =>
+            client.fetchReportRows({
+              reportType,
+              marketplaceIds: [deps.marketplaceId],
+              dataStartTime: window.start.toISOString(),
+              dataEndTime: window.end.toISOString(),
+            }),
+          );
+          result.reports += 1;
 
-        for (const row of rows) {
-          await saveRawPayload(db, {
-            sellerAccountId: accountId,
-            source: `returns_report_${reportType}`,
-            externalId: reportType,
-            payload: row,
-          });
-        }
-        if (reportType === RETURNS_REPORT_TYPES.MFN) {
-          result.mfnRowsStored += rows.length;
-        } else {
-          const mapped = rows.map(mapFbaReturnRow);
+          for (const row of rows) {
+            await saveRawPayload(db, {
+              sellerAccountId: accountId,
+              source: `returns_report_${reportType}`,
+              externalId: reportType,
+              payload: row,
+            });
+          }
+          const mapped = rows.map((row) => mapReturnRow(reportType, row));
           const valid = mapped.filter((input): input is OrderReturnInput => input !== null);
-          result.fbaRowsSkipped += mapped.length - valid.length;
-          result.fbaReturnsSaved += await saveOrderReturns(db, accountId, valid);
-        }
+          result.rowsSkipped += mapped.length - valid.length;
+          result.returnsSaved += await saveOrderReturns(db, accountId, valid);
 
-        if (!(await renewLease(db, accountId, RETURNS_STREAM, RETURNS_LEASE_TTL_SECONDS))) {
-          leaseHeld = false;
-          throw new Error("Returns sync lease expired before the run finished");
+          if (!(await renewLease(db, accountId, RETURNS_STREAM, RETURNS_LEASE_TTL_SECONDS))) {
+            leaseHeld = false;
+            throw new Error("Returns sync lease expired before the run finished");
+          }
         }
+      } catch (error: unknown) {
+        if (error instanceof SpApiAuthError || !leaseHeld) throw error;
+        failures.push(`${reportType}: ${errorMessage(error)}`);
+        result.failedReports.push(reportType);
+        logger.error(
+          { accountId, reportType, error: errorMessage(error) },
+          "Returns report failed",
+        );
       }
       if (aborted) break;
     }
 
     if (aborted) {
       status = "aborted";
+    } else if (failures.length > 0) {
+      await markSyncFailure(db, accountId, RETURNS_STREAM, failures.join("; "));
+      status = failures.length === 2 ? "failed" : "partially_failed";
     } else {
       await markSyncSuccess(db, accountId, RETURNS_STREAM, runStartedAt);
       status = "success";

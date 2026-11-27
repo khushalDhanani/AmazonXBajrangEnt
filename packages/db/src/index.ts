@@ -12,15 +12,15 @@ export {
   listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
+  DERIVED_DISPLAY_STATUSES,
   ORDER_SORT_FIELDS,
+  type DerivedDisplayStatus,
   type OrderDetail,
   type OrderList,
   type OrderListQuery,
   type OrderListRow,
   type OrderSortField,
   type OrdersSyncStatus,
-  type DeliveryState,
-  type ReturnState,
   type SortDirection,
 } from "./order-queries.ts";
 export {
@@ -30,7 +30,12 @@ export {
   type SaveRawPayloadResult,
 } from "./redact.ts";
 export { saveOrder, type SaveOrderResult } from "./save-order.ts";
-export { saveOrderReturns, type OrderReturnInput } from "./order-returns.ts";
+export {
+  listStoredReportRows,
+  saveOrderReturns,
+  type OrderReturnInput,
+  type StoredReportRow,
+} from "./order-returns.ts";
 export { ensureSellerAccount, type SellerAccountRef } from "./seller-accounts.ts";
 export {
   acquireLease,

@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import {
+  DERIVED_ORDER_STATUSES,
   ORDER_STATUSES,
   PACKAGE_STATUSES,
   StatusBadge,
@@ -258,10 +259,9 @@ export default function DesignPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="w-20 text-caption text-muted-foreground">Derived</span>
-            <StatusBadge kind="return" status="PARTIALLY_RETURNED" />
-            <StatusBadge kind="return" status="RETURNED" />
-            <StatusBadge kind="delivery" status="DELIVERED" />
-            <StatusBadge kind="delivery" status="UNKNOWN" />
+            {DERIVED_ORDER_STATUSES.map((status) => (
+              <StatusBadge key={status} kind="order" status={status} />
+            ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="w-20 text-caption text-muted-foreground">Unknown</span>

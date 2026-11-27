@@ -15,6 +15,13 @@
       "when": 1795776032235,
       "tag": "0001_lonely_emma_frost",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795777290287,
+      "tag": "0002_military_romulus",
+      "breakpoints": true
     }
   ]
 }

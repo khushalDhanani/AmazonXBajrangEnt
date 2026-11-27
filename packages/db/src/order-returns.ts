@@ -1,5 +1,6 @@
 import type { Database } from "./db.ts";
-import { orderReturns, type ReturnFulfillmentType } from "./schema.ts";
+import { inArray } from "drizzle-orm";
+import { orderReturns, rawPayloads, type ReturnFulfillmentType } from "./schema.ts";
 
 export interface OrderReturnInput {
   fulfillmentType: ReturnFulfillmentType;
@@ -11,6 +12,7 @@ export interface OrderReturnInput {
   quantity: number | null;
   reason: string | null;
   status: string | null;
+  resolution: string | null;
   rmaId: string | null;
   refundAmountMinor: bigint | null;
   currency: string | null;
@@ -49,6 +51,7 @@ export async function saveOrderReturns(
             quantity: input.quantity,
             reason: input.reason,
             status: input.status,
+            resolution: input.resolution,
             rmaId: input.rmaId,
             refundAmountMinor: input.refundAmountMinor,
             currency: input.currency,
@@ -60,4 +63,26 @@ export async function saveOrderReturns(
   });
 
   return returns.length;
+}
+
+export interface StoredReportRow {
+  sellerAccountId: string;
+  source: string;
+  payload: unknown;
+}
+
+/** Raw report rows saved by the returns sync for the given sources (for backfills). */
+export async function listStoredReportRows(
+  db: Database,
+  sources: readonly string[],
+): Promise<StoredReportRow[]> {
+  if (sources.length === 0) return [];
+  return db
+    .select({
+      sellerAccountId: rawPayloads.sellerAccountId,
+      source: rawPayloads.source,
+      payload: rawPayloads.payload,
+    })
+    .from(rawPayloads)
+    .where(inArray(rawPayloads.source, [...sources]));
 }

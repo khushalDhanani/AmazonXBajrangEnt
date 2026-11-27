@@ -1,9 +1,9 @@
-import type { DeliveryState, ReturnState } from "@amazonxbaj/db";
+import type { DerivedDisplayStatus } from "@amazonxbaj/db";
 import type { FulfillmentStatus, PackageStatusCode } from "@amazonxbaj/shared";
 import { Badge } from "@/components/ui/badge";
 
 export type StatusTone = "success" | "warning" | "danger" | "info" | "neutral";
-export type StatusKind = "order" | "package" | "return" | "delivery";
+export type StatusKind = "order" | "package";
 
 export interface StatusPresentation {
   label: string;
@@ -29,26 +29,26 @@ const PACKAGE_STATUS_PRESENTATION: Record<PackageStatusCode, StatusPresentation>
   UNDELIVERABLE: { label: "Undeliverable", tone: "danger" },
 };
 
-/** Derived from synced returns reports; the stored Amazon order status is unchanged. */
-const RETURN_STATE_PRESENTATION: Record<ReturnState, StatusPresentation> = {
+/**
+ * Displayed-status values derived from returns reports and package tracking (DERIVED_DISPLAY_STATUSES
+ * in @amazonxbaj/db). Amazon's stored status is never changed.
+ */
+const DERIVED_STATUS_PRESENTATION: Record<DerivedDisplayStatus, StatusPresentation> = {
   RETURNED: { label: "Returned", tone: "danger" },
   PARTIALLY_RETURNED: { label: "Partially returned", tone: "warning" },
-};
-
-/** MERCHANT orders from package tracking; FBA orders have no delivery flag in the Orders API. */
-const DELIVERY_STATE_PRESENTATION: Record<DeliveryState, StatusPresentation> = {
   DELIVERED: { label: "Delivered", tone: "success" },
-  UNKNOWN: { label: "Delivery unknown", tone: "neutral" },
 };
 
 const PRESENTATION: Record<StatusKind, Readonly<Record<string, StatusPresentation>>> = {
-  order: ORDER_STATUS_PRESENTATION,
+  order: { ...ORDER_STATUS_PRESENTATION, ...DERIVED_STATUS_PRESENTATION },
   package: PACKAGE_STATUS_PRESENTATION,
-  return: RETURN_STATE_PRESENTATION,
-  delivery: DELIVERY_STATE_PRESENTATION,
 };
 
 export const ORDER_STATUSES = Object.keys(ORDER_STATUS_PRESENTATION) as FulfillmentStatus[];
+/** Derived statuses the order list can show and filter on, after Amazon's own statuses. */
+export const DERIVED_ORDER_STATUSES = Object.keys(
+  DERIVED_STATUS_PRESENTATION,
+) as DerivedDisplayStatus[];
 export const PACKAGE_STATUSES = Object.keys(PACKAGE_STATUS_PRESENTATION) as PackageStatusCode[];
 
 /** Maps a raw Amazon status to a label and tone. Unknown statuses stay neutral with the raw text. */

@@ -2,7 +2,15 @@ import { expect, test } from "@playwright/test";
 import { SEEDED_ORDER_COUNT } from "./support/helpers";
 
 /** Labels StatusBadge shows for the order statuses present in the synthetic test fixtures. */
-const ORDER_STATUS_LABELS = new Set(["Unshipped", "Shipped", "Cancelled"]);
+const ORDER_STATUS_LABELS = new Set([
+  "Unshipped",
+  "Shipped",
+  "Cancelled",
+  // Displayed statuses derived from returns and package tracking.
+  "Returned",
+  "Partially returned",
+  "Delivered",
+]);
 
 test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
   test("lists every synced order with a status label and no fake ₹0.00 totals", async ({
@@ -29,11 +37,8 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
       // Fixture orders carry no grand total: it must say so, never show zero.
       await expect(cells.nth(totalColumn)).toHaveText("Not available");
       const status = (await cells.nth(statusColumn).textContent())?.trim() ?? "";
-      // The cell starts with Amazon's status; derived return/delivery badges may follow.
-      expect(
-        [...ORDER_STATUS_LABELS].some((label) => status.startsWith(label)),
-        `unexpected status text "${status}"`,
-      ).toBe(true);
+      // One status per order: Amazon's, or Returned / Partially returned / Delivered.
+      expect(ORDER_STATUS_LABELS.has(status), `unexpected status text "${status}"`).toBe(true);
     }
     await expect(page.getByRole("table")).not.toContainText("₹0.00");
   });

@@ -13,7 +13,11 @@ import {
 import { PageHeader } from "@/components/page-header";
 import { PageSizeSelect } from "@/components/page-size-select";
 import { RefreshButton } from "@/components/refresh-button";
-import { getStatusPresentation, ORDER_STATUSES } from "@/components/status-badge";
+import {
+  DERIVED_ORDER_STATUSES,
+  getStatusPresentation,
+  ORDER_STATUSES,
+} from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -54,9 +58,7 @@ function toTableRow(order: OrderListRow): OrdersTableRow {
     id: order.id,
     orderId: order.amazonOrderId,
     purchaseDate: formatDateTime(order.createdTime.toISOString()),
-    status: order.fulfillmentStatus,
-    returnState: order.returnState,
-    deliveryState: order.deliveryState,
+    status: order.displayStatus,
     channel: formatText(order.fulfilledBy),
     marketplace: formatText(order.marketplaceId),
     items: order.unitsOrdered === null ? formatText(null) : String(order.unitsOrdered),
@@ -184,7 +186,7 @@ function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketp
         label="Status"
         value={state.status}
         allLabel="All statuses"
-        options={ORDER_STATUSES.map((status) => ({
+        options={[...ORDER_STATUSES, ...DERIVED_ORDER_STATUSES].map((status) => ({
           value: status,
           label: getStatusPresentation("order", status).label,
         }))}

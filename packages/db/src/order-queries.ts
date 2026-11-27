@@ -41,21 +41,22 @@ export interface OrderListRow {
   trackingNumbers: string[];
   grandTotalMinor: bigint | null;
   currency: string | null;
-  returnState: ReturnState | null;
-  deliveryState: DeliveryState | null;
+  /** The one status the UI shows and filters on; see DISPLAY_STATUS_RULES. */
+  displayStatus: string | null;
 }
 
 /**
- * Derived from synced returns; the stored order status is never changed. "RETURNED" needs every
- * item's returned quantity (matched on sku) to reach its known ordered quantity; any other order
- * with returns, including unknown ordered quantities, is "PARTIALLY_RETURNED".
+ * Derived statuses that can replace Amazon's stored status in the UI. Amazon's own
+ * `fulfillment_status` is never changed. Precedence:
+ * 1. RETURNED: counted returned units reach the known ordered quantity of every item.
+ * 2. PARTIALLY_RETURNED: any other order with counted returns (including unknown quantities).
+ * 3. DELIVERED: MERCHANT order whose every package has Amazon status DELIVERED.
+ * 4. Otherwise Amazon's status as stored (FBA orders without returns stay "SHIPPED").
+ * Returns are matched on order ID plus SKU, or ASIN when SKUs differ. ReturnlessRefund rows are
+ * stored but never counted: the customer kept the item.
  */
-export type ReturnState = "RETURNED" | "PARTIALLY_RETURNED";
-/**
- * MERCHANT orders: "DELIVERED" when every package has status DELIVERED. AMAZON (FBA) orders:
- * "UNKNOWN", because the Orders API has no delivery flag for them.
- */
-export type DeliveryState = "DELIVERED" | "UNKNOWN";
+export const DERIVED_DISPLAY_STATUSES = ["RETURNED", "PARTIALLY_RETURNED", "DELIVERED"] as const;
+export type DerivedDisplayStatus = (typeof DERIVED_DISPLAY_STATUSES)[number];
 
 /**
  * A table-qualified column reference. Drizzle omits table names in single-table selects, which
@@ -70,25 +71,28 @@ const I = (column: string) => col("order_items", column);
 const R = (column: string) => col("order_returns", column);
 const P = (column: string) => col("order_packages", column);
 
-const returnStateSql = sql<ReturnState | null>`case
-  when not exists (select 1 from "order_returns" where ${R("seller_account_id")} = ${O("seller_account_id")}
-    and ${R("amazon_order_id")} = ${O("amazon_order_id")}) then null
-  when exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")})
-    and not exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")}
-      and (${I("quantity_ordered")} is null or coalesce((select sum(${R("quantity")})
-        from "order_returns" where ${R("seller_account_id")} = ${O("seller_account_id")}
-        and ${R("amazon_order_id")} = ${O("amazon_order_id")}
-        and ${R("sku")} = ${I("sku")}), 0) < ${I("quantity_ordered")}))
-    then 'RETURNED'
-  else 'PARTIALLY_RETURNED' end`;
+/** Return rows that count as returned units for an order (ReturnlessRefund excluded). */
+const countedReturnsFor = sql`${R("seller_account_id")} = ${O("seller_account_id")}
+  and ${R("amazon_order_id")} = ${O("amazon_order_id")}
+  and ${R("resolution")} is distinct from 'ReturnlessRefund'`;
 
-const deliveryStateSql = sql<DeliveryState | null>`case
-  when ${O("fulfilled_by")} = 'AMAZON' then 'UNKNOWN'
+const displayStatusSql = sql<string | null>`case
+  when exists (select 1 from "order_returns" where ${countedReturnsFor}) then
+    case
+      when exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")})
+        and not exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")}
+          and (${I("quantity_ordered")} is null or coalesce((select sum(${R("quantity")})
+            from "order_returns" where ${countedReturnsFor}
+            and (${R("sku")} = ${I("sku")} or (${R("asin")} is not null and ${R("asin")} = ${I("asin")}))),
+            0) < ${I("quantity_ordered")}))
+        then 'RETURNED'
+      else 'PARTIALLY_RETURNED'
+    end
   when ${O("fulfilled_by")} = 'MERCHANT'
     and exists (select 1 from "order_packages" where ${P("order_id")} = ${O("id")})
     and not exists (select 1 from "order_packages" where ${P("order_id")} = ${O("id")}
       and ${P("status")} is distinct from 'DELIVERED') then 'DELIVERED'
-  else null end`;
+  else ${O("fulfillment_status")} end`;
 
 export interface OrderList {
   rows: OrderListRow[];
@@ -111,7 +115,8 @@ export interface OrderListQuery {
   /** Exclusive upper bound on createdTime. */
   createdBefore?: Date;
   marketplaceId?: string;
-  fulfillmentStatus?: string;
+  /** Matches the displayed status: Amazon's status or a DERIVED_DISPLAY_STATUSES value. */
+  status?: string;
   fulfilledBy?: string;
   /** Case-insensitive substring of the Amazon order ID, seller order ID, or an item SKU or ASIN. */
   search?: string;
@@ -128,8 +133,7 @@ export type OrderDetail = typeof orders.$inferSelect & {
   /** The most recently saved SP-API payload for this order (buyer data already removed). */
   rawPayload: { payload: unknown; fetchedAt: Date } | null;
   returns: (typeof orderReturns.$inferSelect)[];
-  returnState: ReturnState | null;
-  deliveryState: DeliveryState | null;
+  displayStatus: string | null;
 };
 
 export interface OrdersSyncStatus {
@@ -156,8 +160,8 @@ function buildOrderFilters(query: OrderListQuery): SQL | undefined {
   if (query.createdFrom) conditions.push(gte(orders.createdTime, query.createdFrom));
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
-  if (query.fulfillmentStatus) {
-    conditions.push(eq(orders.fulfillmentStatus, query.fulfillmentStatus));
+  if (query.status) {
+    conditions.push(sql`(${displayStatusSql}) = ${query.status}`);
   }
   if (query.fulfilledBy) conditions.push(eq(orders.fulfilledBy, query.fulfilledBy));
 
@@ -211,8 +215,7 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
         and ${orderPackages.trackingNumber} is not null), '{}')`,
       grandTotalMinor: orders.grandTotalMinor,
       currency: orders.currency,
-      returnState: returnStateSql,
-      deliveryState: deliveryStateSql,
+      displayStatus: displayStatusSql,
     })
     .from(orders)
     .leftJoin(orderItems, eq(orderItems.orderId, orders.id))
@@ -268,7 +271,7 @@ export async function getOrderDetail(db: Database, orderId: string): Promise<Ord
   ]);
 
   const [states] = await db
-    .select({ returnState: returnStateSql, deliveryState: deliveryStateSql })
+    .select({ displayStatus: displayStatusSql })
     .from(orders)
     .where(eq(orders.id, orderId));
   const returns = await db
@@ -301,8 +304,7 @@ export async function getOrderDetail(db: Database, orderId: string): Promise<Ord
     packages,
     rawPayload: raw ?? null,
     returns,
-    returnState: states?.returnState ?? null,
-    deliveryState: states?.deliveryState ?? null,
+    displayStatus: states?.displayStatus ?? null,
   };
 }
 

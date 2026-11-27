@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "sync:once": "tsx --env-file-if-exists=../../.env src/sync-once.ts"
+    "sync:once": "tsx --env-file-if-exists=../../.env src/sync-once.ts",
+    "returns:backfill": "tsx --env-file-if-exists=../../.env src/returns-backfill.ts"
   },
   "dependencies": {
     "@amazonxbaj/db": "workspace:*",

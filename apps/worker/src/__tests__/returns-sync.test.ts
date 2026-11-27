@@ -6,12 +6,15 @@ import {
   RETURNS_REPORT_TYPES,
   SpApiAuthError,
   SpApiError,
+  SpApiReportError,
   type ReportRequest,
   type ReportRow,
 } from "@amazonxbaj/spapi";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   mapFbaReturnRow,
+  mapMfnReturnRow,
+  parseMfnReportDate,
   reportWindows,
   syncAllAccountsReturns,
   type ReturnsClient,
@@ -41,8 +44,27 @@ const FBA_ROWS: ReportRow[] = [
     "license-plate-number": "LPN-BAD",
   },
 ];
-// MFN rows are stored raw; these keys are illustrative only (real headers are unverified).
-const MFN_ROWS: ReportRow[] = [{ "Order ID": "408-0000002-0000002", "Return quantity": "1" }];
+// MFN row with the real report headers (confirmed against real report files): the shape of the
+// row for 171-6455966-0873155, without the item name. Seller data only, no buyer data.
+const MFN_ROW_171: ReportRow = {
+  "Order ID": "171-6455966-0873155",
+  "Order date": "18-Nov-2026",
+  "Return request date": "26-Nov-2026",
+  "Return request status": "Approved",
+  "Amazon RMA ID": "Dbq5rTrMRRMA",
+  "Merchant RMA ID": "",
+  "Label type": "AmazonPrePaidLabel",
+  "Currency code": "INR",
+  ASIN: "B0HJ1WZSHY",
+  "Merchant SKU": "Memory Foam Pillow-p-1",
+  "Return quantity": "1",
+  "Return Reason": "CR-QUALITY_UNACCEPTABLE",
+  Resolution: "StandardRefund",
+  "Refunded Amount": "",
+  "Order Item ID": "71033449516562",
+  "Order quantity": "1",
+};
+const MFN_ROWS: ReportRow[] = [MFN_ROW_171];
 
 const MULTI_ITEM_ORDER: Order = {
   orderId: "408-0000001-0000001",
@@ -157,8 +179,51 @@ describe("mapFbaReturnRow", () => {
   });
 });
 
+describe("mapMfnReturnRow (real report headers)", () => {
+  it("maps 171-6455966-0873155 with its RMA ID, quantity and an India-time return date", () => {
+    expect(mapMfnReturnRow(MFN_ROW_171)).toEqual({
+      fulfillmentType: "MFN",
+      amazonOrderId: "171-6455966-0873155",
+      sku: "Memory Foam Pillow-p-1",
+      asin: "B0HJ1WZSHY",
+      returnEventId: "Dbq5rTrMRRMA",
+      returnDate: new Date("2026-11-26T00:00:00+05:30"),
+      quantity: 1,
+      reason: "CR-QUALITY_UNACCEPTABLE",
+      status: "Approved",
+      resolution: "StandardRefund",
+      rmaId: "Dbq5rTrMRRMA",
+      refundAmountMinor: null,
+      currency: null,
+      reportType: RETURNS_REPORT_TYPES.MFN,
+    });
+  });
+
+  it("converts a refunded amount to paise, and falls back to order item + date without an RMA", () => {
+    expect(
+      mapMfnReturnRow({ ...MFN_ROW_171, "Amazon RMA ID": "", "Refunded Amount": "549.00" }),
+    ).toMatchObject({
+      returnEventId: "71033449516562@26-Nov-2026",
+      rmaId: null,
+      refundAmountMinor: 54900n,
+      currency: "INR",
+    });
+    expect(mapMfnReturnRow({ ...MFN_ROW_171, "Order ID": "" })).toBeNull();
+    expect(
+      mapMfnReturnRow({ ...MFN_ROW_171, "Amazon RMA ID": "", "Return request date": "" }),
+    ).toBeNull();
+  });
+
+  it("parses DD-Mon-YYYY as a calendar day in Asia/Kolkata and rejects anything else", () => {
+    expect(parseMfnReportDate("02-Nov-2026")?.toISOString()).toBe("2026-11-01T18:30:00.000Z");
+    expect(parseMfnReportDate("31-Feb-2026")).toBeNull();
+    expect(parseMfnReportDate("2026-11-26")).toBeNull();
+    expect(parseMfnReportDate(null)).toBeNull();
+  });
+});
+
 describe("returns sync (mocked reports, synthetic rows)", () => {
-  it("requests MFN and FBA reports in 60-day windows, saves FBA returns and stores MFN rows raw", async (ctx) => {
+  it("requests MFN and FBA reports in 60-day windows and saves both as return events", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "Fixture store");
@@ -188,16 +253,19 @@ describe("returns sync (mocked reports, synthetic rows)", () => {
     expect(result).toMatchObject({
       status: "success",
       reports: 4,
-      fbaReturnsSaved: 1,
-      fbaRowsSkipped: 1,
-      mfnRowsStored: 2,
+      // MFN row in both windows (same RMA, upserted once) + 1 valid FBA row.
+      returnsSaved: 3,
+      rowsSkipped: 1,
+      failedReports: [],
     });
 
     // Multi-item order: SKU-A fully returned, SKU-B not, so the order is partially returned.
     const { rows } = await listOrders(db, { limit: 10 });
-    expect(rows[0]?.returnState).toBe("PARTIALLY_RETURNED");
+    expect(rows.find((r) => r.amazonOrderId === "408-0000001-0000001")?.displayStatus).toBe(
+      "PARTIALLY_RETURNED",
+    );
     expect(rows[0]?.fulfillmentStatus).toBe("SHIPPED");
-    expect(await count("SELECT count(*)::int AS n FROM order_returns")).toBe(1);
+    expect(await count("SELECT count(*)::int AS n FROM order_returns")).toBe(2);
     expect(
       await count("SELECT count(*)::int AS n FROM raw_payloads WHERE source = $1", [
         `returns_report_${RETURNS_REPORT_TYPES.MFN}`,
@@ -206,7 +274,7 @@ describe("returns sync (mocked reports, synthetic rows)", () => {
 
     // A second run re-reads the same reports without duplicating rows.
     await syncAllAccountsReturns(deps(db, client));
-    expect(await count("SELECT count(*)::int AS n FROM order_returns")).toBe(1);
+    expect(await count("SELECT count(*)::int AS n FROM order_returns")).toBe(2);
     // Raw storage keeps every row as sent, including the FBA row skipped for a missing order ID:
     // 1 MFN row + 2 FBA rows, deduplicated across both runs.
     expect(
@@ -242,13 +310,42 @@ describe("returns sync (mocked reports, synthetic rows)", () => {
     const [result] = await syncAllAccountsReturns(deps(db, client));
 
     expect(result?.status).toBe("failed");
-    expect(client.requests).toHaveLength(3);
+    // Both report types are tried (3 attempts each); each fails on its own.
+    expect(client.requests).toHaveLength(6);
     const state = await testDb.pool.query<{ last_error: string | null; lease_until: Date | null }>(
       "SELECT last_error, lease_until FROM sync_state WHERE seller_account_id = $1 AND stream = 'returns'",
       [account.id],
     );
     expect(state.rows[0]?.last_error).toContain("boom");
     expect(state.rows[0]?.lease_until).toBeNull();
+  });
+
+  it("a failed FBA report (e.g. CANCELLED) does not discard MFN returns", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "Fixture store");
+    const client = recordingClient((request) =>
+      request.reportType === RETURNS_REPORT_TYPES.FBA
+        ? new SpApiReportError("R9", "CANCELLED", "Report R9 ended with status CANCELLED")
+        : MFN_ROWS,
+    );
+
+    const [result] = await syncAllAccountsReturns({ ...deps(db, client), maxAttempts: 1 });
+
+    expect(result).toMatchObject({
+      status: "partially_failed",
+      failedReports: [RETURNS_REPORT_TYPES.FBA],
+    });
+    expect(await count("SELECT count(*)::int AS n FROM order_returns")).toBe(1);
+    const state = await testDb.pool.query<{
+      last_error: string | null;
+      last_success_at: Date | null;
+    }>(
+      "SELECT last_error, last_success_at FROM sync_state WHERE seller_account_id = $1 AND stream = 'returns'",
+      [account.id],
+    );
+    expect(state.rows[0]?.last_error).toContain("CANCELLED");
+    expect(state.rows[0]?.last_success_at).toBeNull();
   });
 
   it("never retries an authentication error", async (ctx) => {

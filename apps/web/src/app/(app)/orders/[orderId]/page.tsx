@@ -126,15 +126,9 @@ export default async function OrderDetailPage({
       <PageHeader
         title={<span className="font-mono">{order.amazonOrderId}</span>}
         actions={
-          <>
-            {order.fulfillmentStatus ? (
-              <StatusBadge kind="order" status={order.fulfillmentStatus} />
-            ) : null}
-            {order.returnState ? <StatusBadge kind="return" status={order.returnState} /> : null}
-            {order.deliveryState ? (
-              <StatusBadge kind="delivery" status={order.deliveryState} />
-            ) : null}
-          </>
+          order.displayStatus ? (
+            <StatusBadge kind="order" status={order.displayStatus} />
+          ) : undefined
         }
       />
 
@@ -146,6 +140,14 @@ export default async function OrderDetailPage({
               ["Last updated", formatStoredDateTime(order.lastUpdatedTime)],
               ["Seller order ID", formatText(order.sellerOrderId)],
               ["Marketplace", formatText(order.marketplaceId)],
+              [
+                "Amazon status (as synced)",
+                order.fulfillmentStatus ? (
+                  <StatusBadge kind="order" status={order.fulfillmentStatus} />
+                ) : (
+                  formatText(null)
+                ),
+              ],
               ["Channel", formatText(order.fulfilledBy)],
               ["Service level", formatText(order.serviceLevel)],
               ["Ship by (latest)", formatStoredDateTime(order.shipByLatest)],

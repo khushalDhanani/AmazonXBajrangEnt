@@ -74,6 +74,8 @@ describe("parseOrdersPageState", () => {
     });
     expect(parseOrdersPageState({ q: "x".repeat(500) }).q).toHaveLength(100);
     expect(parseOrdersPageState({ status: ["SHIPPED", "CANCELLED"] }).status).toBe("SHIPPED");
+    expect(parseOrdersPageState({ status: "RETURNED" }).status).toBe("RETURNED");
+    expect(toOrderListQuery(parseOrdersPageState({ status: "RETURNED" })).status).toBe("RETURNED");
     expect(
       parseOrdersPageState({ marketplace: "all", status: "all", channel: "all" }),
     ).toMatchObject({ marketplace: null, status: null, channel: null });

@@ -402,13 +402,17 @@ For changes to `packages/shared` or code used by multiple apps:
 
 A dev server hot-reloads new code instantly, but a migration only exists in the database once it is applied. Code that needs a new table or column breaks the running app until then. E2E cannot catch this: it always builds fresh, fully migrated databases.
 
-For every task that adds or changes a migration:
+Root cause of past failures: the approval was asked at the end of the task, but the running dev server picked up the code the moment it was saved. Code that reads a new column or table must never exist on disk before the development database has it.
 
-1. Generate the migration with `pnpm db:generate` and review the SQL. Additive only, unless the user approves otherwise.
-2. Prove it on disposable databases: the unit tests and E2E (which migrate fresh databases).
-3. Before reporting done, ask the user's approval to apply it to the development database. Confirm the target first (database name, applied migrations from `pnpm db:check`, row counts), then run `pnpm db:migrate` and show `pnpm db:check` before and after.
-4. Real-environment check: request the affected pages from the running dev server (HTTP smoke check: status 200 and no error markers) and report the result.
-5. If the user declines step 3, say plainly that every page or job using the new schema will fail until `pnpm db:migrate` runs, including pages already open in a dev server.
+For every task that adds or changes a migration, in this order:
+
+1. Plan step: say that the task needs a migration. Check whether a dev server is running (`lsof -nP -iTCP:3001 -sTCP:LISTEN`).
+2. Schema first, code second. Change only `schema.ts`, run `pnpm db:generate` and review the SQL. Additive only, unless the user approves otherwise. Do not yet write any query, mapper or UI code that reads the new schema.
+3. Ask the user's approval to apply it to the development database now, before step 4. Confirm the target first (database name, `pnpm db:check` output, row counts), run `pnpm db:migrate`, and show `pnpm db:check` before and after. An additive migration is safe for the code already running.
+4. Only after step 3 succeeds, write the code that uses the new schema.
+5. If the user declines step 3, stop and ask how to proceed. Never write the dependent code while a dev server is running against an unmigrated database. Say plainly that every page or job using the new schema will fail until `pnpm db:migrate` runs.
+6. Prove it on disposable databases: the unit tests and E2E (which migrate fresh databases).
+7. Real-environment check: request the affected pages from the running dev server (HTTP smoke check: status 200 and no error markers) and report the result.
 
 The guards behind this flow (do not remove them):
 
