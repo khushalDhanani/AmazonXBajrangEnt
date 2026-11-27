@@ -66,8 +66,10 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       taxMinor: 12173n,
       tcsMinor: -338n,
       amazonFeesMinor: -14514n,
+      promoRebatesMinor: 0n,
       otherChargesMinor: 0n,
       netSettlementMinor: 64948n,
+      promoLines: [],
       otherLines: [],
     });
     expect(notReturned.feeLines).toEqual([
@@ -191,6 +193,67 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(matured.transactionCount).toBe(1);
     expect(matured.netSettlementMinor).toBe(49003n);
     expect(matured.productChargesMinor).toBe(52286n);
+
+    // PromoRebates (OurPriceDiscount) is classified into promoRebatesMinor, not Other / unclassified.
+    await saveFinTransactions(db, account.id, [
+      {
+        transactionId: "TX-PROMO-1",
+        transactionType: "Shipment",
+        transactionStatus: "DEFERRED",
+        description: "Order Payment",
+        postedDate: "2026-11-20T06:00:00.000Z",
+        totalAmount: { currencyCode: "INR", currencyAmount: 463.89 },
+        relatedIdentifiers: [
+          { relatedIdentifierName: "ORDER_ID", relatedIdentifierValue: "408-PROMO-1" },
+        ],
+        items: [
+          {
+            breakdowns: [
+              {
+                breakdownType: "ProductCharges",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 522.86 },
+              },
+              {
+                breakdownType: "PromoRebates",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -26.14 },
+                breakdowns: [
+                  {
+                    breakdownType: "OurPriceDiscount",
+                    breakdownAmount: { currencyCode: "INR", currencyAmount: -26.14 },
+                  },
+                ],
+              },
+              {
+                breakdownType: "Tax",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 26.14 },
+              },
+              {
+                breakdownType: "TaxCollectedAtSource",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -2.33 },
+              },
+              {
+                breakdownType: "AmazonFees",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -56.64 },
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    const promoSummary = summarizeTransactionBreakdowns(
+      await listOrderFinTransactions(db, account.id, "408-PROMO-1"),
+    );
+    expect(promoSummary).toMatchObject({
+      status: "deferred",
+      currency: "INR",
+      promoRebatesMinor: -2614n,
+      otherChargesMinor: 0n,
+      netSettlementMinor: 46389n,
+      otherLines: [],
+    });
+    expect(promoSummary.promoLines).toEqual([
+      { breakdownType: "OurPriceDiscount", amountMinor: -2614n, currency: "INR" },
+    ]);
   });
 
   it("computes conservative COGS + packaging profit and keeps missing/null costs as null", () => {
@@ -270,6 +333,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const beforeCosts = await listFinanceOrders(db, { limit: 50 });
     expect(beforeCosts.aggregates.settledOrdersCount).toBe(3);
     expect(beforeCosts.aggregates.settledMissingCostsCount).toBe(3);
+    expect(beforeCosts.aggregates.promoRebatesMinor).toBe(0n);
     expect(beforeCosts.aggregates.netSettlementMinor).toBe(137660n);
     expect(beforeCosts.aggregates.netProfitMinor).toBeNull();
     expect(beforeCosts.aggregates.unclassifiedTotals).toEqual([

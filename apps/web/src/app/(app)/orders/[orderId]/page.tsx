@@ -382,6 +382,10 @@ export default async function OrderDetailPage({
                     formatStoredAmount(finance.summary.amazonFeesMinor, finance.summary.currency),
                   ],
                   [
+                    "Promotions",
+                    formatStoredAmount(finance.summary.promoRebatesMinor, finance.summary.currency),
+                  ],
+                  [
                     "Other / unclassified",
                     formatStoredAmount(finance.summary.otherChargesMinor, finance.summary.currency),
                   ],
@@ -421,42 +425,36 @@ export default async function OrderDetailPage({
                 ]}
               />
 
-              {finance.summary.feeLines.length > 0 || finance.summary.otherLines.length > 0 ? (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  {finance.summary.feeLines.length > 0 ? (
-                    <div className="rounded-lg border bg-muted/30 p-3">
-                      <p className="text-caption font-medium text-muted-foreground">
-                        Fee breakdown
-                      </p>
-                      <dl className="mt-1.5 space-y-1">
-                        {finance.summary.feeLines.map((line) => (
-                          <div key={line.breakdownType} className="flex justify-between gap-2">
-                            <dt className="font-mono text-caption">{line.breakdownType}</dt>
-                            <dd className="font-medium">
-                              {formatStoredAmount(line.amountMinor, line.currency)}
-                            </dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
-                  ) : null}
-                  {finance.summary.otherLines.length > 0 ? (
-                    <div className="rounded-lg border bg-muted/30 p-3">
-                      <p className="text-caption font-medium text-muted-foreground">
-                        Other / unclassified breakdown
-                      </p>
-                      <dl className="mt-1.5 space-y-1">
-                        {finance.summary.otherLines.map((line) => (
-                          <div key={line.breakdownType} className="flex justify-between gap-2">
-                            <dt className="font-mono text-caption">{line.breakdownType}</dt>
-                            <dd className="font-medium">
-                              {formatStoredAmount(line.amountMinor, line.currency)}
-                            </dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </div>
-                  ) : null}
+              {finance.summary.feeLines.length > 0 ||
+              finance.summary.promoLines.length > 0 ||
+              finance.summary.otherLines.length > 0 ? (
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {[
+                    { title: "Fee breakdown", lines: finance.summary.feeLines },
+                    { title: "Promotions breakdown", lines: finance.summary.promoLines },
+                    {
+                      title: "Other / unclassified breakdown",
+                      lines: finance.summary.otherLines,
+                    },
+                  ]
+                    .filter((group) => group.lines.length > 0)
+                    .map((group) => (
+                      <div key={group.title} className="rounded-lg border bg-muted/30 p-3">
+                        <p className="text-caption font-medium text-muted-foreground">
+                          {group.title}
+                        </p>
+                        <dl className="mt-1.5 space-y-1">
+                          {group.lines.map((line) => (
+                            <div key={line.breakdownType} className="flex justify-between gap-2">
+                              <dt className="font-mono text-caption">{line.breakdownType}</dt>
+                              <dd className="font-medium">
+                                {formatStoredAmount(line.amountMinor, line.currency)}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    ))}
                 </div>
               ) : null}
 

@@ -28,9 +28,11 @@ export interface OrderFinanceSummary {
   taxMinor: bigint | null;
   tcsMinor: bigint | null;
   amazonFeesMinor: bigint | null;
+  promoRebatesMinor: bigint | null;
   otherChargesMinor: bigint | null;
   netSettlementMinor: bigint | null;
   feeLines: NamedBreakdownAmount[];
+  promoLines: NamedBreakdownAmount[];
   otherLines: NamedBreakdownAmount[];
 }
 
@@ -87,12 +89,28 @@ function isSupersededDeferredTx(
   return hasReleasedTx;
 }
 
+function collectCategoryLines(
+  tx: FinTransactionWithBreakdowns,
+  root: FinTransactionWithBreakdowns["breakdownLines"][number],
+  targetMap: Map<string, bigint>,
+  fallbackLabel: string,
+): void {
+  const children = tx.breakdownLines.filter((child) => child.parentId === root.id);
+  if (children.length > 0) {
+    for (const child of children) {
+      addToMap(targetMap, child.breakdownType, child.amountMinor);
+    }
+  } else {
+    addToMap(targetMap, fallbackLabel, root.amountMinor);
+  }
+}
+
 /**
  * Classifies Finances API v2024-06-19 breakdown lines for one order into verified top-level
- * buckets (ProductCharges, Tax, TaxCollectedAtSource, AmazonFees, and Other / unclassified),
- * using the active transactions' `totalAmountMinor` as the authoritative net settlement.
- * Superseded `DEFERRED_RELEASED` rows (paired with a `RELEASED` transaction) are excluded so
- * matured settlements are never double-counted.
+ * buckets (ProductCharges, Tax, TaxCollectedAtSource, AmazonFees, PromoRebates, and
+ * Other / unclassified), using the active transactions' `totalAmountMinor` as the authoritative
+ * net settlement. Superseded `DEFERRED_RELEASED` rows (paired with a `RELEASED` transaction) are
+ * excluded so matured settlements are never double-counted.
  */
 export function summarizeTransactionBreakdowns(
   transactions: readonly FinTransactionWithBreakdowns[],
@@ -106,9 +124,11 @@ export function summarizeTransactionBreakdowns(
       taxMinor: null,
       tcsMinor: null,
       amazonFeesMinor: null,
+      promoRebatesMinor: null,
       otherChargesMinor: null,
       netSettlementMinor: null,
       feeLines: [],
+      promoLines: [],
       otherLines: [],
     };
   }
@@ -135,9 +155,11 @@ export function summarizeTransactionBreakdowns(
       taxMinor: null,
       tcsMinor: null,
       amazonFeesMinor: null,
+      promoRebatesMinor: null,
       otherChargesMinor: null,
       netSettlementMinor: null,
       feeLines: [],
+      promoLines: [],
       otherLines: [],
     };
   }
@@ -148,8 +170,10 @@ export function summarizeTransactionBreakdowns(
   let taxMinor = 0n;
   let tcsMinor = 0n;
   let amazonFeesMinor = 0n;
+  let promoRebatesMinor = 0n;
   let otherChargesMinor = 0n;
   const feeMap = new Map<string, bigint>();
+  const promoMap = new Map<string, bigint>();
   const otherMap = new Map<string, bigint>();
 
   for (const tx of activeTransactions) {
@@ -175,9 +199,11 @@ export function summarizeTransactionBreakdowns(
           taxMinor: null,
           tcsMinor: null,
           amazonFeesMinor: null,
+          promoRebatesMinor: null,
           otherChargesMinor: null,
           netSettlementMinor: null,
           feeLines: [],
+          promoLines: [],
           otherLines: [],
         };
       }
@@ -192,18 +218,14 @@ export function summarizeTransactionBreakdowns(
         case "TaxCollectedAtSource":
           tcsMinor += root.amountMinor;
           break;
-        case "AmazonFees": {
+        case "AmazonFees":
           amazonFeesMinor += root.amountMinor;
-          const children = tx.breakdownLines.filter((child) => child.parentId === root.id);
-          if (children.length > 0) {
-            for (const child of children) {
-              addToMap(feeMap, child.breakdownType, child.amountMinor);
-            }
-          } else {
-            addToMap(feeMap, tx.description?.trim() || "AmazonFees", root.amountMinor);
-          }
+          collectCategoryLines(tx, root, feeMap, tx.description?.trim() || "AmazonFees");
           break;
-        }
+        case "PromoRebates":
+          promoRebatesMinor += root.amountMinor;
+          collectCategoryLines(tx, root, promoMap, root.breakdownType);
+          break;
         default:
           otherChargesMinor += root.amountMinor;
           addToMap(otherMap, root.breakdownType, root.amountMinor);
@@ -220,9 +242,11 @@ export function summarizeTransactionBreakdowns(
     taxMinor,
     tcsMinor,
     amazonFeesMinor,
+    promoRebatesMinor,
     otherChargesMinor,
     netSettlementMinor,
     feeLines: mapToNamedAmounts(feeMap, currency),
+    promoLines: mapToNamedAmounts(promoMap, currency),
     otherLines: mapToNamedAmounts(otherMap, currency),
   };
 }
@@ -424,6 +448,7 @@ export interface FinanceOrdersAggregates {
   taxMinor: bigint | null;
   tcsMinor: bigint | null;
   amazonFeesMinor: bigint | null;
+  promoRebatesMinor: bigint | null;
   otherChargesMinor: bigint | null;
   netSettlementMinor: bigint | null;
   netProfitMinor: bigint | null;
@@ -500,6 +525,7 @@ export async function listFinanceOrders(
         taxMinor: null,
         tcsMinor: null,
         amazonFeesMinor: null,
+        promoRebatesMinor: null,
         otherChargesMinor: null,
         netSettlementMinor: null,
         netProfitMinor: null,
@@ -636,6 +662,7 @@ export async function listFinanceOrders(
   let taxMinor = 0n;
   let tcsMinor = 0n;
   let amazonFeesMinor = 0n;
+  let promoRebatesMinor = 0n;
   let otherChargesMinor = 0n;
   let netSettlementMinor = 0n;
   let netProfitMinor = 0n;
@@ -667,6 +694,7 @@ export async function listFinanceOrders(
     taxMinor += row.finance.taxMinor ?? 0n;
     tcsMinor += row.finance.tcsMinor ?? 0n;
     amazonFeesMinor += row.finance.amazonFeesMinor ?? 0n;
+    promoRebatesMinor += row.finance.promoRebatesMinor ?? 0n;
     otherChargesMinor += row.finance.otherChargesMinor ?? 0n;
     netSettlementMinor += row.finance.netSettlementMinor;
 
@@ -697,6 +725,7 @@ export async function listFinanceOrders(
       taxMinor: resolvedCurrency !== null ? taxMinor : null,
       tcsMinor: resolvedCurrency !== null ? tcsMinor : null,
       amazonFeesMinor: resolvedCurrency !== null ? amazonFeesMinor : null,
+      promoRebatesMinor: resolvedCurrency !== null ? promoRebatesMinor : null,
       otherChargesMinor: resolvedCurrency !== null ? otherChargesMinor : null,
       netSettlementMinor: resolvedCurrency !== null ? netSettlementMinor : null,
       netProfitMinor: allSettledPriced ? netProfitMinor : null,

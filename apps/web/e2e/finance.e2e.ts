@@ -17,6 +17,9 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // 12 orders - 2 cancelled - 3 settled = 7 pending.
     await expect(metrics.getByText("7", { exact: true })).toBeVisible();
 
+    const table = page.getByRole("region", { name: "Orders and profit" });
+    await expect(table.getByRole("columnheader", { name: "Promotions" })).toBeVisible();
+
     const rowPartial = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
     await expect(rowPartial).toContainText("Deferred");
     await expect(rowPartial).toContainText("₹719.49");

@@ -64,9 +64,10 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("408-1000002-2222222");
 
     const main = page.getByRole("main");
-    await expect(main.getByText("Order total", { exact: true })).toBeVisible();
-    await expect(main.getByText("Not available", { exact: true })).toBeVisible();
-    await expect(main).not.toContainText("₹0.00");
+    const summaryCard = main.locator('[data-slot="card"]').filter({ hasText: "Order total" });
+    await expect(summaryCard.getByText("Order total", { exact: true })).toBeVisible();
+    await expect(summaryCard.getByText("Not available", { exact: true })).toBeVisible();
+    await expect(summaryCard).not.toContainText("₹0.00");
 
     const proceeds = main
       .getByRole("table")

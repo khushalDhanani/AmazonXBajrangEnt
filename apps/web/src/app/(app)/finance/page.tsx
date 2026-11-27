@@ -300,6 +300,7 @@ export default async function FinancePage({
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Tax</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">TCS</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Amazon fees</TableHead>
+                <TableHead className="sticky top-0 z-10 bg-card text-right">Promotions</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">
                   Other / unclassified
                 </TableHead>
@@ -345,6 +346,9 @@ export default async function FinancePage({
                   </TableCell>
                   <TableCell className="text-right">
                     {formatStoredAmount(row.finance.amazonFeesMinor, row.finance.currency)}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {formatStoredAmount(row.finance.promoRebatesMinor, row.finance.currency)}
                   </TableCell>
                   <TableCell className="text-right">
                     {formatStoredAmount(row.finance.otherChargesMinor, row.finance.currency)}
