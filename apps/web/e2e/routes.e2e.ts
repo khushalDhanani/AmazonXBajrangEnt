@@ -2,17 +2,35 @@ import { expect, test } from "@playwright/test";
 import { NOT_FOUND_TEXT, orderLinks } from "./support/helpers";
 
 test.describe("routes (production build)", () => {
-  test("Dashboard renders shipping placeholders and live Fees pending count", async ({ page }) => {
+  test("Dashboard renders live shipping and finance metrics and Orders to ship soon", async ({
+    page,
+  }) => {
     const response = await page.goto("/");
     expect(response?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
     const metrics = page.getByRole("region", { name: "Key metrics" });
-    for (const label of ["To ship", "Late risk", "In transit", "Fees pending"]) {
+    for (const [label, expectedValue] of [
+      ["To ship", "5"],
+      ["Late risk", "4"],
+      ["In transit", "3"],
+      ["Fees pending", "7"],
+    ] as const) {
       await expect(metrics.getByText(label, { exact: true })).toBeVisible();
+      await expect(metrics.getByText(expectedValue, { exact: true })).toBeVisible();
     }
-    await expect(metrics.getByText("No data yet", { exact: true })).toHaveCount(3);
-    // 12 fixture orders - 2 cancelled - 3 with finances = 7 pending.
-    await expect(metrics.getByText("7", { exact: true })).toBeVisible();
+    await expect(metrics.getByText("No data yet", { exact: true })).toHaveCount(0);
+
+    const urgent = page.getByRole("region", { name: "Orders to ship soon" });
+    await expect(urgent).toBeVisible();
+    await expect(urgent.getByRole("row").filter({ hasText: "408-1000001-1111111" })).toContainText(
+      "Overdue by 4d",
+    );
+    await expect(urgent.getByRole("row").filter({ hasText: "408-1000011-1111112" })).toContainText(
+      "Due in 6h",
+    );
+    await expect(urgent.getByRole("row").filter({ hasText: "408-1000012-1212121" })).toContainText(
+      "Due in 1d",
+    );
   });
 
   test("Finance page renders", async ({ page }) => {

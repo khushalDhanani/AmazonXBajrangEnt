@@ -31,6 +31,14 @@ export {
 } from "./redact.ts";
 export { saveOrder, type SaveOrderResult } from "./save-order.ts";
 export {
+  getDashboardSummary,
+  IN_TRANSIT_PACKAGE_STATUSES,
+  LATE_RISK_WINDOW_MS,
+  TO_SHIP_FULFILLMENT_STATUSES,
+  type DashboardSummary,
+  type DashboardToShipOrder,
+} from "./dashboard-queries.ts";
+export {
   listOrderFinTransactions,
   listOrderIdsForFinanceSync,
   saveFinTransactions,

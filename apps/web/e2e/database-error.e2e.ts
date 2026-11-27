@@ -34,5 +34,6 @@ test.describe("database unavailable", () => {
     const response = await page.goto("/");
     expect(response?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(page.getByText("Database unavailable", { exact: true }).first()).toBeVisible();
   });
 });

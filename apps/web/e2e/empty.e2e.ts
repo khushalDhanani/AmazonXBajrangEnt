@@ -1,6 +1,14 @@
 import { expect, test } from "@playwright/test";
 
 test.describe("empty database (seller account, no synced orders)", () => {
+  test("Dashboard shows zero counts and No unshipped orders when empty", async ({ page }) => {
+    const response = await page.goto("/");
+    expect(response?.status()).toBe(200);
+    const metrics = page.getByRole("region", { name: "Key metrics" });
+    await expect(metrics.getByText("0", { exact: true })).toHaveCount(4);
+    await expect(page.getByText("No unshipped orders", { exact: true })).toBeVisible();
+  });
+
   test("Orders shows the empty state and says the account has never synced", async ({ page }) => {
     const response = await page.goto("/orders");
     expect(response?.status()).toBe(200);
