@@ -24,6 +24,10 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(rowPartial).toContainText("₹783.76");
     await expect(rowPartial).toContainText("Not available");
 
+    const rowCancelled = page.getByRole("row").filter({ hasText: "408-1000004-4444444" });
+    await expect(rowCancelled).toContainText("Not applicable");
+    await expect(rowCancelled).not.toContainText("₹0.00");
+
     await expect(page.getByText("Unclassified breakdown lines")).toBeVisible();
     await expect(page.getByText("SyntheticUnknownCharge")).toBeVisible();
   });

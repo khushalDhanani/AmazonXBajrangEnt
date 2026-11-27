@@ -4,25 +4,30 @@ import { z } from "zod";
  * Finances API v2024-06-19 listTransactions response, typed with the documented fields only
  * (developer-docs.amazon/sp-api/reference/listtransactions). Every object is passthrough, so
  * undocumented fields Amazon sends (for example contextType "AddressContext") are kept, not dropped.
- * Amounts are numbers (BigDecimal); convert them with toMinorUnits, never with float arithmetic.
+ * Real Amazon responses send explicit `null` for optional strings, arrays, and nested breakdowns, so
+ * optional properties use `.nullish()`. Amounts are numbers (BigDecimal); convert them with
+ * toMinorUnits, never with float arithmetic.
  */
 export const financeCurrencySchema = z
-  .object({ currencyCode: z.string().optional(), currencyAmount: z.number().optional() })
+  .object({
+    currencyCode: z.string().nullish(),
+    currencyAmount: z.number().nullish(),
+  })
   .passthrough();
 
 export interface FinanceBreakdown {
-  breakdownType?: string;
-  breakdownAmount?: z.infer<typeof financeCurrencySchema>;
-  breakdowns?: FinanceBreakdown[];
+  breakdownType?: string | null;
+  breakdownAmount?: z.infer<typeof financeCurrencySchema> | null;
+  breakdowns?: FinanceBreakdown[] | null;
   [key: string]: unknown;
 }
 
 export const financeBreakdownSchema: z.ZodType<FinanceBreakdown> = z.lazy(() =>
   z
     .object({
-      breakdownType: z.string().optional(),
-      breakdownAmount: financeCurrencySchema.optional(),
-      breakdowns: z.array(financeBreakdownSchema).optional(),
+      breakdownType: z.string().nullish(),
+      breakdownAmount: financeCurrencySchema.nullish(),
+      breakdowns: z.array(financeBreakdownSchema).nullish(),
     })
     .passthrough(),
 );
@@ -31,46 +36,46 @@ const contextSchema = z.object({ contextType: z.string() }).passthrough();
 
 export const financeItemSchema = z
   .object({
-    description: z.string().optional(),
+    description: z.string().nullish(),
     relatedIdentifiers: z
       .array(
         z
           .object({
-            itemRelatedIdentifierName: z.string().optional(),
-            itemRelatedIdentifierValue: z.string().optional(),
+            itemRelatedIdentifierName: z.string().nullish(),
+            itemRelatedIdentifierValue: z.string().nullish(),
           })
           .passthrough(),
       )
-      .optional(),
-    totalAmount: financeCurrencySchema.optional(),
-    breakdowns: z.array(financeBreakdownSchema).optional(),
-    contexts: z.array(contextSchema).optional(),
+      .nullish(),
+    totalAmount: financeCurrencySchema.nullish(),
+    breakdowns: z.array(financeBreakdownSchema).nullish(),
+    contexts: z.array(contextSchema).nullish(),
   })
   .passthrough();
 
 export const financeTransactionSchema = z
   .object({
-    sellingPartnerMetadata: z.object({}).passthrough().optional(),
+    sellingPartnerMetadata: z.object({}).passthrough().nullish(),
     relatedIdentifiers: z
       .array(
         z
           .object({
-            relatedIdentifierName: z.string().optional(),
-            relatedIdentifierValue: z.string().optional(),
+            relatedIdentifierName: z.string().nullish(),
+            relatedIdentifierValue: z.string().nullish(),
           })
           .passthrough(),
       )
-      .optional(),
-    transactionType: z.string().optional(),
-    transactionId: z.string().optional(),
-    transactionStatus: z.string().optional(),
-    description: z.string().optional(),
-    postedDate: z.string().optional(),
-    totalAmount: financeCurrencySchema.optional(),
-    marketplaceDetails: z.object({}).passthrough().optional(),
-    items: z.array(financeItemSchema).optional(),
-    contexts: z.array(contextSchema).optional(),
-    breakdowns: z.array(financeBreakdownSchema).optional(),
+      .nullish(),
+    transactionType: z.string().nullish(),
+    transactionId: z.string().nullish(),
+    transactionStatus: z.string().nullish(),
+    description: z.string().nullish(),
+    postedDate: z.string().nullish(),
+    totalAmount: financeCurrencySchema.nullish(),
+    marketplaceDetails: z.object({}).passthrough().nullish(),
+    items: z.array(financeItemSchema).nullish(),
+    contexts: z.array(contextSchema).nullish(),
+    breakdowns: z.array(financeBreakdownSchema).nullish(),
   })
   .passthrough();
 
@@ -80,10 +85,10 @@ export const listTransactionsResponseSchema = z
   .object({
     payload: z
       .object({
-        nextToken: z.string().nullable().optional(),
-        transactions: z.array(financeTransactionSchema).optional(),
+        nextToken: z.string().nullish(),
+        transactions: z.array(financeTransactionSchema).nullish(),
       })
       .passthrough()
-      .optional(),
+      .nullish(),
   })
   .passthrough();

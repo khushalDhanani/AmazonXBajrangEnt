@@ -1350,6 +1350,30 @@ describe("Finances API v2024-06-19 listTransactions (mocked fetch, synthetic tra
     expect(OPERATION_RATE_LIMITS.listTransactions).toEqual({ ratePerSecond: 0.5, burst: 10 });
   });
 
+  it("accepts explicit null values that real Amazon responses send for description and nested breakdowns", async () => {
+    const withNulls = structuredClone(sale) as Record<string, unknown>;
+    const items = withNulls.items as Record<string, unknown>[];
+    if (items[0]) {
+      items[0].description = null;
+    }
+    const breakdowns = withNulls.breakdowns as Record<string, unknown>[];
+    if (breakdowns[0]) {
+      breakdowns[0].breakdowns = null;
+    }
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|finances", expires_in: 3600 });
+      }
+      return jsonResponse({ payload: { transactions: [withNulls], nextToken: null } });
+    });
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const transactions = await client.listOrderTransactions(ORDER_ID);
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]?.items?.[0]?.description).toBeNull();
+  });
+
   it("returns no transactions in mock mode without any request, and rejects an empty order ID", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });

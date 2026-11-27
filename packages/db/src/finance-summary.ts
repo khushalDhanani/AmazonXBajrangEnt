@@ -12,7 +12,7 @@ import {
   syncState,
 } from "./schema.ts";
 
-export type OrderFinanceStatus = "pending" | "deferred" | "posted";
+export type OrderFinanceStatus = "pending" | "deferred" | "posted" | "not_applicable";
 
 export interface NamedBreakdownAmount {
   breakdownType: string;
@@ -63,10 +63,36 @@ function mapToNamedAmounts(map: Map<string, bigint>, currency: string): NamedBre
     .map(([breakdownType, amountMinor]) => ({ breakdownType, amountMinor, currency }));
 }
 
+function isSupersededDeferredTx(
+  tx: FinTransactionWithBreakdowns,
+  txIds: ReadonlySet<string>,
+  hasReleasedTx: boolean,
+): boolean {
+  if (tx.transactionStatus !== "DEFERRED_RELEASED") return false;
+  if (Array.isArray(tx.relatedIdentifiers)) {
+    for (const entry of tx.relatedIdentifiers) {
+      if (
+        typeof entry === "object" &&
+        entry !== null &&
+        (entry as { relatedIdentifierName?: unknown }).relatedIdentifierName ===
+          "RELEASE_TRANSACTION_ID"
+      ) {
+        const value = (entry as { relatedIdentifierValue?: unknown }).relatedIdentifierValue;
+        if (typeof value === "string" && txIds.has(value)) {
+          return true;
+        }
+      }
+    }
+  }
+  return hasReleasedTx;
+}
+
 /**
  * Classifies Finances API v2024-06-19 breakdown lines for one order into verified top-level
  * buckets (ProductCharges, Tax, TaxCollectedAtSource, AmazonFees, and Other / unclassified),
- * using the transactions' `totalAmountMinor` as the authoritative net settlement.
+ * using the active transactions' `totalAmountMinor` as the authoritative net settlement.
+ * Superseded `DEFERRED_RELEASED` rows (paired with a `RELEASED` transaction) are excluded so
+ * matured settlements are never double-counted.
  */
 export function summarizeTransactionBreakdowns(
   transactions: readonly FinTransactionWithBreakdowns[],
@@ -87,15 +113,23 @@ export function summarizeTransactionBreakdowns(
     };
   }
 
-  const status: OrderFinanceStatus = transactions.some((tx) => tx.transactionStatus === "DEFERRED")
+  const txIds = new Set(transactions.map((tx) => tx.transactionId));
+  const hasReleasedTx = transactions.some((tx) => tx.transactionStatus === "RELEASED");
+  const activeTransactions = transactions.filter(
+    (tx) => !isSupersededDeferredTx(tx, txIds, hasReleasedTx),
+  );
+
+  const status: OrderFinanceStatus = activeTransactions.some(
+    (tx) => tx.transactionStatus === "DEFERRED",
+  )
     ? "deferred"
     : "posted";
 
-  const currencies = new Set(transactions.map((tx) => tx.currency));
+  const currencies = new Set(activeTransactions.map((tx) => tx.currency));
   if (currencies.size !== 1) {
     return {
       status,
-      transactionCount: transactions.length,
+      transactionCount: activeTransactions.length,
       currency: null,
       productChargesMinor: null,
       taxMinor: null,
@@ -108,7 +142,7 @@ export function summarizeTransactionBreakdowns(
     };
   }
 
-  const currency = transactions[0]?.currency ?? "INR";
+  const currency = activeTransactions[0]?.currency ?? "INR";
   let netSettlementMinor = 0n;
   let productChargesMinor = 0n;
   let taxMinor = 0n;
@@ -118,7 +152,7 @@ export function summarizeTransactionBreakdowns(
   const feeMap = new Map<string, bigint>();
   const otherMap = new Map<string, bigint>();
 
-  for (const tx of transactions) {
+  for (const tx of activeTransactions) {
     netSettlementMinor += tx.totalAmountMinor;
 
     const itemRoots = tx.breakdownLines.filter(
@@ -180,7 +214,7 @@ export function summarizeTransactionBreakdowns(
 
   return {
     status,
-    transactionCount: transactions.length,
+    transactionCount: activeTransactions.length,
     currency,
     productChargesMinor,
     taxMinor,
@@ -557,8 +591,21 @@ export async function listFinanceOrders(
     const items = itemsByOrderId.get(order.id) ?? [];
     const txs = txsByOrderKey.get(`${order.sellerAccountId}\0${order.amazonOrderId}`) ?? [];
     const costMap = costsBySeller.get(order.sellerAccountId) ?? emptyCostMap;
-    const finance = summarizeTransactionBreakdowns(txs);
-    const costAndProfit = computeOrderCostAndProfit(items, costMap, finance);
+    const finance: OrderFinanceSummary =
+      txs.length === 0 && order.fulfillmentStatus === "CANCELLED"
+        ? { ...summarizeTransactionBreakdowns(txs), status: "not_applicable" }
+        : summarizeTransactionBreakdowns(txs);
+    const costAndProfit =
+      finance.status === "not_applicable"
+        ? {
+            currency: null,
+            totalCogsMinor: null,
+            totalPackagingMinor: null,
+            totalCostMinor: null,
+            netProfitMinor: null,
+            missingCostSkus: [],
+          }
+        : computeOrderCostAndProfit(items, costMap, finance);
     const skus = [...new Set(items.map((i) => i.sku?.trim()).filter((s): s is string => !!s))];
     return {
       ...order,
@@ -572,11 +619,11 @@ export async function listFinanceOrders(
   const filtered = allRows.filter((row) => {
     switch (filterStatus) {
       case "settled":
-        return row.finance.status !== "pending";
+        return row.finance.status === "posted" || row.finance.status === "deferred";
       case "pending":
-        return row.finance.status === "pending" && row.fulfillmentStatus !== "CANCELLED";
+        return row.finance.status === "pending";
       case "missing_costs":
-        return row.costAndProfit.totalCostMinor === null && row.fulfillmentStatus !== "CANCELLED";
+        return row.finance.status !== "not_applicable" && row.costAndProfit.totalCostMinor === null;
       default:
         return true;
     }
@@ -597,10 +644,11 @@ export async function listFinanceOrders(
   const unclassifiedMap = new Map<string, bigint>();
 
   for (const row of filtered) {
+    if (row.finance.status === "not_applicable") {
+      continue;
+    }
     if (row.finance.status === "pending") {
-      if (row.fulfillmentStatus !== "CANCELLED") {
-        pendingOrdersCount += 1;
-      }
+      pendingOrdersCount += 1;
       continue;
     }
 

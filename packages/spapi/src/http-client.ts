@@ -221,6 +221,9 @@ export class SpApiHttpClient {
       const retryAfterMs = parseRetryAfterMs(response.headers.get("Retry-After"), this.nowFn());
       const delayMs = retryAfterMs ?? this.computeBackoffMs(attempt);
       await this.sleepFn(delayMs);
+      if (response.status === 429 && this.rateLimiter) {
+        await this.rateLimiter.acquire(operation);
+      }
     }
 
     throw new SpApiError({

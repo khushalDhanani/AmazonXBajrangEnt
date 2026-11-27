@@ -66,6 +66,8 @@ function FinanceStatusBadge({ status }: { status: FinanceOrderRow["finance"]["st
       return <Badge variant="info">Deferred</Badge>;
     case "pending":
       return <Badge variant="warning">Pending</Badge>;
+    case "not_applicable":
+      return <Badge variant="neutral">Not applicable</Badge>;
   }
 }
 

@@ -4,40 +4,44 @@ import { toMinorUnits } from "./money.ts";
 import { finBreakdownLines, finTransactions, orders } from "./schema.ts";
 
 export interface FinanceCurrencyInput {
-  currencyCode?: string;
-  currencyAmount?: number;
+  currencyCode?: string | null;
+  currencyAmount?: number | null;
 }
 
 export interface FinanceBreakdownInput {
-  breakdownType?: string;
-  breakdownAmount?: FinanceCurrencyInput;
-  breakdowns?: FinanceBreakdownInput[];
+  breakdownType?: string | null;
+  breakdownAmount?: FinanceCurrencyInput | null;
+  breakdowns?: FinanceBreakdownInput[] | null;
 }
 
 export interface FinanceItemInput {
-  description?: string;
-  relatedIdentifiers?: {
-    itemRelatedIdentifierName?: string;
-    itemRelatedIdentifierValue?: string;
-  }[];
-  totalAmount?: FinanceCurrencyInput;
-  breakdowns?: FinanceBreakdownInput[];
-  contexts?: { contextType: string; [key: string]: unknown }[];
+  description?: string | null;
+  relatedIdentifiers?:
+    | {
+        itemRelatedIdentifierName?: string | null;
+        itemRelatedIdentifierValue?: string | null;
+      }[]
+    | null;
+  totalAmount?: FinanceCurrencyInput | null;
+  breakdowns?: FinanceBreakdownInput[] | null;
+  contexts?: { contextType: string; [key: string]: unknown }[] | null;
 }
 
 export interface FinanceTransactionInput {
-  transactionId?: string;
-  transactionType?: string;
-  transactionStatus?: string;
-  description?: string;
-  postedDate?: string;
-  totalAmount?: FinanceCurrencyInput;
-  relatedIdentifiers?: {
-    relatedIdentifierName?: string;
-    relatedIdentifierValue?: string;
-  }[];
-  items?: FinanceItemInput[];
-  breakdowns?: FinanceBreakdownInput[];
+  transactionId?: string | null;
+  transactionType?: string | null;
+  transactionStatus?: string | null;
+  description?: string | null;
+  postedDate?: string | null;
+  totalAmount?: FinanceCurrencyInput | null;
+  relatedIdentifiers?:
+    | {
+        relatedIdentifierName?: string | null;
+        relatedIdentifierValue?: string | null;
+      }[]
+    | null;
+  items?: FinanceItemInput[] | null;
+  breakdowns?: FinanceBreakdownInput[] | null;
 }
 
 export interface SaveFinTransactionsOptions {
@@ -51,7 +55,7 @@ export type FinTransactionWithBreakdowns = typeof finTransactions.$inferSelect &
 
 type DbTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
-function parsePostedDate(value: string | undefined, transactionId: string): Date {
+function parsePostedDate(value: string | null | undefined, transactionId: string): Date {
   if (!value) {
     throw new Error(`Finance transaction ${transactionId} is missing postedDate`);
   }
@@ -75,11 +79,11 @@ function resolveAmazonOrderId(
 }
 
 function resolveRequiredAmount(
-  amount: FinanceCurrencyInput | undefined,
+  amount: FinanceCurrencyInput | null | undefined,
   label: string,
 ): { amountMinor: bigint; currency: string } {
   const currency = amount?.currencyCode?.trim().toUpperCase();
-  if (!currency || amount?.currencyAmount === undefined) {
+  if (!currency || amount?.currencyAmount === null || amount?.currencyAmount === undefined) {
     throw new Error(`${label} is missing currencyCode or currencyAmount`);
   }
   return {
@@ -92,7 +96,7 @@ async function insertBreakdownTree(
   dbTx: DbTransaction,
   sellerAccountId: string,
   finTransactionId: string,
-  breakdowns: readonly FinanceBreakdownInput[] | undefined,
+  breakdowns: readonly FinanceBreakdownInput[] | null | undefined,
   prefix: string,
   parentId: string | null,
 ): Promise<void> {
@@ -105,7 +109,7 @@ async function insertBreakdownTree(
     const rawAmount = node.breakdownAmount?.currencyAmount;
 
     let nextParentId = parentId;
-    if (currency && rawAmount !== undefined) {
+    if (currency && rawAmount !== null && rawAmount !== undefined) {
       const [inserted] = await dbTx
         .insert(finBreakdownLines)
         .values({

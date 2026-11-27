@@ -473,12 +473,23 @@ export default async function OrderDetailPage({
                 </TableHeader>
                 <TableBody>
                   {finance.transactions.map((tx) => (
-                    <TableRow key={tx.id}>
+                    <TableRow
+                      key={tx.id}
+                      className={
+                        tx.transactionStatus === "DEFERRED_RELEASED"
+                          ? "text-muted-foreground"
+                          : undefined
+                      }
+                    >
                       <TableCell>{formatStoredDateTime(tx.postedDate)}</TableCell>
                       <TableCell className="font-mono">{tx.transactionId}</TableCell>
                       <TableCell>{tx.transactionType}</TableCell>
                       <TableCell>{formatText(tx.description)}</TableCell>
-                      <TableCell>{formatText(tx.transactionStatus)}</TableCell>
+                      <TableCell>
+                        {tx.transactionStatus === "DEFERRED_RELEASED"
+                          ? "DEFERRED_RELEASED (superseded)"
+                          : formatText(tx.transactionStatus)}
+                      </TableCell>
                       <TableCell className="text-right font-medium">
                         {formatStoredAmount(tx.totalAmountMinor, tx.currency)}
                       </TableCell>

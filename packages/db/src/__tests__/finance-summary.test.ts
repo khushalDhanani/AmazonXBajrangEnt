@@ -109,6 +109,88 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const pending = summarizeTransactionBreakdowns([]);
     expect(pending.status).toBe("pending");
     expect(pending.netSettlementMinor).toBeNull();
+
+    // Real Amazon maturity creates a RELEASED pair alongside DEFERRED_RELEASED; never double-count.
+    await saveFinTransactions(db, account.id, [
+      {
+        transactionId: "TX-MAT-DEF",
+        transactionType: "Shipment",
+        transactionStatus: "DEFERRED_RELEASED",
+        description: "Order Payment",
+        postedDate: "2026-11-13T06:56:25.000Z",
+        totalAmount: { currencyCode: "INR", currencyAmount: 490.03 },
+        relatedIdentifiers: [
+          { relatedIdentifierName: "ORDER_ID", relatedIdentifierValue: "408-MATURE-1" },
+          { relatedIdentifierName: "RELEASE_TRANSACTION_ID", relatedIdentifierValue: "TX-MAT-REL" },
+        ],
+        items: [
+          {
+            breakdowns: [
+              {
+                breakdownType: "ProductCharges",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 522.86 },
+              },
+              {
+                breakdownType: "Tax",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 26.14 },
+              },
+              {
+                breakdownType: "TaxCollectedAtSource",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -2.33 },
+              },
+              {
+                breakdownType: "AmazonFees",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -56.64 },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        transactionId: "TX-MAT-REL",
+        transactionType: "Shipment",
+        transactionStatus: "RELEASED",
+        description: "Order Payment",
+        postedDate: "2026-11-27T10:14:49.000Z",
+        totalAmount: { currencyCode: "INR", currencyAmount: 490.03 },
+        relatedIdentifiers: [
+          { relatedIdentifierName: "ORDER_ID", relatedIdentifierValue: "408-MATURE-1" },
+          {
+            relatedIdentifierName: "DEFERRED_TRANSACTION_ID",
+            relatedIdentifierValue: "TX-MAT-DEF",
+          },
+        ],
+        items: [
+          {
+            breakdowns: [
+              {
+                breakdownType: "ProductCharges",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 522.86 },
+              },
+              {
+                breakdownType: "Tax",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 26.14 },
+              },
+              {
+                breakdownType: "TaxCollectedAtSource",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -2.33 },
+              },
+              {
+                breakdownType: "AmazonFees",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: -56.64 },
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    const matured = summarizeTransactionBreakdowns(
+      await listOrderFinTransactions(db, account.id, "408-MATURE-1"),
+    );
+    expect(matured.status).toBe("posted");
+    expect(matured.transactionCount).toBe(1);
+    expect(matured.netSettlementMinor).toBe(49003n);
+    expect(matured.productChargesMinor).toBe(52286n);
   });
 
   it("computes conservative COGS + packaging profit and keeps missing/null costs as null", () => {
@@ -233,5 +315,12 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     );
     expect(detailFin.costAndProfit.netProfitMinor).toBe(13376n);
     expect(await listFinancesSyncStatus(db)).toHaveLength(1);
+
+    // Cancelled orders with no transactions show not_applicable and null COGS even if SKU cost exists.
+    await upsertSkuCost(db, { sku: "DUPATTA-YL-OS", cogsMinor: 10000n, packagingMinor: 1000n });
+    const allOrders = await listFinanceOrders(db, { limit: 50 });
+    const cancelledRow = allOrders.rows.find((r) => r.amazonOrderId === "408-1000004-4444444");
+    expect(cancelledRow?.finance.status).toBe("not_applicable");
+    expect(cancelledRow?.costAndProfit.totalCostMinor).toBeNull();
   });
 });
