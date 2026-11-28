@@ -102,10 +102,18 @@ export {
 export { ensureSellerAccount, type SellerAccountRef } from "./seller-accounts.ts";
 export {
   acquireLease,
+  advanceSyncCursor,
   markSyncFailure,
   markSyncSuccess,
   releaseLease,
   renewLease,
   type SyncLease,
 } from "./sync-state.ts";
+export {
+  listUnresolvedOrderSyncFailures,
+  recordOrderSyncFailure,
+  resolveOrderSyncFailure,
+  type OrderSyncFailureRecord,
+  type RecordOrderSyncFailureInput,
+} from "./order-sync-failures.ts";
 export * from "./schema.ts";

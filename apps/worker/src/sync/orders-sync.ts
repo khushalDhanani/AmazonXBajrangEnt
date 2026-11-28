@@ -1,14 +1,20 @@
 import {
   acquireLease,
+  advanceSyncCursor,
+  listUnresolvedOrderSyncFailures,
   markSyncFailure,
   markSyncSuccess,
+  recordOrderSyncFailure,
   releaseLease,
   renewLease,
+  resolveOrderSyncFailure,
   saveOrder,
   saveRawPayload,
   sellerAccounts,
   type Database,
+  type OrderSyncFailureRecord,
 } from "@amazonxbaj/db";
+import type { Order } from "@amazonxbaj/shared";
 import {
   SpApiAuthError,
   type createSpApiLogger,
@@ -28,6 +34,12 @@ export const ORDERS_LEASE_TTL_SECONDS = 10 * 60;
 export const ORDERS_MAX_RESULTS_PER_PAGE = 100;
 export const ORDERS_MAX_PAGES = 50;
 export const ORDERS_RAW_PAYLOAD_SOURCE = "orders_v2026_01_01";
+export const ORDERS_SYNC_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const ORDERS_MIN_WINDOW_MS = 15 * 60 * 1000;
+export const ORDERS_MAX_ORDER_FAILURES = 3;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TWO_MINUTES_MS = 2 * 60 * 1000;
 
 export type OrdersClient = Pick<SpApiClient, "searchAllOrderPages">;
 export type WorkerLogger = ReturnType<typeof createSpApiLogger>;
@@ -39,6 +51,12 @@ export interface OrdersSyncDeps {
   marketplaceId: string;
   backfillDays: number;
   overlapMinutes: number;
+  /** Maximum time span per searchOrders window (defaults to 24 hours). */
+  windowMs?: number;
+  /** Minimum window size when bisecting an overflowing window (defaults to 15 minutes). */
+  minWindowMs?: number;
+  /** Failures before an order in order_sync_failures is quarantined (defaults to 3). */
+  maxOrderFailures?: number;
   now?: () => Date;
   /** When aborted, the current page finishes, the lease is released and no further work starts. */
   signal?: AbortSignal;
@@ -54,33 +72,193 @@ export interface AccountSyncResult {
   ordersSeen: number;
   ordersSaved: number;
   failures: number;
+  quarantined: number;
   durationMs: number;
+}
+
+interface SyncWindow {
+  mode: "created" | "updated";
+  start: Date;
+  /** Exclusive upper bound for bounded windows; omitted for the final open-ended tail. */
+  end?: Date;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function buildSearchParams(
-  deps: OrdersSyncDeps,
+function parseValidDate(value: string | undefined): Date | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : new Date(ms);
+}
+
+/**
+ * Plans searchOrders windows for [rangeStart, syncStartedAt]. Normal short runs stay a single
+ * open-ended window; catch-ups longer than `windowMs` split into bounded windows up to the
+ * overlap/2-minute safety bound, followed by one open-ended tail.
+ */
+function planSyncWindows(
   cursorTime: Date | null,
   syncStartedAt: Date,
-): SearchOrdersParams {
+  backfillDays: number,
+  overlapMinutes: number,
+  windowMs: number,
+): SyncWindow[] {
+  const mode: SyncWindow["mode"] = cursorTime ? "updated" : "created";
+  const rangeStart = cursorTime ?? new Date(syncStartedAt.getTime() - backfillDays * DAY_MS);
+  const safeBeforeMs =
+    syncStartedAt.getTime() - Math.max(overlapMinutes * 60 * 1000, TWO_MINUTES_MS);
+
+  if (
+    syncStartedAt.getTime() - rangeStart.getTime() <= windowMs ||
+    safeBeforeMs <= rangeStart.getTime()
+  ) {
+    return [{ mode, start: rangeStart }];
+  }
+
+  const windows: SyncWindow[] = [];
+  for (let from = rangeStart.getTime(); from < safeBeforeMs; from += windowMs) {
+    const to = Math.min(from + windowMs, safeBeforeMs);
+    windows.push({ mode, start: new Date(from), end: new Date(to) });
+  }
+  windows.push({ mode, start: new Date(safeBeforeMs) });
+  return windows;
+}
+
+function buildWindowSearchParams(deps: OrdersSyncDeps, window: SyncWindow): SearchOrdersParams {
   const base: SearchOrdersParams = {
     marketplaceIds: [deps.marketplaceId],
     includedData: [...ORDERS_INCLUDED_DATA],
     maxResultsPerPage: ORDERS_MAX_RESULTS_PER_PAGE,
   };
-  if (cursorTime) {
-    return { ...base, lastUpdatedAfter: cursorTime.toISOString() };
+  if (window.mode === "updated") {
+    return {
+      ...base,
+      lastUpdatedAfter: window.start.toISOString(),
+      ...(window.end ? { lastUpdatedBefore: window.end.toISOString() } : {}),
+    };
   }
-  const backfillMs = deps.backfillDays * 24 * 60 * 60 * 1000;
-  return { ...base, createdAfter: new Date(syncStartedAt.getTime() - backfillMs).toISOString() };
+  return {
+    ...base,
+    createdAfter: window.start.toISOString(),
+    ...(window.end ? { createdBefore: window.end.toISOString() } : {}),
+  };
+}
+
+function splitOverflowingWindow(
+  window: SyncWindow,
+  syncStartedAt: Date,
+  overlapMinutes: number,
+  minWindowMs: number,
+): SyncWindow[] | null {
+  if (!window.end) {
+    const splitEndMs =
+      syncStartedAt.getTime() - Math.max(overlapMinutes * 60 * 1000, TWO_MINUTES_MS);
+    const spanMs = splitEndMs - window.start.getTime();
+    if (spanMs <= minWindowMs) return null;
+    const mid = new Date(window.start.getTime() + Math.floor(spanMs / 2));
+    if (mid.getTime() <= window.start.getTime() || mid.getTime() >= splitEndMs) return null;
+    const splitEnd = new Date(splitEndMs);
+    return [
+      { mode: window.mode, start: window.start, end: mid },
+      { mode: window.mode, start: mid, end: splitEnd },
+      { mode: window.mode, start: splitEnd },
+    ];
+  }
+
+  const spanMs = window.end.getTime() - window.start.getTime();
+  if (spanMs <= minWindowMs) return null;
+  const mid = new Date(window.start.getTime() + Math.floor(spanMs / 2));
+  if (mid.getTime() <= window.start.getTime() || mid.getTime() >= window.end.getTime()) {
+    return null;
+  }
+  return [
+    { mode: window.mode, start: window.start, end: mid },
+    { mode: window.mode, start: mid, end: window.end },
+  ];
+}
+
+async function persistOrder(db: Database, accountId: string, order: Order): Promise<boolean> {
+  await saveRawPayload(db, {
+    sellerAccountId: accountId,
+    source: ORDERS_RAW_PAYLOAD_SOURCE,
+    externalId: order.orderId,
+    payload: order,
+  });
+  const saved = await saveOrder(db, accountId, order);
+  return saved.saved;
+}
+
+function shouldSkipQuarantined(
+  existing: OrderSyncFailureRecord | undefined,
+  parsedUpdated: Date | null,
+): boolean {
+  if (!existing?.quarantinedAt) return false;
+  if (parsedUpdated === null) return true;
+  if (existing.orderLastUpdatedTime === null) return false;
+  return parsedUpdated.getTime() <= existing.orderLastUpdatedTime.getTime();
+}
+
+async function retryPendingOrderFailures(
+  deps: OrdersSyncDeps,
+  accountId: string,
+  unresolvedByOrderId: Map<string, OrderSyncFailureRecord>,
+  maxOrderFailures: number,
+  result: AccountSyncResult,
+): Promise<boolean> {
+  const { db, logger } = deps;
+  for (const row of unresolvedByOrderId.values()) {
+    if (deps.signal?.aborted) {
+      return true;
+    }
+    if (row.quarantinedAt) continue;
+
+    const order = row.payload as Order;
+    try {
+      const saved = await persistOrder(db, accountId, order);
+      if (saved) {
+        result.ordersSaved += 1;
+      }
+      await resolveOrderSyncFailure(db, accountId, row.amazonOrderId);
+      unresolvedByOrderId.delete(row.amazonOrderId);
+    } catch (error: unknown) {
+      const msg = errorMessage(error);
+      const updated = await recordOrderSyncFailure(db, {
+        sellerAccountId: accountId,
+        amazonOrderId: row.amazonOrderId,
+        orderLastUpdatedTime: row.orderLastUpdatedTime,
+        errorMessage: msg,
+        payload: row.payload,
+        quarantineAfter: maxOrderFailures,
+      });
+      unresolvedByOrderId.set(row.amazonOrderId, updated);
+      if (updated.quarantinedAt) {
+        result.quarantined += 1;
+        logger.warn(
+          { accountId, orderId: row.amazonOrderId, failureCount: updated.failureCount },
+          "Order quarantined after repeated dead-letter retries",
+        );
+      } else {
+        logger.warn(
+          {
+            accountId,
+            orderId: row.amazonOrderId,
+            failureCount: updated.failureCount,
+            error: msg,
+          },
+          "Dead-letter order retry failed",
+        );
+      }
+    }
+  }
+  return false;
 }
 
 /**
  * Syncs orders for one seller account under a sync_state lease.
- * The cursor moves only when every page was fetched and every order saved.
+ * Splits large catch-ups into time windows, persists progress per page/window, and quarantines
+ * failing orders in `order_sync_failures` so a single poison order never blocks the cursor.
  */
 export async function syncAccountOrders(
   deps: OrdersSyncDeps,
@@ -89,6 +267,10 @@ export async function syncAccountOrders(
   const { db, logger } = deps;
   const startedMs = performance.now();
   const syncStartedAt = (deps.now ?? (() => new Date()))();
+  const windowMs = deps.windowMs ?? ORDERS_SYNC_WINDOW_MS;
+  const minWindowMs = deps.minWindowMs ?? ORDERS_MIN_WINDOW_MS;
+  const maxOrderFailures = deps.maxOrderFailures ?? ORDERS_MAX_ORDER_FAILURES;
+
   const result: AccountSyncResult = {
     accountId,
     status: "failed",
@@ -96,6 +278,7 @@ export async function syncAccountOrders(
     ordersSeen: 0,
     ordersSaved: 0,
     failures: 0,
+    quarantined: 0,
     durationMs: 0,
   };
   const finish = (status: AccountSyncStatus): AccountSyncResult => {
@@ -113,58 +296,149 @@ export async function syncAccountOrders(
   let status: AccountSyncStatus;
   let leaseHeld = true;
   try {
-    const client = deps.createClient(accountId);
-    const params = buildSearchParams(deps, lease.cursorTime, syncStartedAt);
-    let morePagesRemain = false;
-    let aborted = false;
+    const unresolvedRows = await listUnresolvedOrderSyncFailures(db, accountId);
+    const unresolvedByOrderId = new Map<string, OrderSyncFailureRecord>(
+      unresolvedRows.map((row) => [row.amazonOrderId, row]),
+    );
 
-    for await (const page of client.searchAllOrderPages(params, { maxPages: ORDERS_MAX_PAGES })) {
-      result.pages += 1;
-      for (const order of page.orders) {
-        result.ordersSeen += 1;
-        try {
-          await saveRawPayload(db, {
-            sellerAccountId: accountId,
-            source: ORDERS_RAW_PAYLOAD_SOURCE,
-            externalId: order.orderId,
-            payload: order,
-          });
-          const saved = await saveOrder(db, accountId, order);
-          if (saved.saved) {
-            result.ordersSaved += 1;
+    let aborted = await retryPendingOrderFailures(
+      deps,
+      accountId,
+      unresolvedByOrderId,
+      maxOrderFailures,
+      result,
+    );
+
+    const client = deps.createClient(accountId);
+    const windowQueue = aborted
+      ? []
+      : planSyncWindows(
+          lease.cursorTime,
+          syncStartedAt,
+          deps.backfillDays,
+          deps.overlapMinutes,
+          windowMs,
+        );
+    const finalCursor = new Date(syncStartedAt.getTime() - deps.overlapMinutes * 60 * 1000);
+    let stoppedAtMaxPages = false;
+
+    while (windowQueue.length > 0 && !aborted) {
+      const window = windowQueue.shift();
+      if (!window) break;
+
+      const params = buildWindowSearchParams(deps, window);
+      const cursorCap = window.end ?? finalCursor;
+      let morePagesRemain = false;
+      let ordersSeenInWindow = 0;
+
+      for await (const page of client.searchAllOrderPages(params, {
+        maxPages: ORDERS_MAX_PAGES,
+      })) {
+        result.pages += 1;
+        let lastValidUpdatedTime: Date | null = null;
+
+        for (const order of page.orders) {
+          result.ordersSeen += 1;
+          ordersSeenInWindow += 1;
+          const parsedUpdated = parseValidDate(order.lastUpdatedTime);
+          if (parsedUpdated) {
+            lastValidUpdatedTime = parsedUpdated;
           }
-        } catch (error: unknown) {
-          result.failures += 1;
-          logger.error(
-            { accountId, orderId: order.orderId, error: errorMessage(error) },
-            "Failed to save order",
-          );
+
+          const existingFailure = unresolvedByOrderId.get(order.orderId);
+          if (shouldSkipQuarantined(existingFailure, parsedUpdated)) {
+            logger.warn(
+              { accountId, orderId: order.orderId },
+              "Skipping quarantined order in orders sync",
+            );
+            continue;
+          }
+
+          try {
+            const saved = await persistOrder(db, accountId, order);
+            if (saved) {
+              result.ordersSaved += 1;
+            }
+            if (existingFailure) {
+              await resolveOrderSyncFailure(db, accountId, order.orderId);
+              unresolvedByOrderId.delete(order.orderId);
+            }
+          } catch (error: unknown) {
+            result.failures += 1;
+            const msg = errorMessage(error);
+            logger.error({ accountId, orderId: order.orderId, error: msg }, "Failed to save order");
+            const recorded = await recordOrderSyncFailure(db, {
+              sellerAccountId: accountId,
+              amazonOrderId: order.orderId,
+              orderLastUpdatedTime: parsedUpdated,
+              errorMessage: msg,
+              payload: order,
+              quarantineAfter: maxOrderFailures,
+            });
+            unresolvedByOrderId.set(order.orderId, recorded);
+            if (recorded.quarantinedAt) {
+              result.quarantined += 1;
+              logger.warn(
+                { accountId, orderId: order.orderId, failureCount: recorded.failureCount },
+                "Order quarantined after repeated sync failures",
+              );
+            }
+          }
+        }
+
+        if (window.mode === "updated" && lastValidUpdatedTime) {
+          const pageCursor =
+            lastValidUpdatedTime.getTime() > cursorCap.getTime() ? cursorCap : lastValidUpdatedTime;
+          await advanceSyncCursor(db, accountId, ORDERS_STREAM, pageCursor);
+        }
+
+        if (!(await renewLease(db, accountId, ORDERS_STREAM, ORDERS_LEASE_TTL_SECONDS))) {
+          // Another process may now hold the lease; do not release it in finally.
+          leaseHeld = false;
+          throw new Error("Orders sync lease expired before the run finished");
+        }
+
+        morePagesRemain = Boolean(page.pagination?.nextToken);
+        if (deps.signal?.aborted) {
+          aborted = true;
+          break;
         }
       }
 
-      if (!(await renewLease(db, accountId, ORDERS_STREAM, ORDERS_LEASE_TTL_SECONDS))) {
-        // Another process may now hold the lease; do not release it in finally.
-        leaseHeld = false;
-        throw new Error("Orders sync lease expired before the run finished");
-      }
-      morePagesRemain = Boolean(page.pagination?.nextToken);
-      if (deps.signal?.aborted) {
-        aborted = true;
+      if (aborted) {
         break;
+      }
+
+      if (morePagesRemain) {
+        const subWindows =
+          ordersSeenInWindow > 0
+            ? splitOverflowingWindow(window, syncStartedAt, deps.overlapMinutes, minWindowMs)
+            : null;
+        if (subWindows) {
+          logger.warn(
+            {
+              accountId,
+              windowStart: window.start.toISOString(),
+              windowEnd: window.end?.toISOString() ?? null,
+              splitInto: subWindows.length,
+            },
+            "Orders sync window hit page limit; splitting into smaller time windows",
+          );
+          windowQueue.unshift(...subWindows);
+          continue;
+        }
+        stoppedAtMaxPages = true;
+        break;
+      }
+
+      if (window.end) {
+        await advanceSyncCursor(db, accountId, ORDERS_STREAM, window.end);
       }
     }
 
     if (aborted) {
       status = "aborted";
-    } else if (result.failures > 0) {
-      await markSyncFailure(
-        db,
-        accountId,
-        ORDERS_STREAM,
-        `${result.failures} of ${result.ordersSeen} order(s) failed to save`,
-      );
-      status = "failed";
-    } else if (morePagesRemain) {
+    } else if (stoppedAtMaxPages) {
       await markSyncFailure(
         db,
         accountId,
@@ -172,9 +446,17 @@ export async function syncAccountOrders(
         `Stopped after ${ORDERS_MAX_PAGES} pages with more pages remaining`,
       );
       status = "failed";
+    } else if (result.failures > 0) {
+      await advanceSyncCursor(db, accountId, ORDERS_STREAM, finalCursor);
+      await markSyncFailure(
+        db,
+        accountId,
+        ORDERS_STREAM,
+        `${result.failures} of ${result.ordersSeen} order(s) failed to save`,
+      );
+      status = "failed";
     } else {
-      const cursorTime = new Date(syncStartedAt.getTime() - deps.overlapMinutes * 60 * 1000);
-      await markSyncSuccess(db, accountId, ORDERS_STREAM, cursorTime);
+      await markSyncSuccess(db, accountId, ORDERS_STREAM, finalCursor);
       status = "success";
     }
   } catch (error: unknown) {
@@ -223,6 +505,7 @@ export async function syncAllAccountsOrders(deps: OrdersSyncDeps): Promise<Accou
         ordersSeen: 0,
         ordersSaved: 0,
         failures: 0,
+        quarantined: 0,
         durationMs: 0,
       };
       deps.logger.warn(skipped, "Orders sync skipped: SP-API auth failed earlier in this run");

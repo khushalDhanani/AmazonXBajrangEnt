@@ -123,3 +123,19 @@ export async function markSyncFailure(
 ): Promise<void> {
   await updateExistingRow(db, sellerAccountId, stream, { lastError: message });
 }
+
+/**
+ * Monotonically advances cursor_time without modifying last_success_at or last_error.
+ * Never moves cursor_time backwards.
+ */
+export async function advanceSyncCursor(
+  db: Database,
+  sellerAccountId: string,
+  stream: SyncStream,
+  cursorTime: Date,
+): Promise<void> {
+  const iso = cursorTime.toISOString();
+  await updateExistingRow(db, sellerAccountId, stream, {
+    cursorTime: sql`GREATEST(${syncState.cursorTime}, ${iso}::timestamptz)`,
+  });
+}

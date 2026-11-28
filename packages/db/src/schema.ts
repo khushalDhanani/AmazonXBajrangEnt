@@ -433,3 +433,39 @@ export const catalogItems = pgTable(
   },
   (t) => [unique("catalog_items_marketplace_asin_uidx").on(t.marketplaceId, t.asin)],
 );
+
+/**
+ * Dead-letter table for orders that failed to save during orders sync so one poison order never
+ * blocks cursor advancement. Payloads are PII-redacted before storage.
+ */
+export const orderSyncFailures = pgTable(
+  "order_sync_failures",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    orderLastUpdatedTime: timestamp("order_last_updated_time", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    errorMessage: text("error_message").notNull(),
+    payload: jsonb("payload").$type<unknown>().notNull(),
+    failureCount: integer("failure_count").notNull().default(1),
+    firstFailedAt: timestamp("first_failed_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    lastFailedAt: timestamp("last_failed_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    quarantinedAt: timestamp("quarantined_at", { withTimezone: true, mode: "date" }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_sync_failures_seller_account_idx").on(t.sellerAccountId),
+    unique("order_sync_failures_seller_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
+  ],
+);
