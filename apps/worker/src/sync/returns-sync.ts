@@ -195,6 +195,32 @@ export function mapReturnRow(reportType: string, row: ReportRow): OrderReturnInp
   return reportType === RETURNS_REPORT_TYPES.MFN ? mapMfnReturnRow(row) : mapFbaReturnRow(row);
 }
 
+/**
+ * Saves every returns report row raw, then upserts the mappable return events. Rows without an
+ * order ID, SKU or return-event identifier are counted as skipped (they stay stored raw).
+ */
+export async function saveReturnsReportRows(
+  db: Database,
+  accountId: string,
+  reportType: string,
+  rows: ReportRow[],
+): Promise<{ returnsSaved: number; rowsSkipped: number }> {
+  for (const row of rows) {
+    await saveRawPayload(db, {
+      sellerAccountId: accountId,
+      source: `returns_report_${reportType}`,
+      externalId: reportType,
+      payload: row,
+    });
+  }
+  const mapped = rows.map((row) => mapReturnRow(reportType, row));
+  const valid = mapped.filter((input): input is OrderReturnInput => input !== null);
+  return {
+    returnsSaved: await saveOrderReturns(db, accountId, valid),
+    rowsSkipped: mapped.length - valid.length,
+  };
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -285,18 +311,9 @@ export async function syncAccountReturns(
           );
           result.reports += 1;
 
-          for (const row of rows) {
-            await saveRawPayload(db, {
-              sellerAccountId: accountId,
-              source: `returns_report_${reportType}`,
-              externalId: reportType,
-              payload: row,
-            });
-          }
-          const mapped = rows.map((row) => mapReturnRow(reportType, row));
-          const valid = mapped.filter((input): input is OrderReturnInput => input !== null);
-          result.rowsSkipped += mapped.length - valid.length;
-          result.returnsSaved += await saveOrderReturns(db, accountId, valid);
+          const saved = await saveReturnsReportRows(db, accountId, reportType, rows);
+          result.rowsSkipped += saved.rowsSkipped;
+          result.returnsSaved += saved.returnsSaved;
 
           if (!(await renewLease(db, accountId, RETURNS_STREAM, RETURNS_LEASE_TTL_SECONDS))) {
             leaseHeld = false;

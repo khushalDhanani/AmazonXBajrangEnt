@@ -27,7 +27,7 @@ export const ORDERS_INCLUDED_DATA: readonly OrdersIncludedData[] = [
 export const ORDERS_LEASE_TTL_SECONDS = 10 * 60;
 export const ORDERS_MAX_RESULTS_PER_PAGE = 100;
 export const ORDERS_MAX_PAGES = 50;
-const RAW_PAYLOAD_SOURCE = "orders_v2026_01_01";
+export const ORDERS_RAW_PAYLOAD_SOURCE = "orders_v2026_01_01";
 
 export type OrdersClient = Pick<SpApiClient, "searchAllOrderPages">;
 export type WorkerLogger = ReturnType<typeof createSpApiLogger>;
@@ -125,7 +125,7 @@ export async function syncAccountOrders(
         try {
           await saveRawPayload(db, {
             sellerAccountId: accountId,
-            source: RAW_PAYLOAD_SOURCE,
+            source: ORDERS_RAW_PAYLOAD_SOURCE,
             externalId: order.orderId,
             payload: order,
           });
