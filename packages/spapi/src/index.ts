@@ -74,7 +74,9 @@ export {
   type GetOrderOptions,
   type MarketplaceQueryOptions,
   type OrdersIncludedData,
+  type InvalidOrderPayload,
   type SearchAllOrdersOptions,
+  type SearchOrdersPage,
   type SearchOrdersParams,
   type SpApiClientDependencies,
 } from "./client.js";

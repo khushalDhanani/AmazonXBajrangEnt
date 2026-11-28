@@ -7,7 +7,8 @@ import {
   type Database,
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import type { Order, SearchOrdersResponse } from "@amazonxbaj/shared";
+import type { Order } from "@amazonxbaj/shared";
+import type { InvalidOrderPayload, SearchOrdersPage } from "@amazonxbaj/spapi";
 import { parseIstDay } from "@amazonxbaj/shared";
 import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import {
@@ -67,7 +68,7 @@ const fixtures = (): Order[] => structuredClone([...ORDER_FIXTURES]);
 
 /** Mocked Amazon responses only; `pages` is served for every searchOrders window. */
 function mockClient(
-  pages: (SearchOrdersResponse | Error)[] = [{ orders: fixtures() }],
+  pages: (SearchOrdersPage | Error)[] = [{ orders: fixtures(), invalidOrders: [] }],
 ): MockClient {
   const client: MockClient = {
     searchCalls: [],
@@ -158,12 +159,37 @@ describe("backfill plan (dry run makes no calls)", () => {
 });
 
 describe("orders backfill (mocked Amazon responses)", () => {
+  it("reports an order that failed schema validation instead of dropping it", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const invalid = {
+      index: 2,
+      orderId: "408-SYNTH-BAD-1",
+      lastUpdatedTime: null,
+      payload: { orderId: "408-SYNTH-BAD-1" },
+      issues: [{ code: "invalid_type", path: ["orderItems"], message: "Expected array" }],
+    } as unknown as InvalidOrderPayload;
+    const client = mockClient([{ orders: fixtures().slice(0, 2), invalidOrders: [invalid] }]);
+
+    const result = await runBackfill(deps(db, client), account.id, rangeOptions());
+
+    expect(result.complete).toBe(false);
+    expect(result.orders).toMatchObject({ found: 3, saved: 2, failed: 1 });
+    expect(result.problems).toContain(
+      "408-SYNTH-BAD-1: Order failed schema validation: orderItems: Expected array",
+    );
+  });
+
   it("range mode follows every page with createdAfter/createdBefore and never BUYER/RECIPIENT", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
     const all = fixtures();
-    const client = mockClient([{ orders: all.slice(0, 5) }, { orders: all.slice(5) }]);
+    const client = mockClient([
+      { invalidOrders: [], orders: all.slice(0, 5) },
+      { invalidOrders: [], orders: all.slice(5) },
+    ]);
 
     const result = await runBackfill(deps(db, client), account.id, rangeOptions());
 
@@ -214,14 +240,14 @@ describe("orders backfill (mocked Amazon responses)", () => {
         baseClient.searchCalls.push({ params, options });
         const idx = windowIndex++;
         if (idx === 0) {
-          yield { orders: all.slice(0, 4) };
+          yield { invalidOrders: [], orders: all.slice(0, 4) };
           throw new SpApiError({ status: 500, errors: [] });
         }
         if (idx === 1) {
-          yield { orders: all.slice(4, 6) };
+          yield { invalidOrders: [], orders: all.slice(4, 6) };
           return;
         }
-        yield { orders: all.slice(6, 8) };
+        yield { invalidOrders: [], orders: all.slice(6, 8) };
       },
     };
 
@@ -246,7 +272,7 @@ describe("orders backfill (mocked Amazon responses)", () => {
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
     const client = mockClient([
-      { orders: fixtures().slice(0, 2) },
+      { invalidOrders: [], orders: fixtures().slice(0, 2) },
       new SpApiAuthError({ status: 400, code: "invalid_grant" }),
     ]);
 
@@ -297,7 +323,11 @@ describe("orders backfill (mocked Amazon responses)", () => {
       return orders;
     };
     const run = (orders: Order[]) =>
-      runBackfill(deps(db, mockClient([{ orders }])), account.id, rangeOptions());
+      runBackfill(
+        deps(db, mockClient([{ orders, invalidOrders: [] }])),
+        account.id,
+        rangeOptions(),
+      );
 
     // Fixture lastUpdatedTime is 2026-11-20; a newer copy replaces it.
     expect((await run(withLastUpdated("2026-11-26T00:00:00Z"))).orders).toMatchObject({
@@ -424,7 +454,7 @@ describe("orders backfill (mocked Amazon responses)", () => {
 
     const financeMarketplaces: (string | undefined)[] = [];
     const baseClient = mockClient([
-      { orders: fixtures().filter((order) => order.orderId === FINANCE_ORDER) },
+      { invalidOrders: [], orders: fixtures().filter((order) => order.orderId === FINANCE_ORDER) },
     ]);
     const recordingClient: BackfillClient = {
       ...baseClient,
@@ -460,12 +490,12 @@ describe("orders backfill (mocked Amazon responses)", () => {
     const batch = fixtures().slice(0, 6);
 
     const [runA, runB] = await Promise.all([
-      runBackfill(deps(db, mockClient([{ orders: batch }])), account.id, {
+      runBackfill(deps(db, mockClient([{ invalidOrders: [], orders: batch }])), account.id, {
         target: { kind: "range", range: SEP_RANGE, windowDays: 15 },
         withFinance: true,
         returnsRange: null,
       }),
-      runBackfill(deps(db, mockClient([{ orders: batch }])), account.id, {
+      runBackfill(deps(db, mockClient([{ invalidOrders: [], orders: batch }])), account.id, {
         target: { kind: "range", range: SEP_RANGE, windowDays: 15 },
         withFinance: false,
         returnsRange: null,

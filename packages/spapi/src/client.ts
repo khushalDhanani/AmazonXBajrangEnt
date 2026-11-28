@@ -23,7 +23,7 @@ import {
   type ReportRequest,
   type ReportRow,
 } from "./reports.js";
-import { getOrderApiResponseSchema, searchOrdersResponseSchema } from "./schemas.js";
+import { getOrderApiResponseSchema, orderSchema, searchOrdersEnvelopeSchema } from "./schemas.js";
 import { LwaTokenClient } from "./token-client.js";
 
 const TWO_MINUTES_MS = 2 * 60 * 1000;
@@ -72,6 +72,22 @@ export interface SearchOrdersParams {
 export interface GetOrderOptions {
   /** Omit for basic order information only; order items are always included. */
   includedData?: OrdersIncludedData[];
+}
+
+/** An order on a searchOrders page that failed schema validation (strict mode). */
+export interface InvalidOrderPayload {
+  /** Position on the page. */
+  index: number;
+  /** Amazon's order ID when the payload has one; needed to dead-letter the order. */
+  orderId: string | null;
+  lastUpdatedTime: string | null;
+  payload: unknown;
+  issues: SpApiSchemaError["issues"];
+}
+
+/** A searchOrders page: valid orders, plus the ones that failed validation. */
+export interface SearchOrdersPage extends SearchOrdersResponse {
+  invalidOrders: InvalidOrderPayload[];
 }
 
 export interface SearchAllOrdersOptions {
@@ -237,12 +253,12 @@ export class SpApiClient {
   /**
    * Calls GET /orders/2026-01-01/orders. In mock mode returns an empty page without any request.
    */
-  async searchOrders(params: SearchOrdersParams): Promise<SearchOrdersResponse> {
+  async searchOrders(params: SearchOrdersParams): Promise<SearchOrdersPage> {
     validateSearchOrdersParams(params, this.nowFn());
     await this.rateLimiter.acquire("searchOrders");
 
     if (!this.httpClient) {
-      return { orders: [] };
+      return { orders: [], invalidOrders: [] };
     }
 
     const { data, requestId } = await this.httpClient.requestWithMeta<unknown>(
@@ -544,7 +560,7 @@ export class SpApiClient {
   async *searchAllOrderPages(
     params: SearchOrdersParams,
     options: SearchAllOrdersOptions = {},
-  ): AsyncGenerator<SearchOrdersResponse> {
+  ): AsyncGenerator<SearchOrdersPage> {
     const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
     if (!Number.isInteger(maxPages) || maxPages < 1) {
       throw new SpApiValidationError("maxPages must be an integer >= 1");
@@ -570,45 +586,89 @@ export class SpApiClient {
   }
 
   /**
-   * Iterates across all searchOrders pages, yielding individual orders.
+   * Iterates across all searchOrders pages, yielding individual orders. It cannot dead-letter
+   * orders, so in strict mode a page with an invalid order throws SpApiSchemaError.
    */
   async *searchAllOrders(
     params: SearchOrdersParams,
     options: SearchAllOrdersOptions = {},
   ): AsyncGenerator<Order> {
     for await (const page of this.searchAllOrderPages(params, options)) {
+      const [invalid] = page.invalidOrders;
+      if (invalid) {
+        throw new SpApiSchemaError({ requestId: page.requestId, issues: invalid.issues });
+      }
       yield* page.orders;
     }
   }
 
+  /**
+   * Validates the page envelope, then each order on its own. In strict mode an invalid order is
+   * returned in `invalidOrders` (so the caller can dead-letter it) instead of failing the page; a
+   * malformed envelope still throws. Without strict mode an invalid order is passed through raw.
+   */
   private validateSearchOrdersResponse(
     raw: unknown,
     requestId: string | undefined,
-  ): SearchOrdersResponse {
-    const parsed = searchOrdersResponseSchema.safeParse(raw);
-    if (parsed.success) {
-      return requestId ? { ...parsed.data, requestId } : parsed.data;
+  ): SearchOrdersPage {
+    const envelope = searchOrdersEnvelopeSchema.safeParse(raw);
+    if (!envelope.success) {
+      if (this.strictSchema) {
+        throw new SpApiSchemaError({ requestId, issues: envelope.error.issues });
+      }
+      this.logger.warn(
+        { operation: "searchOrders", requestId, issues: envelope.error.issues },
+        "SearchOrdersResponse failed schema validation; returning raw body",
+      );
+      const body = (
+        typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}
+      ) as SearchOrdersResponse;
+      return {
+        ...body,
+        orders: body.orders ?? [],
+        invalidOrders: [],
+        ...(requestId ? { requestId } : {}),
+      };
     }
 
-    if (this.strictSchema) {
-      throw new SpApiSchemaError({
-        requestId,
+    const orders: Order[] = [];
+    const invalidOrders: InvalidOrderPayload[] = [];
+    envelope.data.orders.forEach((candidate, index) => {
+      const parsed = orderSchema.safeParse(candidate);
+      if (parsed.success) {
+        orders.push(parsed.data);
+        return;
+      }
+      if (!this.strictSchema) {
+        this.logger.warn(
+          { operation: "searchOrders", requestId, index, issues: parsed.error.issues },
+          "Order failed schema validation; passing it through raw",
+        );
+        orders.push(candidate as Order);
+        return;
+      }
+      const record =
+        typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
+          ? (candidate as Record<string, unknown>)
+          : {};
+      invalidOrders.push({
+        index,
+        orderId:
+          typeof record.orderId === "string" && record.orderId.trim() !== ""
+            ? record.orderId
+            : null,
+        lastUpdatedTime: typeof record.lastUpdatedTime === "string" ? record.lastUpdatedTime : null,
+        payload: candidate,
         issues: parsed.error.issues,
       });
-    }
+    });
 
-    this.logger.warn(
-      {
-        operation: "searchOrders",
-        requestId,
-        issues: parsed.error.issues,
-      },
-      "SearchOrdersResponse failed schema validation; returning raw body",
-    );
-    if (requestId && typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-      return { ...(raw as SearchOrdersResponse), requestId };
-    }
-    return raw as SearchOrdersResponse;
+    return {
+      ...envelope.data,
+      orders,
+      invalidOrders,
+      ...(requestId ? { requestId } : {}),
+    } as SearchOrdersPage;
   }
 
   private validateOrderPayload(raw: unknown, requestId: string | undefined): Order {

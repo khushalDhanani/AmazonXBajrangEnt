@@ -7,7 +7,8 @@ import {
   type Database,
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import type { Order, SearchOrdersResponse } from "@amazonxbaj/shared";
+import type { Order } from "@amazonxbaj/shared";
+import type { InvalidOrderPayload, SearchOrdersPage } from "@amazonxbaj/spapi";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import {
   createSpApiLogger,
@@ -61,7 +62,7 @@ function createFixtureClient(): FixtureClient {
     calls,
     async *searchAllOrderPages(params, options) {
       calls.push({ params, options });
-      yield { orders: structuredClone([...ORDER_FIXTURES]) };
+      yield { invalidOrders: [], orders: structuredClone([...ORDER_FIXTURES]) };
     },
   };
 }
@@ -241,6 +242,7 @@ describe("orders sync", () => {
     const failingClient: OrdersClient = {
       async *searchAllOrderPages() {
         yield {
+          invalidOrders: [],
           orders: ORDER_FIXTURES.map((order, index) =>
             index === 0
               ? ({
@@ -326,7 +328,7 @@ describe("orders sync", () => {
 
     const emptyClient: OrdersClient = {
       async *searchAllOrderPages() {
-        yield { orders: [] };
+        yield { invalidOrders: [], orders: [] };
       },
     };
     const [result] = await syncAllAccountsOrders(
@@ -351,7 +353,7 @@ describe("orders sync", () => {
 
     const failOnPage2Client: OrdersClient = {
       async *searchAllOrderPages() {
-        yield { orders: page1Orders, pagination: { nextToken: "p2" } };
+        yield { invalidOrders: [], orders: page1Orders, pagination: { nextToken: "p2" } };
         throw new SpApiError({ status: 503, errors: [{ message: "Service unavailable" }] });
       },
     };
@@ -381,7 +383,7 @@ describe("orders sync", () => {
     const windowClient: OrdersClient = {
       async *searchAllOrderPages(params) {
         calls.push(params);
-        yield { orders: [] };
+        yield { invalidOrders: [], orders: [] };
       },
     };
 
@@ -424,6 +426,7 @@ describe("orders sync", () => {
           const maxPages = options?.maxPages ?? 1;
           for (let i = 0; i < maxPages; i += 1) {
             yield {
+              invalidOrders: [],
               orders: [
                 { ...sample, lastUpdatedTime: params.lastUpdatedAfter ?? sample.lastUpdatedTime },
               ],
@@ -433,6 +436,7 @@ describe("orders sync", () => {
           return;
         }
         yield {
+          invalidOrders: [],
           orders: [
             { ...sample, lastUpdatedTime: params.lastUpdatedAfter ?? sample.lastUpdatedTime },
           ],
@@ -517,7 +521,11 @@ describe("orders sync", () => {
         const maxPages = options?.maxPages ?? 1;
         for (let i = 0; i < maxPages; i += 1) {
           pagesServed += 1;
-          const page: SearchOrdersResponse = { orders: [], pagination: { nextToken: `t${i}` } };
+          const page: SearchOrdersPage = {
+            orders: [],
+            invalidOrders: [],
+            pagination: { nextToken: `t${i}` },
+          };
           yield page;
         }
       },
@@ -558,7 +566,7 @@ describe("orders sync", () => {
             clientMarketplace,
             searchMarketplaces: params.marketplaceIds,
           });
-          yield { orders: [] };
+          yield { invalidOrders: [], orders: [] };
         },
       }),
       logger: silentLogger,
@@ -597,6 +605,7 @@ describe("orders sync", () => {
         {
           async *searchAllOrderPages() {
             yield {
+              invalidOrders: [],
               orders: [structuredClone(sampleOrder)],
               requestId: "amzn-req-page-42",
             };
@@ -613,6 +622,96 @@ describe("orders sync", () => {
       [account.id, sampleOrder.orderId],
     );
     expect(stored.rows[0]?.request_id).toBe("amzn-req-page-42");
+  });
+
+  it("dead-letters an order that fails schema validation without failing its page", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const valid = structuredClone(ORDER_FIXTURES.slice(0, 2));
+    const template = ORDER_FIXTURES[2];
+    if (!template) throw new Error("Expected ORDER_FIXTURES[2]");
+    // What the strict client returns for a malformed order: the raw payload and its issues.
+    const invalid = {
+      index: 2,
+      orderId: template.orderId,
+      lastUpdatedTime: "2026-11-20T09:30:00.000Z",
+      payload: {
+        ...structuredClone(template),
+        orderItems: "not-an-array",
+        buyer: { buyerName: "Synthetic" },
+      },
+      issues: [{ code: "invalid_type", path: ["orderItems"], message: "Expected array" }],
+    } as unknown as InvalidOrderPayload;
+    // Amazon returns the page once; later windows and runs are empty.
+    let served = false;
+    const client: OrdersClient = {
+      async *searchAllOrderPages() {
+        if (served) {
+          yield { orders: [], invalidOrders: [] };
+          return;
+        }
+        served = true;
+        yield { orders: structuredClone(valid), invalidOrders: [invalid] };
+      },
+    };
+
+    const run = async (iso: string) =>
+      (await syncAllAccountsOrders(makeDeps(db, client, new Date(iso))))[0];
+
+    const r1 = await run("2026-11-20T10:00:00.000Z");
+    // The valid orders are saved; only the malformed one fails, into the dead-letter table.
+    expect(r1).toMatchObject({ ordersSeen: 3, ordersSaved: 2, failures: 1, quarantined: 0 });
+    let dl = await readDeadLetters(account.id);
+    expect(dl).toHaveLength(1);
+    expect(dl[0]?.amazon_order_id).toBe(template.orderId);
+    expect(dl[0]?.error_message).toBe("Order failed schema validation: orderItems: Expected array");
+    expect(dl[0]?.payload).not.toHaveProperty("buyer");
+    const cursor = await pool.query<{ cursor_time: Date }>(
+      "SELECT cursor_time FROM sync_state WHERE seller_account_id = $1",
+      [account.id],
+    );
+    expect(cursor.rows[0]?.cursor_time).toBeInstanceOf(Date);
+
+    // Retries re-validate the stored payload, so it is never saved; it is quarantined at 3.
+    await run("2026-11-20T10:15:00.000Z");
+    const r3 = await run("2026-11-20T10:30:00.000Z");
+    dl = await readDeadLetters(account.id);
+    expect(dl[0]?.quarantined_at).toBeInstanceOf(Date);
+    expect(r3?.quarantined).toBeGreaterThanOrEqual(1);
+    const stored = await pool.query<{ c: number }>(
+      "SELECT count(*)::int AS c FROM orders WHERE seller_account_id = $1 AND amazon_order_id = $2",
+      [account.id, template.orderId],
+    );
+    expect(stored.rows[0]?.c).toBe(0);
+  });
+
+  it("fails the window for an invalid order without an ID, after saving its valid neighbours", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const invalid = {
+      index: 1,
+      orderId: null,
+      lastUpdatedTime: null,
+      payload: { orderId: "" },
+      issues: [{ code: "too_small", path: ["orderId"], message: "Too small" }],
+    } as unknown as InvalidOrderPayload;
+    const client: OrdersClient = {
+      async *searchAllOrderPages() {
+        yield { orders: structuredClone(ORDER_FIXTURES.slice(0, 1)), invalidOrders: [invalid] };
+      },
+    };
+    const [r] = await syncAllAccountsOrders(
+      makeDeps(db, client, new Date("2026-11-20T10:00:00.000Z")),
+    );
+    expect(r).toMatchObject({ status: "failed", ordersSaved: 1 });
+    expect(await readDeadLetters(account.id)).toEqual([]);
+    const saved = await pool.query<{ c: number }>(
+      "SELECT count(*)::int AS c FROM orders WHERE seller_account_id = $1",
+      [account.id],
+    );
+    expect(saved.rows[0]?.c).toBe(1);
   });
 
   it("tracks a poison order across multiple runs until quarantine, skips repeats, and recovers on newer update", async (ctx) => {
@@ -637,11 +736,15 @@ describe("orders sync", () => {
       async *searchAllOrderPages() {
         if (serveRun1) {
           serveRun1 = false;
-          yield { orders: [run1Poison, ...structuredClone(ORDER_FIXTURES.slice(1, 4))] };
+          yield {
+            invalidOrders: [],
+            orders: [run1Poison, ...structuredClone(ORDER_FIXTURES.slice(1, 4))],
+          };
           return;
         }
         if (redeliverQuarantined) {
           yield {
+            invalidOrders: [],
             orders: [
               {
                 ...structuredClone(template),
@@ -656,6 +759,7 @@ describe("orders sync", () => {
           // Amazon delivers the fix once, though a long catch-up is split into several windows.
           sendFixedUpdate = false;
           yield {
+            invalidOrders: [],
             orders: [
               {
                 ...structuredClone(template),
@@ -665,7 +769,7 @@ describe("orders sync", () => {
           };
           return;
         }
-        yield { orders: [] };
+        yield { invalidOrders: [], orders: [] };
       },
     };
 
@@ -744,9 +848,7 @@ describe("orders sync", () => {
       db,
       createClient: (accountId) => ({
         async *searchAllOrderPages() {
-          yield {
-            orders: accountId === storeA.id ? [orderForA] : [orderForB],
-          };
+          yield { invalidOrders: [], orders: accountId === storeA.id ? [orderForA] : [orderForB] };
         },
       }),
       logger: silentLogger,

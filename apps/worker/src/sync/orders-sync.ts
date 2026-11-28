@@ -16,7 +16,10 @@ import {
 } from "@amazonxbaj/db";
 import { ORDERS_RAW_PAYLOAD_SOURCE, type Order } from "@amazonxbaj/shared";
 import {
+  orderSchema,
   SpApiAuthError,
+  SpApiSchemaError,
+  type InvalidOrderPayload,
   type createSpApiLogger,
   type OrdersIncludedData,
   type SearchOrdersParams,
@@ -195,6 +198,17 @@ async function persistOrder(
   return saved.saved;
 }
 
+/** Schema problems as "path: message" only; field values never go into the error text. */
+export function schemaFailureMessage(
+  issues: readonly { path: PropertyKey[]; message: string }[],
+): string {
+  const details = issues
+    .slice(0, 5)
+    .map((issue) => `${issue.path.map(String).join(".") || "(order)"}: ${issue.message}`)
+    .join("; ");
+  return `Order failed schema validation: ${details}`;
+}
+
 function shouldSkipQuarantined(
   existing: OrderSyncFailureRecord | undefined,
   parsedUpdated: Date | null,
@@ -219,9 +233,13 @@ async function retryPendingOrderFailures(
     }
     if (row.quarantinedAt) continue;
 
-    const order = row.payload as Order;
     try {
-      const saved = await persistOrder(db, accountId, order);
+      // A payload dead-lettered for its schema is checked again before it can be saved.
+      const parsed = orderSchema.safeParse(row.payload);
+      if (!parsed.success) {
+        throw new Error(schemaFailureMessage(parsed.error.issues));
+      }
+      const saved = await persistOrder(db, accountId, parsed.data);
       if (saved) {
         result.ordersSaved += 1;
       }
@@ -338,6 +356,52 @@ export async function syncAccountOrders(
       const window = windowQueue.shift();
       if (!window) break;
 
+      const deadLetterInvalidOrder = async (
+        invalid: InvalidOrderPayload,
+        requestId: string | undefined,
+      ): Promise<void> => {
+        if (invalid.orderId === null) {
+          // Without an order ID there is no dead-letter row to track it, so fail the window
+          // rather than skip the order silently.
+          throw new SpApiSchemaError({
+            requestId,
+            issues: invalid.issues,
+            message: `searchOrders returned an order without a valid orderId (page position ${invalid.index}); it cannot be dead-lettered`,
+          });
+        }
+        const parsedUpdated = parseValidDate(invalid.lastUpdatedTime ?? undefined);
+        const existing = unresolvedByOrderId.get(invalid.orderId);
+        if (shouldSkipQuarantined(existing, parsedUpdated)) {
+          logger.warn(
+            { accountId, orderId: invalid.orderId },
+            "Skipping quarantined order in orders sync",
+          );
+          return;
+        }
+        result.failures += 1;
+        const msg = schemaFailureMessage(invalid.issues);
+        logger.error(
+          { accountId, orderId: invalid.orderId, error: msg },
+          "Order failed validation",
+        );
+        const recorded = await recordOrderSyncFailure(db, {
+          sellerAccountId: accountId,
+          amazonOrderId: invalid.orderId,
+          orderLastUpdatedTime: parsedUpdated,
+          errorMessage: msg,
+          payload: invalid.payload,
+          quarantineAfter: maxOrderFailures,
+        });
+        unresolvedByOrderId.set(invalid.orderId, recorded);
+        if (recorded.quarantinedAt) {
+          result.quarantined += 1;
+          logger.warn(
+            { accountId, orderId: invalid.orderId, failureCount: recorded.failureCount },
+            "Order quarantined after repeated sync failures",
+          );
+        }
+      };
+
       const params = buildWindowSearchParams(marketplaceId, window);
       const cursorCap = window.end ?? finalCursor;
       let morePagesRemain = false;
@@ -438,6 +502,22 @@ export async function syncAccountOrders(
             for (const entry of pageEntries) {
               await saveSingleEntry(entry);
             }
+          }
+        }
+
+        // Orders that failed schema validation go to the dead-letter table one by one, after the
+        // valid orders are saved, so one malformed order never fails the window or blocks the
+        // valid orders around it.
+        for (const invalid of page.invalidOrders) {
+          result.ordersSeen += 1;
+          ordersSeenInWindow += 1;
+          await deadLetterInvalidOrder(invalid, page.requestId);
+          const parsedUpdated = parseValidDate(invalid.lastUpdatedTime ?? undefined);
+          if (
+            parsedUpdated &&
+            (lastValidUpdatedTime === null || parsedUpdated > lastValidUpdatedTime)
+          ) {
+            lastValidUpdatedTime = parsedUpdated;
           }
         }
 

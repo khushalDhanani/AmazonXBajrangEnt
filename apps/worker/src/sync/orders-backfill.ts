@@ -20,6 +20,7 @@ import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import {
   ORDERS_INCLUDED_DATA,
   ORDERS_MAX_RESULTS_PER_PAGE,
+  schemaFailureMessage,
   type WorkerLogger,
 } from "./orders-sync.js";
 import { reportWindows, saveReturnsReportRows } from "./returns-sync.js";
@@ -310,6 +311,15 @@ export async function runBackfill(
           })) {
             pages += 1;
             await saveBatch(page.orders, page.requestId);
+            // Orders that failed schema validation are reported, never dropped silently.
+            for (const invalid of page.invalidOrders) {
+              result.orders.found += 1;
+              result.orders.failed += 1;
+              fail(
+                `${invalid.orderId ?? `order at page position ${invalid.index}`}: ` +
+                  schemaFailureMessage(invalid.issues),
+              );
+            }
           }
         } catch (error: unknown) {
           if (error instanceof SpApiAuthError) throw error;

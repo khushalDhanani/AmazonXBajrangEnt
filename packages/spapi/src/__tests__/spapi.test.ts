@@ -592,8 +592,13 @@ describe("Schema validation", () => {
       ],
     };
 
+    const validOrder = ORDER_FIXTURES[0];
+    const mixedPayload = {
+      orders: [validOrder, { ...validOrder, orderId: "408-BAD-1", orderItems: 7 }],
+    };
+    let servePayload: unknown = brokenPayload;
     const strictFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
-      jsonResponse(brokenPayload, {
+      jsonResponse(servePayload, {
         headers: { "x-amzn-RequestId": "req-schema-fail" },
       }),
     );
@@ -611,15 +616,44 @@ describe("Schema validation", () => {
       logger: createSpApiLogger({ level: "silent" }),
     });
 
-    await expect(
-      strictClient.searchOrders({
+    const search = (client: typeof strictClient) =>
+      client.searchOrders({
         marketplaceIds: ["A21TJRUUN4KGV"],
         createdAfter: "2026-11-01T00:00:00.000Z",
-      }),
-    ).rejects.toMatchObject({
+      });
+
+    // Strict mode: a broken order no longer fails the page; it comes back for dead-lettering.
+    const brokenPage = await search(strictClient);
+    expect(brokenPage.orders).toEqual([]);
+    expect(brokenPage.invalidOrders).toMatchObject([
+      { index: 0, orderId: null, lastUpdatedTime: "2026-11-20T09:00:00.000Z" },
+    ]);
+    expect(brokenPage.invalidOrders[0]?.issues.length).toBeGreaterThan(0);
+
+    // A valid order on the same page still comes through.
+    servePayload = mixedPayload;
+    const mixedPage = await search(strictClient);
+    expect(mixedPage.orders.map((order) => order.orderId)).toEqual([validOrder?.orderId]);
+    expect(mixedPage.invalidOrders).toMatchObject([{ index: 1, orderId: "408-BAD-1" }]);
+    expect(mixedPage.requestId).toBe("req-schema-fail");
+
+    // searchAllOrders cannot dead-letter, so it still fails closed on an invalid order.
+    await expect(async () => {
+      for await (const order of strictClient.searchAllOrders({
+        marketplaceIds: ["A21TJRUUN4KGV"],
+        createdAfter: "2026-11-01T00:00:00.000Z",
+      })) {
+        expect(order).toBeDefined();
+      }
+    }).rejects.toMatchObject({ name: "SpApiSchemaError" });
+
+    // A malformed page envelope still throws.
+    servePayload = { orders: "not-an-array" };
+    await expect(search(strictClient)).rejects.toMatchObject({
       name: "SpApiSchemaError",
       requestId: "req-schema-fail",
     } satisfies Partial<SpApiSchemaError>);
+    servePayload = brokenPayload;
 
     // Non-strict mode logs warning and returns raw body
     const { stream, getLines } = createMemoryLogStream();
@@ -642,7 +676,11 @@ describe("Schema validation", () => {
       createdAfter: "2026-11-01T00:00:00.000Z",
     });
 
-    expect(rawResult).toEqual({ ...brokenPayload, requestId: "req-schema-fail" });
+    expect(rawResult).toEqual({
+      ...brokenPayload,
+      invalidOrders: [],
+      requestId: "req-schema-fail",
+    });
     expect(getLines().some((line) => line.includes("schema validation"))).toBe(true);
 
     // SPAPI_STRICT_SCHEMA=false parsed through loadSpApiConfig also allows raw getOrder responses.
@@ -810,6 +848,7 @@ describe("searchOrders validation and pagination", () => {
 
     expect(await client.searchOrders({ createdAfter: "2000-01-01T00:00:00.000Z" })).toEqual({
       orders: [],
+      invalidOrders: [],
     });
     const all = [];
     for await (const order of client.searchAllOrders({
