@@ -117,7 +117,13 @@ async function main(): Promise<number> {
   let redis: Redis | null = null;
 
   try {
-    const accounts = await db.select({ id: sellerAccounts.id }).from(sellerAccounts);
+    const accounts = await db
+      .select({
+        id: sellerAccounts.id,
+        name: sellerAccounts.name,
+        marketplaceId: sellerAccounts.marketplaceId,
+      })
+      .from(sellerAccounts);
     const account = sellerAccountId
       ? accounts.find((a) => a.id === sellerAccountId)
       : accounts.length === 1
@@ -132,7 +138,10 @@ async function main(): Promise<number> {
     }
 
     const plan = planBackfill(options);
-    console.log(`${execute ? "EXECUTE" : "DRY RUN"} (SPAPI_MODE=${spApiConfig.mode})`);
+    console.log(
+      `${execute ? "EXECUTE" : "DRY RUN"} (SPAPI_MODE=${spApiConfig.mode}, ` +
+        `account=${account.name}, marketplace=${account.marketplaceId})`,
+    );
     for (const w of plan.orderWindows) {
       console.log(
         `  orders window: createdAfter=${w.start.toISOString()} createdBefore=${w.end.toISOString()}`,
@@ -177,7 +186,7 @@ async function main(): Promise<number> {
       ? new RedisRateLimiter({ redis, sellerAccountId: account.id })
       : new TokenBucketRateLimiter();
     const client = createSpApiClient({
-      config: spApiConfig,
+      config: { ...spApiConfig, marketplaceId: account.marketplaceId },
       logger,
       rateLimiter: loggingRateLimiter(inner, (operation) =>
         logger.info({ operation, mode: spApiConfig.mode }, "Amazon call starting"),
@@ -186,7 +195,7 @@ async function main(): Promise<number> {
 
     const before = await snapshotState(db, account.id);
     const result = await runBackfill(
-      { db, client, logger, marketplaceId: spApiConfig.marketplaceId },
+      { db, client, logger, marketplaceId: account.marketplaceId },
       account.id,
       options,
     );

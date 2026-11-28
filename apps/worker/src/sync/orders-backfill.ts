@@ -9,6 +9,7 @@ import {
   type SpApiClient,
 } from "@amazonxbaj/spapi";
 import { FINANCES_RAW_PAYLOAD_SOURCE } from "./finances-sync.js";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import {
   ORDERS_INCLUDED_DATA,
   ORDERS_MAX_RESULTS_PER_PAGE,
@@ -200,11 +201,17 @@ function errorMessage(error: unknown): string {
  * "unchanged" = the identical payload was already stored, or the stored order is newer.
  */
 export async function runBackfill(
-  deps: { db: Database; client: BackfillClient; logger: WorkerLogger; marketplaceId: string },
+  deps: { db: Database; client: BackfillClient; logger: WorkerLogger; marketplaceId?: string },
   accountId: string,
   options: BackfillOptions,
 ): Promise<BackfillResult> {
   const { db, client, logger } = deps;
+  const marketplaceId = await resolveAccountMarketplaceId(
+    db,
+    accountId,
+    undefined,
+    deps.marketplaceId,
+  );
   const plan = planBackfill(options);
   const result: BackfillResult = {
     complete: true,
@@ -256,7 +263,7 @@ export async function runBackfill(
     } else {
       for (const window of plan.orderWindows) {
         const params: SearchOrdersParams = {
-          marketplaceIds: [deps.marketplaceId],
+          marketplaceIds: [marketplaceId],
           createdAfter: window.start.toISOString(),
           createdBefore: window.end.toISOString(),
           includedData: [...ORDERS_INCLUDED_DATA],
@@ -286,7 +293,7 @@ export async function runBackfill(
       for (const amazonOrderId of savedOrderIds) {
         result.finance.ordersChecked += 1;
         try {
-          const transactions = await client.listOrderTransactions(amazonOrderId);
+          const transactions = await client.listOrderTransactions(amazonOrderId, { marketplaceId });
           if (transactions.length === 0) continue;
           result.finance.ordersWithTransactions += 1;
           for (const tx of transactions) {
@@ -315,7 +322,7 @@ export async function runBackfill(
         try {
           const rows = await client.fetchReportRows({
             reportType,
-            marketplaceIds: [deps.marketplaceId],
+            marketplaceIds: [marketplaceId],
             dataStartTime: window.start.toISOString(),
             dataEndTime: window.end.toISOString(),
           });

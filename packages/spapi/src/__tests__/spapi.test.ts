@@ -1526,4 +1526,43 @@ describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch
     expect(await client.getCatalogItem("B0MISSING01")).toBeNull();
     expect(OPERATION_RATE_LIMITS.getCatalogItem).toEqual({ ratePerSecond: 2, burst: 2 });
   });
+
+  it("supports per-call marketplaceId override on finances, listings, and catalog methods", async () => {
+    const UK_MARKETPLACE = "A1F83G8C2ARO7P";
+    const { calls, fetchFn } = liveFetch((url) => {
+      if (url.pathname.startsWith("/finances/")) {
+        return jsonResponse({ payload: { transactions: [] } });
+      }
+      if (url.pathname.startsWith("/listings/")) {
+        return jsonResponse({ numberOfResults: 0, items: [] });
+      }
+      return jsonResponse({
+        asin: "B0TESTA0001",
+        summaries: [{ marketplaceId: UK_MARKETPLACE, itemName: "UK item" }],
+      });
+    });
+
+    const client = createSpApiClient({
+      config: createLiveConfig({ sellerId: "A1SELLER12345" }),
+      fetchFn,
+    });
+
+    await client.listOrderTransactions("408-0000001-0000001", { marketplaceId: UK_MARKETPLACE });
+    await client.searchAllListingsItems({ marketplaceId: UK_MARKETPLACE });
+    await client.getCatalogItem("B0TESTA0001", { marketplaceId: UK_MARKETPLACE });
+
+    expect(calls[0]?.searchParams.get("marketplaceId")).toBe(UK_MARKETPLACE);
+    expect(calls[1]?.searchParams.get("marketplaceIds")).toBe(UK_MARKETPLACE);
+    expect(calls[2]?.searchParams.get("marketplaceIds")).toBe(UK_MARKETPLACE);
+
+    await expect(
+      client.listOrderTransactions("408-0000001-0000001", { marketplaceId: " " }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+    await expect(client.searchAllListingsItems({ marketplaceId: "" })).rejects.toBeInstanceOf(
+      SpApiValidationError,
+    );
+    await expect(
+      client.getCatalogItem("B0TESTA0001", { marketplaceId: " " }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+  });
 });

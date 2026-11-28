@@ -22,6 +22,7 @@ import {
   type SearchOrdersParams,
   type SpApiClient,
 } from "@amazonxbaj/spapi";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 
 export const ORDERS_STREAM = "orders";
 /** Never add BUYER or RECIPIENT: the worker must not request buyer personal data. */
@@ -46,9 +47,10 @@ export type WorkerLogger = ReturnType<typeof createSpApiLogger>;
 
 export interface OrdersSyncDeps {
   db: Database;
-  createClient: (sellerAccountId: string) => OrdersClient;
+  createClient: (sellerAccountId: string, marketplaceId?: string) => OrdersClient;
   logger: WorkerLogger;
-  marketplaceId: string;
+  /** Optional fallback when seller_accounts.marketplace_id is absent (unused when set in DB). */
+  marketplaceId?: string;
   backfillDays: number;
   overlapMinutes: number;
   /** Maximum time span per searchOrders window (defaults to 24 hours). */
@@ -126,9 +128,9 @@ function planSyncWindows(
   return windows;
 }
 
-function buildWindowSearchParams(deps: OrdersSyncDeps, window: SyncWindow): SearchOrdersParams {
+function buildWindowSearchParams(marketplaceId: string, window: SyncWindow): SearchOrdersParams {
   const base: SearchOrdersParams = {
-    marketplaceIds: [deps.marketplaceId],
+    marketplaceIds: [marketplaceId],
     includedData: [...ORDERS_INCLUDED_DATA],
     maxResultsPerPage: ORDERS_MAX_RESULTS_PER_PAGE,
   };
@@ -263,6 +265,7 @@ async function retryPendingOrderFailures(
 export async function syncAccountOrders(
   deps: OrdersSyncDeps,
   accountId: string,
+  accountMarketplaceId?: string,
 ): Promise<AccountSyncResult> {
   const { db, logger } = deps;
   const startedMs = performance.now();
@@ -309,7 +312,13 @@ export async function syncAccountOrders(
       result,
     );
 
-    const client = deps.createClient(accountId);
+    const marketplaceId = await resolveAccountMarketplaceId(
+      db,
+      accountId,
+      accountMarketplaceId,
+      deps.marketplaceId,
+    );
+    const client = deps.createClient(accountId, marketplaceId);
     const windowQueue = aborted
       ? []
       : planSyncWindows(
@@ -326,7 +335,7 @@ export async function syncAccountOrders(
       const window = windowQueue.shift();
       if (!window) break;
 
-      const params = buildWindowSearchParams(deps, window);
+      const params = buildWindowSearchParams(marketplaceId, window);
       const cursorCap = window.end ?? finalCursor;
       let morePagesRemain = false;
       let ordersSeenInWindow = 0;
@@ -486,7 +495,7 @@ export async function syncAccountOrders(
  */
 export async function syncAllAccountsOrders(deps: OrdersSyncDeps): Promise<AccountSyncResult[]> {
   const accounts = await deps.db
-    .select({ id: sellerAccounts.id })
+    .select({ id: sellerAccounts.id, marketplaceId: sellerAccounts.marketplaceId })
     .from(sellerAccounts)
     .orderBy(sellerAccounts.createdAt);
 
@@ -513,7 +522,7 @@ export async function syncAllAccountsOrders(deps: OrdersSyncDeps): Promise<Accou
       continue;
     }
 
-    const accountResult = await syncAccountOrders(deps, account.id);
+    const accountResult = await syncAccountOrders(deps, account.id, account.marketplaceId);
     results.push(accountResult);
     authFailed = accountResult.status === "auth_failed";
   }

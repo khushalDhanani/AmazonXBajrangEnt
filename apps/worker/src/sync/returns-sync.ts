@@ -19,6 +19,7 @@ import {
   type ReportRow,
   type SpApiClient,
 } from "@amazonxbaj/spapi";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import type { WorkerLogger } from "./orders-sync.js";
 
 export const RETURNS_STREAM = "returns";
@@ -32,9 +33,10 @@ export type ReturnsClient = Pick<SpApiClient, "fetchReportRows">;
 
 export interface ReturnsSyncDeps {
   db: Database;
-  createClient: (sellerAccountId: string) => ReturnsClient;
+  createClient: (sellerAccountId: string, marketplaceId?: string) => ReturnsClient;
   logger: WorkerLogger;
-  marketplaceId: string;
+  /** Optional fallback when seller_accounts.marketplace_id is absent (unused when set in DB). */
+  marketplaceId?: string;
   lookbackDays: number;
   now?: () => Date;
   signal?: AbortSignal;
@@ -256,6 +258,7 @@ async function withRetry<T>(
 export async function syncAccountReturns(
   deps: ReturnsSyncDeps,
   accountId: string,
+  accountMarketplaceId?: string,
 ): Promise<ReturnsSyncResult> {
   const { db, logger } = deps;
   const startedMs = performance.now();
@@ -283,7 +286,13 @@ export async function syncAccountReturns(
   let status: ReturnsSyncStatus = "failed";
   let leaseHeld = true;
   try {
-    const client = deps.createClient(accountId);
+    const marketplaceId = await resolveAccountMarketplaceId(
+      db,
+      accountId,
+      accountMarketplaceId,
+      deps.marketplaceId,
+    );
+    const client = deps.createClient(accountId, marketplaceId);
     const windows = reportWindows(
       new Date(runStartedAt.getTime() - deps.lookbackDays * DAY_MS),
       runStartedAt,
@@ -304,7 +313,7 @@ export async function syncAccountReturns(
           const rows = await withRetry(deps, reportType, () =>
             client.fetchReportRows({
               reportType,
-              marketplaceIds: [deps.marketplaceId],
+              marketplaceIds: [marketplaceId],
               dataStartTime: window.start.toISOString(),
               dataEndTime: window.end.toISOString(),
             }),
@@ -370,13 +379,13 @@ export async function syncAccountReturns(
 /** Runs the returns sync for every seller account in turn. */
 export async function syncAllAccountsReturns(deps: ReturnsSyncDeps): Promise<ReturnsSyncResult[]> {
   const accounts = await deps.db
-    .select({ id: sellerAccounts.id })
+    .select({ id: sellerAccounts.id, marketplaceId: sellerAccounts.marketplaceId })
     .from(sellerAccounts)
     .orderBy(sellerAccounts.createdAt);
   const results: ReturnsSyncResult[] = [];
   for (const account of accounts) {
     if (deps.signal?.aborted) break;
-    results.push(await syncAccountReturns(deps, account.id));
+    results.push(await syncAccountReturns(deps, account.id, account.marketplaceId));
   }
   return results;
 }

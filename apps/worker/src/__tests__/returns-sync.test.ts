@@ -376,4 +376,53 @@ describe("returns sync (mocked reports, synthetic rows)", () => {
     expect(result?.status).toBe("skipped_lease_held");
     expect(client.requests).toHaveLength(0);
   });
+
+  it("uses each seller account's marketplace_id for returns reports", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const first = await ensureSellerAccount(db, "India store");
+    const second = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      second.id,
+    ]);
+
+    const seen: { accountId: string; clientMarketplace?: string; marketplaceIds?: string[] }[] = [];
+    const results = await syncAllAccountsReturns({
+      db,
+      createClient: (accountId, clientMarketplace) => ({
+        async fetchReportRows(request) {
+          seen.push({ accountId, clientMarketplace, marketplaceIds: request.marketplaceIds });
+          return [];
+        },
+      }),
+      logger: silentLogger,
+      lookbackDays: 30,
+      now: () => RUN_AT,
+    });
+
+    expect(results.map((r) => r.status)).toEqual(["success", "success"]);
+    expect(seen).toEqual([
+      {
+        accountId: first.id,
+        clientMarketplace: "A21TJRUUN4KGV",
+        marketplaceIds: ["A21TJRUUN4KGV"],
+      },
+      {
+        accountId: first.id,
+        clientMarketplace: "A21TJRUUN4KGV",
+        marketplaceIds: ["A21TJRUUN4KGV"],
+      },
+      {
+        accountId: second.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        marketplaceIds: ["A1F83G8C2ARO7P"],
+      },
+      {
+        accountId: second.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        marketplaceIds: ["A1F83G8C2ARO7P"],
+      },
+    ]);
+  });
 });

@@ -370,4 +370,44 @@ describe("orders backfill (mocked Amazon responses)", () => {
       [RETURNS_REPORT_TYPES.FBA, "2026-09-29T00:00:00.000Z"],
     ]);
   });
+
+  it("uses the target account's seller_accounts.marketplace_id for orders, finances, and returns", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const ukAccount = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      ukAccount.id,
+    ]);
+
+    const financeMarketplaces: (string | undefined)[] = [];
+    const baseClient = mockClient([
+      { orders: fixtures().filter((order) => order.orderId === FINANCE_ORDER) },
+    ]);
+    const recordingClient: BackfillClient = {
+      ...baseClient,
+      async listOrderTransactions(amazonOrderId, options) {
+        financeMarketplaces.push(options?.marketplaceId);
+        return baseClient.listOrderTransactions(amazonOrderId, options);
+      },
+    };
+
+    const result = await runBackfill(
+      { db, client: recordingClient, logger: silentLogger },
+      ukAccount.id,
+      {
+        target: { kind: "range", range: SEP_RANGE, windowDays: null },
+        withFinance: true,
+        returnsRange: SEP_RANGE,
+      },
+    );
+
+    expect(result.complete).toBe(true);
+    expect(baseClient.searchCalls[0]?.params.marketplaceIds).toEqual(["A1F83G8C2ARO7P"]);
+    expect(financeMarketplaces).toEqual(["A1F83G8C2ARO7P"]);
+    expect(baseClient.reportCalls.map((r) => r.marketplaceIds)).toEqual([
+      ["A1F83G8C2ARO7P"],
+      ["A1F83G8C2ARO7P"],
+    ]);
+  });
 });

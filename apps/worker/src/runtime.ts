@@ -66,15 +66,27 @@ export function createWorkerRuntime(): WorkerRuntime {
     });
   }
 
+  const rateLimiters = new Map<string, RedisRateLimiter>();
+  const getRateLimiter = (sellerAccountId: string): RedisRateLimiter | undefined => {
+    if (!redis) return undefined;
+    const existing = rateLimiters.get(sellerAccountId);
+    if (existing) return existing;
+    const limiter = new RedisRateLimiter({ redis, sellerAccountId });
+    rateLimiters.set(sellerAccountId, limiter);
+    return limiter;
+  };
+
   const clients = new Map<string, SpApiClient>();
-  const createClient = (sellerAccountId: string): SpApiClient => {
-    const existing = clients.get(sellerAccountId);
+  const createClient = (sellerAccountId: string, marketplaceId?: string): SpApiClient => {
+    const resolvedMarketplaceId = marketplaceId?.trim() || spApiConfig.marketplaceId;
+    const cacheKey = `${sellerAccountId}:${resolvedMarketplaceId}`;
+    const existing = clients.get(cacheKey);
     if (existing) return existing;
     const client = createSpApiClient({
-      config: spApiConfig,
-      rateLimiter: redis ? new RedisRateLimiter({ redis, sellerAccountId }) : undefined,
+      config: { ...spApiConfig, marketplaceId: resolvedMarketplaceId },
+      rateLimiter: getRateLimiter(sellerAccountId),
     });
-    clients.set(sellerAccountId, client);
+    clients.set(cacheKey, client);
     return client;
   };
 
@@ -89,7 +101,6 @@ export function createWorkerRuntime(): WorkerRuntime {
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         backfillDays: config.syncBackfillDays,
         overlapMinutes: config.syncOverlapMinutes,
         signal,
@@ -99,7 +110,6 @@ export function createWorkerRuntime(): WorkerRuntime {
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         lookbackDays: config.returnsLookbackDays,
         signal,
       }),
@@ -116,7 +126,6 @@ export function createWorkerRuntime(): WorkerRuntime {
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         trigger,
         signal,
       }),
@@ -125,7 +134,6 @@ export function createWorkerRuntime(): WorkerRuntime {
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         signal,
       }),
     assertSchemaUpToDate: () => assertNoPendingMigrations(databaseUrl),

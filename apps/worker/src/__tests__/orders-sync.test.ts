@@ -532,4 +532,55 @@ describe("orders sync", () => {
     expect(state?.last_error).toBe("Stopped after 50 pages with more pages remaining");
     expect(state?.lease_until).toBeNull();
   });
+
+  it("uses each seller account's marketplace_id instead of a global marketplaceId", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const inAccount = await ensureSellerAccount(db, "India store");
+    const ukAccount = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      ukAccount.id,
+    ]);
+
+    const seenCalls: {
+      accountId: string;
+      clientMarketplace?: string;
+      searchMarketplaces?: string[];
+    }[] = [];
+
+    const results = await syncAllAccountsOrders({
+      db,
+      createClient: (accountId, clientMarketplace) => ({
+        async *searchAllOrderPages(params) {
+          seenCalls.push({
+            accountId,
+            clientMarketplace,
+            searchMarketplaces: params.marketplaceIds,
+          });
+          yield { orders: [] };
+        },
+      }),
+      logger: silentLogger,
+      // Even if a global fallback is provided, each account uses its DB marketplace_id.
+      marketplaceId: "A21TJRUUN4KGV",
+      backfillDays: 1,
+      overlapMinutes: 5,
+      now: () => FIRST_SYNC_AT,
+    });
+
+    expect(results.map((r) => r.status)).toEqual(["success", "success"]);
+    expect(seenCalls).toEqual([
+      {
+        accountId: inAccount.id,
+        clientMarketplace: "A21TJRUUN4KGV",
+        searchMarketplaces: ["A21TJRUUN4KGV"],
+      },
+      {
+        accountId: ukAccount.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        searchMarketplaces: ["A1F83G8C2ARO7P"],
+      },
+    ]);
+  });
 });

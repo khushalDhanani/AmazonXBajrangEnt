@@ -78,6 +78,11 @@ export interface SearchAllOrdersOptions {
   maxPages?: number;
 }
 
+export interface MarketplaceQueryOptions {
+  /** Overrides config.marketplaceId for this request (multi-marketplace worker accounts). */
+  marketplaceId?: string;
+}
+
 export interface FetchReportRowsOptions {
   /** Wait between getReport polls (default 30 s). */
   pollIntervalMs?: number;
@@ -303,10 +308,14 @@ export class SpApiClient {
    * following nextToken (same arguments) until it is absent. Data can lag up to 48 hours, so an
    * empty result means "not posted yet", never zero. In mock mode returns no transactions.
    */
-  async listOrderTransactions(amazonOrderId: string): Promise<FinanceTransaction[]> {
+  async listOrderTransactions(
+    amazonOrderId: string,
+    options: MarketplaceQueryOptions = {},
+  ): Promise<FinanceTransaction[]> {
     if (!amazonOrderId.trim()) {
       throw new SpApiValidationError("amazonOrderId must be a non-empty string");
     }
+    const marketplaceId = this.resolveMarketplaceId(options.marketplaceId);
     if (!this.httpClient) return [];
     const transactions: FinanceTransaction[] = [];
     let nextToken: string | undefined;
@@ -320,7 +329,7 @@ export class SpApiClient {
             relatedIdentifierName: "ORDER_ID",
             relatedIdentifierValue: amazonOrderId,
             // Without marketplaceId the API returns US MFN data.
-            marketplaceId: this.config.marketplaceId,
+            marketplaceId,
             nextToken,
           },
         },
@@ -337,17 +346,18 @@ export class SpApiClient {
 
   /**
    * GET /listings/2021-08-01/items/{sellerId} with `includedData=summaries` and the maximum
-   * `pageSize` (20) for the configured marketplace, following `pagination.nextToken` (all other
-   * parameters unchanged) until it is absent. Throws instead of returning a partial list. Not
-   * available in mock mode (an empty list would wrongly mark every SKU as unlisted).
+   * `pageSize` (20) for the configured or overridden marketplace, following `pagination.nextToken`
+   * (all other parameters unchanged) until it is absent. Throws instead of returning a partial list.
+   * Not available in mock mode (an empty list would wrongly mark every SKU as unlisted).
    */
-  async searchAllListingsItems(): Promise<ListingItem[]> {
+  async searchAllListingsItems(options: MarketplaceQueryOptions = {}): Promise<ListingItem[]> {
     const httpClient = this.requireHttpClient("searchListingsItems");
     const problem = sellerIdProblem(this.config);
     const sellerId = this.config.sellerId;
     if (problem || !sellerId) {
       throw new SpApiValidationError(problem ?? "SPAPI_SELLER_ID is not set.");
     }
+    const marketplaceId = this.resolveMarketplaceId(options.marketplaceId);
     const items: ListingItem[] = [];
     let pageToken: string | undefined;
     for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
@@ -359,7 +369,7 @@ export class SpApiClient {
           {
             operation: "searchListingsItems",
             query: {
-              marketplaceIds: this.config.marketplaceId,
+              marketplaceIds: marketplaceId,
               includedData: "summaries",
               pageSize: "20",
               pageToken,
@@ -390,13 +400,17 @@ export class SpApiClient {
   }
 
   /**
-   * GET /catalog/2022-04-01/items/{asin} with `includedData=summaries` for the configured
-   * marketplace. Returns null when Amazon answers 404 (no catalog item for that ASIN).
+   * GET /catalog/2022-04-01/items/{asin} with `includedData=summaries` for the configured or
+   * overridden marketplace. Returns null when Amazon answers 404 (no catalog item for that ASIN).
    */
-  async getCatalogItem(asin: string): Promise<CatalogItem | null> {
+  async getCatalogItem(
+    asin: string,
+    options: MarketplaceQueryOptions = {},
+  ): Promise<CatalogItem | null> {
     if (!asin.trim()) {
       throw new SpApiValidationError("asin must be a non-empty string");
     }
+    const marketplaceId = this.resolveMarketplaceId(options.marketplaceId);
     const httpClient = this.requireHttpClient("getCatalogItem");
     await this.rateLimiter.acquire("getCatalogItem");
     try {
@@ -404,7 +418,7 @@ export class SpApiClient {
         `/catalog/2022-04-01/items/${encodeURIComponent(asin)}`,
         {
           operation: "getCatalogItem",
-          query: { marketplaceIds: this.config.marketplaceId, includedData: "summaries" },
+          query: { marketplaceIds: marketplaceId, includedData: "summaries" },
         },
       );
       return catalogItemSchema.parse(data);
@@ -500,6 +514,17 @@ export class SpApiClient {
       response.headers.get("content-type"),
     );
     return parseTabDelimitedReport(text);
+  }
+
+  private resolveMarketplaceId(override?: string): string {
+    if (override !== undefined) {
+      const trimmed = override.trim();
+      if (!trimmed) {
+        throw new SpApiValidationError("marketplaceId must be a non-empty string");
+      }
+      return trimmed;
+    }
+    return this.config.marketplaceId;
   }
 
   private requireHttpClient(operation: string): SpApiHttpClient {

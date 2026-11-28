@@ -72,6 +72,7 @@ export {
   validateSearchOrdersParams,
   type FulfilledBy,
   type GetOrderOptions,
+  type MarketplaceQueryOptions,
   type OrdersIncludedData,
   type SearchAllOrdersOptions,
   type SearchOrdersParams,
