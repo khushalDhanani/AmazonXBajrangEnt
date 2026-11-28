@@ -340,17 +340,20 @@ describe("orders sync", () => {
     expect(deadLetters[0]?.resolved_at).toBeInstanceOf(Date);
   });
 
-  it("persists progress per page to the last lastUpdatedTime seen before a mid-run failure", async (ctx) => {
+  it("keeps the cursor until a window is fully fetched, so a mid-window crash skips nothing", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
+    const startCursor = new Date("2026-11-20T00:00:00.000Z");
     await acquireLease(db, account.id, "orders", 60);
-    await advanceSyncCursor(db, account.id, "orders", new Date("2026-11-20T00:00:00.000Z"));
+    await advanceSyncCursor(db, account.id, "orders", startCursor);
     await releaseLease(db, account.id, "orders");
 
-    const page1Orders = structuredClone(ORDER_FIXTURES.slice(0, 3));
-    const expectedPage1Cursor = page1Orders[2]?.lastUpdatedTime;
-
+    // Amazon does not document the order: page 1 comes back newest-first, and the older orders
+    // on page 2 are never delivered because the run crashes.
+    const page1Orders = structuredClone(ORDER_FIXTURES.slice(0, 3)).sort((a, b) =>
+      b.lastUpdatedTime.localeCompare(a.lastUpdatedTime),
+    );
     const failOnPage2Client: OrdersClient = {
       async *searchAllOrderPages() {
         yield { invalidOrders: [], orders: page1Orders, pagination: { nextToken: "p2" } };
@@ -366,9 +369,25 @@ describe("orders sync", () => {
 
     expect(result).toMatchObject({ status: "failed", pages: 1, ordersSaved: 3 });
     const state = await readState(account.id);
-    expect(state?.cursor_time?.toISOString()).toBe(expectedPage1Cursor);
+    expect(state?.cursor_time?.toISOString()).toBe(startCursor.toISOString());
     expect(state?.last_error).toContain("status 503");
     expect(state?.lease_until).toBeNull();
+
+    // The next run asks for the same window again, from before the old cursor.
+    const calls: SearchOrdersParams[] = [];
+    const retryClient: OrdersClient = {
+      async *searchAllOrderPages(params) {
+        calls.push(params);
+        yield { invalidOrders: [], orders: [] };
+      },
+    };
+    await syncAllAccountsOrders(
+      makeDeps(db, retryClient, new Date("2026-11-25T00:15:00.000Z"), {
+        windowMs: 7 * 24 * 60 * 60 * 1000,
+      }),
+    );
+    const firstAfter = calls[0]?.lastUpdatedAfter;
+    expect(firstAfter && new Date(firstAfter).getTime()).toBeLessThanOrEqual(startCursor.getTime());
   });
 
   it("splits large catch-ups into bounded time windows ending with an open-ended tail", async (ctx) => {

@@ -280,8 +280,9 @@ async function retryPendingOrderFailures(
 
 /**
  * Syncs orders for one seller account under a sync_state lease.
- * Splits large catch-ups into time windows, persists progress per page/window, and quarantines
- * failing orders in `order_sync_failures` so a single poison order never blocks the cursor.
+ * Splits large catch-ups into time windows, persists progress only when a window has been fully
+ * fetched, and quarantines failing orders in `order_sync_failures` so a single poison order never
+ * blocks the cursor.
  */
 export async function syncAccountOrders(
   deps: OrdersSyncDeps,
@@ -403,7 +404,6 @@ export async function syncAccountOrders(
       };
 
       const params = buildWindowSearchParams(marketplaceId, window);
-      const cursorCap = window.end ?? finalCursor;
       let morePagesRemain = false;
       let ordersSeenInWindow = 0;
 
@@ -411,7 +411,6 @@ export async function syncAccountOrders(
         maxPages: ORDERS_MAX_PAGES,
       })) {
         result.pages += 1;
-        let lastValidUpdatedTime: Date | null = null;
 
         const pageEntries: {
           order: Order;
@@ -423,9 +422,6 @@ export async function syncAccountOrders(
           result.ordersSeen += 1;
           ordersSeenInWindow += 1;
           const parsedUpdated = parseValidDate(order.lastUpdatedTime);
-          if (parsedUpdated) {
-            lastValidUpdatedTime = parsedUpdated;
-          }
 
           const existingFailure = unresolvedByOrderId.get(order.orderId);
           if (shouldSkipQuarantined(existingFailure, parsedUpdated)) {
@@ -512,20 +508,11 @@ export async function syncAccountOrders(
           result.ordersSeen += 1;
           ordersSeenInWindow += 1;
           await deadLetterInvalidOrder(invalid, page.requestId);
-          const parsedUpdated = parseValidDate(invalid.lastUpdatedTime ?? undefined);
-          if (
-            parsedUpdated &&
-            (lastValidUpdatedTime === null || parsedUpdated > lastValidUpdatedTime)
-          ) {
-            lastValidUpdatedTime = parsedUpdated;
-          }
         }
 
-        if (window.mode === "updated" && lastValidUpdatedTime) {
-          const pageCursor =
-            lastValidUpdatedTime.getTime() > cursorCap.getTime() ? cursorCap : lastValidUpdatedTime;
-          await advanceSyncCursor(db, accountId, ORDERS_STREAM, pageCursor);
-        }
+        // The cursor does not move per page: Amazon does not document the order of the orders
+        // in a page or across pages, so a crash mid-window could skip older orders. Progress is
+        // committed only when the whole window has been fetched (below).
 
         if (!(await renewLease(db, accountId, ORDERS_STREAM, ORDERS_LEASE_TTL_SECONDS))) {
           // Another process may now hold the lease; do not release it in finally.
