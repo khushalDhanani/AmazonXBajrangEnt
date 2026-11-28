@@ -10,10 +10,9 @@ import {
 import { DEFAULT_PAGE_SIZE } from "../lib/orders-query";
 
 describe("parseFinancePageState", () => {
-  it("defaults to orders tab, all statuses, page 1 and default page size", () => {
+  it("defaults to all statuses, page 1 and default page size", () => {
     const state = parseFinancePageState({});
     expect(state).toEqual({
-      tab: "orders",
       from: null,
       to: null,
       status: "all",
@@ -26,19 +25,17 @@ describe("parseFinancePageState", () => {
 
   it("parses valid parameters and falls back safely on invalid ones", () => {
     const valid = parseFinancePageState({
-      tab: "costs",
       from: "2026-11-10",
       to: "2026-11-20",
-      status: "missing_costs",
+      status: "settled",
       q: "  KURTI  ",
       page: "2",
       size: "25",
     });
     expect(valid).toEqual({
-      tab: "costs",
       from: "2026-11-10",
       to: "2026-11-20",
-      status: "missing_costs",
+      status: "settled",
       q: "KURTI",
       page: 2,
       size: 25,
@@ -46,14 +43,13 @@ describe("parseFinancePageState", () => {
     expect(hasActiveFinanceFilters(valid)).toBe(true);
 
     const invalid = parseFinancePageState({
-      tab: "unknown",
       from: "2026-02-30",
-      status: "bogus",
+      // The removed "Missing SKU costs" filter now falls back to all orders.
+      status: "missing_costs",
       page: "0",
       size: "999",
     });
     expect(invalid).toMatchObject({
-      tab: "orders",
       from: null,
       status: "all",
       page: 1,
@@ -74,7 +70,8 @@ describe("parseFinancePageState", () => {
       limit: DEFAULT_PAGE_SIZE,
       offset: DEFAULT_PAGE_SIZE,
     });
-    expect(financeHref(state)).toBe("/finance?tab=costs&from=2026-11-01&status=pending&page=2");
+    // The removed SKU costs tab param is ignored (SKU Costs is its own page now).
+    expect(financeHref(state)).toBe("/finance?from=2026-11-01&status=pending&page=2");
     expect(financeHref(parseFinancePageState({}))).toBe("/finance");
   });
 });

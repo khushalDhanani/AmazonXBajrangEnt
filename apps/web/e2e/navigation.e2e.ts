@@ -30,6 +30,35 @@ test.describe("navigation", () => {
     await expect(page).toHaveURL(/\/orders$/);
   });
 
+  test("Finance and SKU Costs are separate pages with their own active state", async ({ page }) => {
+    await page.goto("/finance");
+    const nav = page.getByRole("navigation", { name: "Main" });
+    await expect(nav.getByRole("link", { name: "Finance" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(nav.getByRole("link", { name: "SKU Costs" })).toHaveAttribute(
+      "href",
+      "/sku-costs",
+    );
+
+    await nav.getByRole("link", { name: "SKU Costs" }).click();
+    await expect(page).toHaveURL(/\/sku-costs$/);
+    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "SKU Costs" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(nav.getByRole("link", { name: "Finance" })).not.toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    await nav.getByRole("link", { name: "Finance" }).click();
+    await expect(page).toHaveURL(/\/finance$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
+  });
+
   test("sections that are not built yet are disabled, labelled Soon and not links", async ({
     page,
   }) => {

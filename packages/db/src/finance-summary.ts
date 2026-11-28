@@ -60,18 +60,6 @@ export type ProfitUnavailableReason =
 export type GstMode = "inclusive" | "exclusive";
 export type ReturnCostTreatment = "recovered" | "lost";
 
-/** Seller-entered SKU costs (not Amazon data) applied to one order, and the derived profit. */
-export interface OrderCostAndProfit {
-  currency: string | null;
-  totalCogsMinor: bigint | null;
-  totalPackagingMinor: bigint | null;
-  totalGstMinor: bigint | null;
-  totalCostMinor: bigint | null;
-  netProfitMinor: bigint | null;
-  profitUnavailableReason: ProfitUnavailableReason | null;
-  missingCostSkus: string[];
-}
-
 export interface OrderCostItemInput {
   sku: string | null;
   asin: string | null;
@@ -617,29 +605,6 @@ export function computeOrderProfit(input: {
   };
 }
 
-/** Order-level cost and profit for the Finance list, from the same per-SKU computation. */
-export function toOrderCostAndProfit(profit: OrderProfit): OrderCostAndProfit {
-  const totalCostMinor =
-    profit.totalCogsMinor !== null &&
-    profit.totalPackingMinor !== null &&
-    profit.totalGstMinor !== null
-      ? profit.totalCogsMinor + profit.totalPackingMinor + profit.totalGstMinor
-      : null;
-  return {
-    // SKU costs are stored in INR only (upsertSkuCost); null amounts still show "Not available".
-    currency: "INR",
-    totalCogsMinor: profit.totalCogsMinor,
-    totalPackagingMinor: profit.totalPackingMinor,
-    totalGstMinor: profit.totalGstMinor,
-    totalCostMinor,
-    netProfitMinor: profit.totalProfitMinor,
-    profitUnavailableReason: profit.reason,
-    missingCostSkus: profit.skus
-      .filter((row) => row.sku !== null && row.reason !== null && COST_REASONS.includes(row.reason))
-      .map((row) => row.sku as string),
-  };
-}
-
 /** Sum of Amazon's root lines minus Amazon's net total, for one transaction. */
 export interface TransactionReconciliation {
   transactionId: string;
@@ -801,7 +766,7 @@ export async function getOrderFinanceDetail(
   };
 }
 
-export type FinanceFilterStatus = "all" | "settled" | "pending" | "missing_costs";
+export type FinanceFilterStatus = "all" | "settled" | "pending";
 
 export interface FinanceOrdersQuery {
   createdFrom?: Date;
@@ -822,7 +787,6 @@ export interface FinanceOrderRow {
   fulfilledBy: string | null;
   skus: string[];
   finance: OrderFinanceSummary;
-  costAndProfit: OrderCostAndProfit;
 }
 
 /**
@@ -834,7 +798,6 @@ export interface FinanceOrdersAggregates {
   postedOrdersCount: number;
   deferredOrdersCount: number;
   pendingOrdersCount: number;
-  postedMissingProfitCount: number;
   deferredCurrency: string | null;
   deferredNetMinor: bigint | null;
   currency: string | null;
@@ -845,7 +808,6 @@ export interface FinanceOrdersAggregates {
   promoRebatesMinor: bigint | null;
   otherChargesMinor: bigint | null;
   netSettlementMinor: bigint | null;
-  netProfitMinor: bigint | null;
   unclassifiedTotals: NamedBreakdownAmount[];
 }
 
@@ -914,7 +876,6 @@ export async function listFinanceOrders(
         postedOrdersCount: 0,
         deferredOrdersCount: 0,
         pendingOrdersCount: 0,
-        postedMissingProfitCount: 0,
         deferredCurrency: null,
         deferredNetMinor: null,
         currency: null,
@@ -925,7 +886,6 @@ export async function listFinanceOrders(
         promoRebatesMinor: null,
         otherChargesMinor: null,
         netSettlementMinor: null,
-        netProfitMinor: null,
         unclassifiedTotals: [],
       },
     };
@@ -935,13 +895,11 @@ export async function listFinanceOrders(
   const amazonOrderIds = [...new Set(orderRows.map((o) => o.amazonOrderId))];
   const sellerIds = [...new Set(orderRows.map((o) => o.sellerAccountId))];
 
-  const [itemRows, txRows, costRows, treatmentRows] = await Promise.all([
+  const [itemRows, txRows] = await Promise.all([
     db
       .select({
         orderId: orderItems.orderId,
         sku: orderItems.sku,
-        asin: orderItems.asin,
-        quantityOrdered: orderItems.quantityOrdered,
       })
       .from(orderItems)
       .where(inArray(orderItems.orderId, orderIds)),
@@ -955,20 +913,7 @@ export async function listFinanceOrders(
         ),
       )
       .orderBy(asc(finTransactions.postedDate), asc(finTransactions.transactionId)),
-    db.select().from(skuCosts).where(inArray(skuCosts.sellerAccountId, sellerIds)),
-    db
-      .select()
-      .from(orderCostTreatments)
-      .where(
-        and(
-          inArray(orderCostTreatments.sellerAccountId, sellerIds),
-          inArray(orderCostTreatments.amazonOrderId, amazonOrderIds),
-        ),
-      ),
   ]);
-  const treatments = new Map(
-    treatmentRows.map((row) => [`${row.sellerAccountId}\0${row.amazonOrderId}`, row.treatment]),
-  );
 
   const breakdownRows =
     txRows.length > 0
@@ -1004,61 +949,25 @@ export async function listFinanceOrders(
     else txsByOrderKey.set(key, [enriched]);
   }
 
-  const itemsByOrderId = new Map<string, OrderCostItemInput[]>();
+  const itemsByOrderId = new Map<string, { sku: string | null }[]>();
   for (const item of itemRows) {
     const arr = itemsByOrderId.get(item.orderId);
-    const entry = { sku: item.sku, asin: item.asin, quantityOrdered: item.quantityOrdered };
-    if (arr) arr.push(entry);
-    else itemsByOrderId.set(item.orderId, [entry]);
+    if (arr) arr.push(item);
+    else itemsByOrderId.set(item.orderId, [item]);
   }
 
-  const costsBySeller = new Map<string, Map<string, SkuCostLookup>>();
-  for (const cost of costRows) {
-    let map = costsBySeller.get(cost.sellerAccountId);
-    if (!map) {
-      map = new Map();
-      costsBySeller.set(cost.sellerAccountId, map);
-    }
-    map.set(cost.sku, cost);
-  }
-
-  const emptyCostMap = new Map<string, SkuCostLookup>();
   const allRows: FinanceOrderRow[] = orderRows.map((order) => {
     const items = itemsByOrderId.get(order.id) ?? [];
-    const orderKey = `${order.sellerAccountId}\0${order.amazonOrderId}`;
-    const txs = txsByOrderKey.get(orderKey) ?? [];
-    const costMap = costsBySeller.get(order.sellerAccountId) ?? emptyCostMap;
+    const txs = txsByOrderKey.get(`${order.sellerAccountId}\0${order.amazonOrderId}`) ?? [];
     const finance: OrderFinanceSummary =
       txs.length === 0 && order.fulfillmentStatus === "CANCELLED"
         ? { ...summarizeTransactionBreakdowns(txs), status: "not_applicable" }
         : summarizeTransactionBreakdowns(txs);
-    const costAndProfit =
-      finance.status === "not_applicable"
-        ? {
-            currency: null,
-            totalCogsMinor: null,
-            totalPackagingMinor: null,
-            totalGstMinor: null,
-            totalCostMinor: null,
-            netProfitMinor: null,
-            profitUnavailableReason: "not_applicable" as const,
-            missingCostSkus: [],
-          }
-        : toOrderCostAndProfit(
-            computeOrderProfit({
-              items,
-              transactions: txs,
-              finance,
-              skuCosts: costMap,
-              returnTreatment: toTreatment(treatments.get(orderKey)),
-            }),
-          );
     const skus = [...new Set(items.map((i) => i.sku?.trim()).filter((s): s is string => !!s))];
     return {
       ...order,
       skus,
       finance,
-      costAndProfit,
     };
   });
 
@@ -1069,8 +978,6 @@ export async function listFinanceOrders(
         return row.finance.status === "posted" || row.finance.status === "deferred";
       case "pending":
         return row.finance.status === "pending";
-      case "missing_costs":
-        return row.finance.status !== "not_applicable" && row.costAndProfit.totalCostMinor === null;
       default:
         return true;
     }
@@ -1079,18 +986,16 @@ export async function listFinanceOrders(
   let postedOrdersCount = 0;
   let deferredOrdersCount = 0;
   let pendingOrdersCount = 0;
-  let postedMissingProfitCount = 0;
   let deferredNetMinor = 0n;
   let deferredCurrency: string | null = null;
   let deferredUnsummable = false;
-  let productChargesMinor = 0n;
-  let taxMinor = 0n;
-  let tcsMinor = 0n;
-  let amazonFeesMinor = 0n;
-  let promoRebatesMinor = 0n;
-  let otherChargesMinor = 0n;
+  let productChargesMinor: bigint | null = null;
+  let taxMinor: bigint | null = null;
+  let tcsMinor: bigint | null = null;
+  let amazonFeesMinor: bigint | null = null;
+  let promoRebatesMinor: bigint | null = null;
+  let otherChargesMinor: bigint | null = null;
   let netSettlementMinor = 0n;
-  let netProfitMinor = 0n;
   let mixedCurrency = false;
   let aggCurrency: string | null = null;
   // Keyed by currency and breakdown type so posted and deferred unmapped lines both stay visible.
@@ -1141,23 +1046,24 @@ export async function listFinanceOrders(
       mixedCurrency = true;
     }
 
-    productChargesMinor += row.finance.productChargesMinor ?? 0n;
-    taxMinor += row.finance.taxMinor ?? 0n;
-    tcsMinor += row.finance.tcsMinor ?? 0n;
-    amazonFeesMinor += row.finance.amazonFeesMinor ?? 0n;
-    promoRebatesMinor += row.finance.promoRebatesMinor ?? 0n;
-    otherChargesMinor += row.finance.otherChargesMinor ?? 0n;
-    netSettlementMinor += row.finance.netSettlementMinor;
-
-    if (row.costAndProfit.netProfitMinor === null) {
-      postedMissingProfitCount += 1;
-    } else {
-      netProfitMinor += row.costAndProfit.netProfitMinor;
+    // A bucket no posted order had lines for stays null, never a defaulted zero.
+    const f = row.finance;
+    if (f.productChargesMinor !== null) {
+      productChargesMinor = (productChargesMinor ?? 0n) + f.productChargesMinor;
     }
+    if (f.taxMinor !== null) taxMinor = (taxMinor ?? 0n) + f.taxMinor;
+    if (f.tcsMinor !== null) tcsMinor = (tcsMinor ?? 0n) + f.tcsMinor;
+    if (f.amazonFeesMinor !== null) amazonFeesMinor = (amazonFeesMinor ?? 0n) + f.amazonFeesMinor;
+    if (f.promoRebatesMinor !== null) {
+      promoRebatesMinor = (promoRebatesMinor ?? 0n) + f.promoRebatesMinor;
+    }
+    if (f.otherChargesMinor !== null) {
+      otherChargesMinor = (otherChargesMinor ?? 0n) + f.otherChargesMinor;
+    }
+    netSettlementMinor += row.finance.netSettlementMinor;
   }
 
   const resolvedCurrency = postedOrdersCount > 0 && !mixedCurrency ? aggCurrency : null;
-  const allPostedPriced = resolvedCurrency !== null && postedMissingProfitCount === 0;
   const resolvedDeferredCurrency =
     deferredOrdersCount > 0 && !deferredUnsummable ? deferredCurrency : null;
 
@@ -1169,7 +1075,6 @@ export async function listFinanceOrders(
       postedOrdersCount,
       deferredOrdersCount,
       pendingOrdersCount,
-      postedMissingProfitCount,
       deferredCurrency: resolvedDeferredCurrency,
       deferredNetMinor: resolvedDeferredCurrency !== null ? deferredNetMinor : null,
       currency: resolvedCurrency,
@@ -1180,7 +1085,6 @@ export async function listFinanceOrders(
       promoRebatesMinor: resolvedCurrency !== null ? promoRebatesMinor : null,
       otherChargesMinor: resolvedCurrency !== null ? otherChargesMinor : null,
       netSettlementMinor: resolvedCurrency !== null ? netSettlementMinor : null,
-      netProfitMinor: allPostedPriced ? netProfitMinor : null,
       unclassifiedTotals: [...unclassifiedMap.values()].sort(
         (a, b) =>
           a.breakdownType.localeCompare(b.breakdownType) || a.currency.localeCompare(b.currency),

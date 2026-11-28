@@ -1,28 +1,17 @@
 import {
   listFinanceOrders,
   listFinancesSyncStatus,
-  listSkuCostsCatalog,
   type FinanceFilterStatus,
   type FinanceOrderRow,
 } from "@amazonxbaj/db";
-import {
-  AlertCircle,
-  Clock,
-  Hourglass,
-  IndianRupee,
-  ReceiptIndianRupee,
-  Search,
-  Wallet,
-} from "lucide-react";
+import { AlertCircle, Clock, Hourglass, ReceiptIndianRupee, Search, Wallet } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
-import { FinanceTabs } from "@/components/finance-tabs";
 import { PageHeader } from "@/components/page-header";
 import { PageSizeSelect } from "@/components/page-size-select";
 import { RefreshButton } from "@/components/refresh-button";
-import { SkuCostsTable, type SkuCostRowView } from "@/components/sku-costs-table";
 import { StatCard } from "@/components/stat-card";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -47,10 +36,8 @@ import {
 import {
   FINANCE_FILTER_STATUSES,
   financeHref,
-  formatPaiseInput,
   hasActiveFinanceFilters,
   parseFinancePageState,
-  PROFIT_UNAVAILABLE_LABELS,
   toFinanceOrdersQuery,
   type FinancePageState,
 } from "@/lib/finance-query";
@@ -64,7 +51,6 @@ const FINANCE_STATUS_LABELS: Record<FinanceFilterStatus, string> = {
   all: "All orders",
   settled: "Posted / Deferred",
   pending: "Pending finances",
-  missing_costs: "Missing SKU costs",
 };
 
 function FinanceStatusBadge({ status }: { status: FinanceOrderRow["finance"]["status"] }) {
@@ -233,32 +219,13 @@ export default async function FinancePage({
   const state = parseFinancePageState(await searchParams);
   const db = getDb();
 
-  const [financeData, syncStatus, skuCatalog] = await Promise.all([
+  const [financeData, syncStatus] = await Promise.all([
     listFinanceOrders(db, toFinanceOrdersQuery(state)),
     listFinancesSyncStatus(db),
-    listSkuCostsCatalog(db),
   ]);
 
   const { aggregates } = financeData;
   const filtered = hasActiveFinanceFilters(state);
-
-  const skuCostViews: SkuCostRowView[] = skuCatalog.rows.map((row) => ({
-    sellerAccountId: row.sellerAccountId,
-    sellerAccountName: row.sellerAccountName,
-    sku: row.sku,
-    asin: row.asin,
-    title: row.title,
-    cogsInput: formatPaiseInput(row.cogsMinor),
-    packagingInput: formatPaiseInput(row.packagingMinor),
-    updatedAtLabel: row.updatedAt ? formatDateTime(row.updatedAt.toISOString()) : null,
-  }));
-
-  const netProfitDescription =
-    aggregates.postedOrdersCount === 0
-      ? "No orders with posted finances yet"
-      : aggregates.postedMissingProfitCount > 0
-        ? `Missing SKU costs for ${aggregates.postedMissingProfitCount} posted order(s)`
-        : `Posted settlement minus your SKU costs, ${aggregates.postedOrdersCount} order(s)`;
 
   const netSettlementDescription =
     aggregates.postedOrdersCount === 0
@@ -305,9 +272,6 @@ export default async function FinancePage({
                 <TableHead colSpan={7} className="border-l bg-card">
                   Amazon Finances API transactions
                 </TableHead>
-                <TableHead colSpan={5} className="border-l bg-card">
-                  Your SKU costs and derived profit (not Amazon data)
-                </TableHead>
               </TableRow>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="sticky top-0 z-10 bg-card">Order ID</TableHead>
@@ -327,13 +291,6 @@ export default async function FinancePage({
                 <TableHead className="sticky top-0 z-10 bg-card text-right">
                   Net settlement
                 </TableHead>
-                <TableHead className="sticky top-0 z-10 border-l bg-card text-right">
-                  COGS
-                </TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">Packaging</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">GST</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">Total cost</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">Net profit</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -383,42 +340,6 @@ export default async function FinancePage({
                         Not yet released
                       </span>
                     ) : null}
-                  </TableCell>
-                  <TableCell className="border-l text-right">
-                    {formatStoredAmount(
-                      row.costAndProfit.totalCogsMinor,
-                      row.costAndProfit.currency,
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(
-                      row.costAndProfit.totalPackagingMinor,
-                      row.costAndProfit.currency,
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(
-                      row.costAndProfit.totalGstMinor,
-                      row.costAndProfit.currency,
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(
-                      row.costAndProfit.totalCostMinor,
-                      row.costAndProfit.currency,
-                    )}
-                  </TableCell>
-                  <TableCell className="text-right font-semibold">
-                    {row.costAndProfit.profitUnavailableReason === null ? (
-                      formatStoredAmount(
-                        row.costAndProfit.netProfitMinor,
-                        row.costAndProfit.currency,
-                      )
-                    ) : (
-                      <span className="font-normal text-muted-foreground">
-                        {PROFIT_UNAVAILABLE_LABELS[row.costAndProfit.profitUnavailableReason]}
-                      </span>
-                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -499,7 +420,7 @@ export default async function FinancePage({
 
       <section
         aria-label="Finance metrics"
-        className="grid gap-gutter sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
+        className="grid gap-gutter sm:grid-cols-2 xl:grid-cols-4"
       >
         <StatCard
           label="Net settlement"
@@ -528,12 +449,6 @@ export default async function FinancePage({
           icon={ReceiptIndianRupee}
         />
         <StatCard
-          label="Net profit"
-          value={formatStoredAmount(aggregates.netProfitMinor, aggregates.currency)}
-          description={netProfitDescription}
-          icon={IndianRupee}
-        />
-        <StatCard
           label="Fees pending"
           value={String(aggregates.pendingOrdersCount)}
           description="Non-cancelled orders awaiting transactions"
@@ -541,11 +456,7 @@ export default async function FinancePage({
         />
       </section>
 
-      <FinanceTabs
-        initialTab={state.tab}
-        ordersContent={ordersContent}
-        costsContent={<SkuCostsTable rows={skuCostViews} accounts={skuCatalog.accounts} />}
-      />
+      <div className="space-y-4">{ordersContent}</div>
     </>
   );
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Boxes,
   Landmark,
   LayoutDashboard,
   type LucideIcon,
@@ -34,6 +35,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Orders", icon: Package, href: "/orders" },
   { label: "Shipping", icon: Truck },
   { label: "Finance", icon: Wallet, href: "/finance" },
+  { label: "SKU Costs", icon: Boxes, href: "/sku-costs" },
   { label: "GST and Tax", icon: Landmark },
   { label: "Settings", icon: Settings },
 ];

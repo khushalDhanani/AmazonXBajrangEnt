@@ -12,14 +12,10 @@ export {
   type ParsedInrInput,
 } from "@/lib/inr-input";
 
-export const FINANCE_TABS = ["orders", "costs"] as const;
-export type FinanceTab = (typeof FINANCE_TABS)[number];
-
 export const FINANCE_FILTER_STATUSES: readonly FinanceFilterStatus[] = [
   "all",
   "settled",
   "pending",
-  "missing_costs",
 ];
 
 /** Shown instead of a net profit amount, so missing or unreleased data never reads as zero. */
@@ -42,7 +38,6 @@ const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface FinancePageState {
-  tab: FinanceTab;
   from: string | null;
   to: string | null;
   status: FinanceFilterStatus;
@@ -76,7 +71,6 @@ export function parseFinancePageState(params: SearchParams): FinancePageState {
   const q = single(params, "q");
 
   return {
-    tab: oneOf(single(params, "tab"), FINANCE_TABS) ?? "orders",
     from: validDate(single(params, "from")),
     to: validDate(single(params, "to")),
     status: oneOf(single(params, "status"), FINANCE_FILTER_STATUSES) ?? "all",
@@ -108,7 +102,6 @@ export function financeHref(
   const next = { ...state, ...overrides };
   const params = new URLSearchParams();
   const entries: [string, string | number | null][] = [
-    ["tab", next.tab === "orders" ? null : next.tab],
     ["from", next.from],
     ["to", next.to],
     ["status", next.status === "all" ? null : next.status],

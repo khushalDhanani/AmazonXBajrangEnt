@@ -24,11 +24,13 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(
       table.getByRole("columnheader", { name: "Amazon Finances API transactions" }),
     ).toBeVisible();
-    await expect(
-      table.getByRole("columnheader", {
-        name: "Your SKU costs and derived profit (not Amazon data)",
-      }),
-    ).toBeVisible();
+    // Finance is Amazon data only: no SKU cost or profit columns, card or tabs.
+    for (const name of ["COGS", "Packaging", "GST", "Total cost", "Net profit"]) {
+      await expect(table.getByRole("columnheader", { name, exact: true })).toHaveCount(0);
+    }
+    await expect(metrics.getByText("Net profit", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("option", { name: "Missing SKU costs" })).toHaveCount(0);
 
     const rowPartial = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
     await expect(rowPartial).toContainText("Deferred");
@@ -36,7 +38,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(rowPartial).toContainText("-₹5.00");
     await expect(rowPartial).toContainText("₹783.76");
     await expect(rowPartial).toContainText("Not yet released");
-    await expect(rowPartial).toContainText("COGS not set");
+    await expect(rowPartial).not.toContainText("COGS not set");
 
     const rowCancelled = page.getByRole("row").filter({ hasText: "408-1000004-4444444" });
     await expect(rowCancelled).toContainText("Not applicable");
@@ -127,14 +129,15 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(profit).toContainText("Pending finances");
   });
 
-  test("entering SKU costs validates inputs, persists across reload, and shows costs separately from deferred finances", async ({
+  test("SKU Costs page validates inputs, persists across reload, and leaves Finance unchanged", async ({
     page,
   }) => {
-    await page.goto("/finance?tab=costs");
-    await expect(page.getByRole("tab", { name: "SKU costs" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await page.goto("/finance");
+    const metrics = page.getByRole("region", { name: "Finance metrics" });
+    const financeBefore = await metrics.innerText();
+
+    await page.goto("/sku-costs");
+    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
 
     // Invalid input (3 decimal places) shows inline validation error without crashing.
     const kurtiRow = page.getByRole("row").filter({ hasText: "KURTI-RD-L" });
@@ -142,12 +145,6 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await kurtiRow.getByRole("button", { name: "Save" }).click();
     await expect(kurtiRow.getByRole("alert")).toContainText("at most 2 decimal places");
 
-    // Save valid costs for all 3 settled orders' SKUs:
-    // STOLE-BG-OS (qty 2): 150 + 20 = 340.00
-    // KURTI-RD-L (qty 2): 300 + 25 = 650.00
-    // SAREE-SLK-MR (qty 1): 800 + 50 = 850.00
-    // The SKU costs tab has no GST inputs, so total cost and profit stay unavailable until GST
-    // is entered on the order page.
     const entries: [string, string, string][] = [
       ["STOLE-BG-OS", "150", "20"],
       ["KURTI-RD-L", "300", "25"],
@@ -165,17 +162,22 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       ]);
     }
 
+    // Saved values survive a full reload of the SKU Costs page.
     await page.reload();
-    const metrics = page.getByRole("region", { name: "Finance metrics" });
-    await expect(metrics).not.toContainText("-₹463.40");
+    await expect(page.getByLabel("COGS for KURTI-RD-L")).toHaveValue("300.00");
+    await expect(page.getByLabel("Packaging for KURTI-RD-L")).toHaveValue("25.00");
 
-    await page.getByRole("tab", { name: "Orders and finance" }).click();
-    const row2 = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
-    // COGS 2 × 300 = 600.00, packaging 2 × 25 = 50.00; no GST entered, so no total or profit.
-    await expect(row2).toContainText("₹600.00");
-    await expect(row2).toContainText("₹50.00");
-    await expect(row2).not.toContainText("₹650.00");
-    await expect(row2).toContainText("GST % not set");
-    await expect(row2).not.toContainText("₹133.76");
+    // Finance (Amazon data) is unchanged by SKU cost edits.
+    await page.goto("/finance");
+    await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
+    expect(await metrics.innerText()).toBe(financeBefore);
+
+    // The costs apply on the order page: COGS 2 × 300 = 600.00, packing 2 × 25 = 50.00.
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000002-2222222" }).click();
+    const profit = page.getByRole("main").getByRole("region", { name: "Profit" });
+    await expect(profit).toContainText("₹600.00");
+    await expect(profit).toContainText("₹50.00");
+    await expect(profit).toContainText("GST % not set");
   });
 });

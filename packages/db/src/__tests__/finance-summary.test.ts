@@ -570,7 +570,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(beforeCosts.aggregates.deferredCurrency).toBe("INR");
     expect(beforeCosts.aggregates.netSettlementMinor).toBeNull();
     expect(beforeCosts.aggregates.amazonFeesMinor).toBeNull();
-    expect(beforeCosts.aggregates.netProfitMinor).toBeNull();
+    // Finance rows carry Amazon data only: no SKU cost or profit fields.
+    expect(beforeCosts.rows.every((r) => !("costAndProfit" in r))).toBe(true);
     expect(beforeCosts.aggregates.unclassifiedTotals).toEqual([
       { breakdownType: "SyntheticUnknownCharge", amountMinor: -500n, currency: "INR" },
     ]);
@@ -614,16 +615,9 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
     const afterCosts = await listFinanceOrders(db, { limit: 50, financeStatus: "settled" });
     expect(afterCosts.total).toBe(3);
-    // Costs are now complete, but deferred finances still give no profit.
-    expect(afterCosts.rows.map((r) => r.costAndProfit.totalCostMinor).sort()).toEqual([
-      34000n,
-      65000n,
-      85000n,
-    ]);
-    expect(
-      afterCosts.rows.every((r) => r.costAndProfit.profitUnavailableReason === "deferred"),
-    ).toBe(true);
-    expect(afterCosts.aggregates.netProfitMinor).toBeNull();
+    // SKU costs do not change any Finance (Amazon) total.
+    expect((await listFinanceOrders(db, { limit: 50 })).aggregates).toEqual(beforeCosts.aggregates);
+    expect(afterCosts.aggregates.deferredNetMinor).toBe(137660n);
 
     // Order finance detail for 408-1000002-2222222.
     const row2 = afterCosts.rows.find((r) => r.amazonOrderId === "408-1000002-2222222");
@@ -645,12 +639,10 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(detailFin.reconciliations.every((r) => r.itemDifferenceMinor === 0n)).toBe(true);
     expect(await listFinancesSyncStatus(db)).toHaveLength(1);
 
-    // Cancelled orders with no transactions show not_applicable and null COGS even if SKU cost exists.
-    await upsertSkuCost(db, { sku: "DUPATTA-YL-OS", cogsMinor: 10000n, packagingMinor: 1000n });
+    // Cancelled orders with no transactions show not_applicable.
     const allOrders = await listFinanceOrders(db, { limit: 50 });
     const cancelledRow = allOrders.rows.find((r) => r.amazonOrderId === "408-1000004-4444444");
     expect(cancelledRow?.finance.status).toBe("not_applicable");
-    expect(cancelledRow?.costAndProfit.totalCostMinor).toBeNull();
   });
 
   it("derives posted profit, keeps SKU costs and Amazon transactions independent", async () => {
@@ -701,18 +693,33 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     await setOrderCostTreatment(db, account.id, "408-1000002-2222222", "lost");
     await setOrderCostTreatment(db, account.id, "408-1000003-3333333", "lost");
 
+    // Profit is derived per order (order page), from the same data the worker saved.
+    const orderIds = new Map(
+      (await listFinanceOrders(db, { limit: 50 })).rows.map((r) => [r.amazonOrderId, r.id]),
+    );
+    const profitOf = async (amazonOrderId: string) => {
+      const detail = await getOrderDetail(db, orderIds.get(amazonOrderId) ?? "");
+      if (!detail) throw new Error(`expected order ${amazonOrderId}`);
+      return (await getOrderFinanceDetail(db, account.id, amazonOrderId, detail.items)).profit;
+    };
+    const totalProfit = async () => {
+      let total = 0n;
+      for (const id of settledIds) {
+        const profit = (await profitOf(id)).totalProfitMinor;
+        if (profit === null) return null;
+        total += profit;
+      }
+      return total;
+    };
+
     const before = await listFinanceOrders(db, { limit: 50 });
     expect(before.aggregates.postedOrdersCount).toBe(3);
     expect(before.aggregates.deferredOrdersCount).toBe(0);
     expect(before.aggregates.deferredNetMinor).toBeNull();
     expect(before.aggregates.netSettlementMinor).toBe(137660n);
-    expect(before.aggregates.postedMissingProfitCount).toBe(3);
-    expect(before.aggregates.netProfitMinor).toBeNull();
-    expect(
-      before.rows
-        .filter((r) => settledIds.includes(r.amazonOrderId))
-        .every((r) => r.costAndProfit.profitUnavailableReason === "cogs_not_set"),
-    ).toBe(true);
+    for (const id of settledIds) {
+      expect((await profitOf(id)).reason).toBe("cogs_not_set");
+    }
 
     const txsBefore = await Promise.all(
       settledIds.map((id) => listOrderFinTransactions(db, account.id, id)),
@@ -720,7 +727,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const rawBefore = await db.select().from(rawPayloads);
     expect(rawBefore.length).toBeGreaterThan(0);
 
-    // Two of three SKUs costed: the aggregate stays null instead of summing a partial profit.
+    // Two of three SKUs costed: the uncosted order has no profit, never a partial one.
     await upsertSkuCost(db, {
       sku: "STOLE-BG-OS",
       cogsMinor: 15000n,
@@ -735,9 +742,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       gstRateBp: 0,
       gstMode: "exclusive",
     });
-    const partial = await listFinanceOrders(db, { limit: 50, financeStatus: "settled" });
-    expect(partial.aggregates.postedMissingProfitCount).toBe(1);
-    expect(partial.aggregates.netProfitMinor).toBeNull();
+    expect((await profitOf("408-1000003-3333333")).reason).toBe("cogs_not_set");
+    expect(await totalProfit()).toBeNull();
 
     await upsertSkuCost(db, {
       sku: "SAREE-SLK-MR",
@@ -746,17 +752,17 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       gstRateBp: 0,
       gstMode: "exclusive",
     });
-    const after = await listFinanceOrders(db, { limit: 50, financeStatus: "settled" });
-    expect(after.aggregates.postedMissingProfitCount).toBe(0);
     // Total cost = 2*(15000+2000) + 2*(30000+2500) + 1*(80000+5000) = 184000n
     // Net profit = 137660 - 184000 = -46340n
-    expect(after.aggregates.netProfitMinor).toBe(-46340n);
-    // Amazon totals are unchanged by SKU costs.
-    expect(after.aggregates.netSettlementMinor).toBe(137660n);
-    expect(after.aggregates.amazonFeesMinor).toBe(before.aggregates.amazonFeesMinor);
-    expect(
-      after.rows.find((r) => r.amazonOrderId === "408-1000002-2222222")?.costAndProfit,
-    ).toMatchObject({ totalCostMinor: 65000n, netProfitMinor: 13376n });
+    expect(await totalProfit()).toBe(-46340n);
+    expect(await profitOf("408-1000002-2222222")).toMatchObject({
+      totalCogsMinor: 60000n,
+      totalPackingMinor: 5000n,
+      totalProfitMinor: 13376n,
+    });
+    // Amazon (Finance page) totals are unchanged by SKU costs.
+    const after = await listFinanceOrders(db, { limit: 50 });
+    expect(after.aggregates).toEqual(before.aggregates);
 
     // SKU cost edits leave Amazon transactions and their raw payloads untouched.
     const txsAfter = await Promise.all(
@@ -769,20 +775,14 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const costsBefore = (await listSkuCostsCatalog(db)).rows;
     await syncFinances();
     expect((await listSkuCostsCatalog(db)).rows).toEqual(costsBefore);
-    expect((await listFinanceOrders(db, { limit: 50 })).aggregates.netProfitMinor).toBe(-46340n);
+    expect(await totalProfit()).toBe(-46340n);
 
     // Marking order 0003 recovered drops its 85000 cost; clearing the mark withholds profit.
     await setOrderCostTreatment(db, account.id, "408-1000003-3333333", "recovered");
-    expect((await listFinanceOrders(db, { limit: 50 })).aggregates.netProfitMinor).toBe(
-      -46340n + 85000n,
-    );
+    expect(await totalProfit()).toBe(-46340n + 85000n);
     await setOrderCostTreatment(db, account.id, "408-1000003-3333333", null);
-    const unmarked = await listFinanceOrders(db, { limit: 50 });
-    expect(
-      unmarked.rows.find((r) => r.amazonOrderId === "408-1000003-3333333")?.costAndProfit
-        .profitUnavailableReason,
-    ).toBe("return_unmarked");
-    expect(unmarked.aggregates.netProfitMinor).toBeNull();
+    expect((await profitOf("408-1000003-3333333")).reason).toBe("return_unmarked");
+    expect(await totalProfit()).toBeNull();
     await expect(
       setOrderCostTreatment(db, account.id, "408-0000000-0000000", "lost"),
     ).rejects.toThrow("Order not found");

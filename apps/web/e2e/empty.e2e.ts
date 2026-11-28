@@ -26,8 +26,15 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
     await expect(page.getByText("No orders synced yet", { exact: true })).toBeVisible();
     const metrics = page.getByRole("region", { name: "Finance metrics" });
-    // Net settlement, Deferred, Amazon fees and Net profit.
-    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(4);
+    // Net settlement, Deferred and Amazon fees.
+    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(3);
     await expect(metrics.getByText("0", { exact: true })).toBeVisible();
+  });
+
+  test("SKU Costs shows its empty state", async ({ page }) => {
+    const response = await page.goto("/sku-costs");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
+    await expect(page.getByText("No SKUs synced yet", { exact: true })).toBeVisible();
   });
 });

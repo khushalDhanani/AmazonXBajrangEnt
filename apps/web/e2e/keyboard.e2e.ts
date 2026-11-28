@@ -36,7 +36,7 @@ test.describe("keyboard use", () => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: "Main" });
     const visited: string[] = [];
-    for (let press = 0; press < 8; press += 1) {
+    for (let press = 0; press < 9; press += 1) {
       await page.keyboard.press("Tab");
       visited.push(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ""));
     }
@@ -46,7 +46,8 @@ test.describe("keyboard use", () => {
         label,
       ).toBe(false);
     }
-    await expect(nav.getByRole("link")).toHaveCount(3);
+    // Dashboard, Orders, Finance and SKU Costs.
+    await expect(nav.getByRole("link")).toHaveCount(4);
   });
 
   test("the theme menu opens, changes theme and closes with the keyboard", async ({ page }) => {

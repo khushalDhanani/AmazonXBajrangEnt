@@ -64,7 +64,6 @@ export {
   type FinanceOrdersQuery,
   type FinanceOrdersResult,
   type NamedBreakdownAmount,
-  type OrderCostAndProfit,
   type GstMode,
   type OrderCostItemInput,
   type OrderProfit,
