@@ -36,12 +36,11 @@ export async function POST(request: Request) {
   }
 
   const db = getDb();
-  const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
-  if (!account.ok) {
-    return NextResponse.json({ error: account.error }, { status: account.status });
-  }
-
   try {
+    const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
+    if (!account.ok) {
+      return NextResponse.json({ error: account.error }, { status: account.status });
+    }
     await setOrderCostTreatment(db, account.sellerAccountId, amazonOrderId, treatment);
     return NextResponse.json({ ok: true, treatment });
   } catch (error: unknown) {

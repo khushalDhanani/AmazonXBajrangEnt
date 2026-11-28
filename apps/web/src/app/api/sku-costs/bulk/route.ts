@@ -83,12 +83,11 @@ export async function POST(request: Request) {
   }
 
   const db = getDb();
-  const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
-  if (!account.ok) {
-    return NextResponse.json({ error: account.error }, { status: account.status });
-  }
-
   try {
+    const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
+    if (!account.ok) {
+      return NextResponse.json({ error: account.error }, { status: account.status });
+    }
     const saved = await bulkUpsertSkuCosts(db, account.sellerAccountId, rows);
     return NextResponse.json({ ok: true, saved });
   } catch (error: unknown) {

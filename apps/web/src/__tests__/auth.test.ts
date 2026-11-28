@@ -91,6 +91,8 @@ describe("auth utilities", () => {
     expect(sanitizeRedirectTarget("/orders?status=SHIPPED")).toBe("/orders?status=SHIPPED");
     expect(sanitizeRedirectTarget("https://evil.example/")).toBe("/");
     expect(sanitizeRedirectTarget("//evil.example/")).toBe("/");
+    expect(sanitizeRedirectTarget("/\\evil.example/")).toBe("/");
+    expect(sanitizeRedirectTarget("/orders\nLocation: evil")).toBe("/");
     expect(sanitizeRedirectTarget(undefined)).toBe("/");
   });
 });

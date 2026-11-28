@@ -117,7 +117,12 @@ export function verifySessionToken(
 export function sanitizeRedirectTarget(raw: string | null | undefined): string {
   if (!raw) return "/";
   const trimmed = raw.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\") ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
     return "/";
   }
   return trimmed;

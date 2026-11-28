@@ -36,7 +36,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid sellerAccountId" }, { status: 400 });
   }
 
-  const accounts = await listSellerAccounts(getDb());
+  let accounts;
+  try {
+    accounts = await listSellerAccounts(getDb());
+  } catch {
+    return NextResponse.json({ error: "Could not switch seller account" }, { status: 500 });
+  }
   if (!accounts.some((account) => account.id === sellerAccountId)) {
     return NextResponse.json({ error: "Seller account not found" }, { status: 404 });
   }
