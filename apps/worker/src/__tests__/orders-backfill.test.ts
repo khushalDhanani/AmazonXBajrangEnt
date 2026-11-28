@@ -13,6 +13,7 @@ import {
   createSpApiLogger,
   financeTransactionSchema,
   RETURNS_REPORT_TYPES,
+  SpApiAuthError,
   SpApiError,
   type GetOrderOptions,
   type ReportRequest,
@@ -21,6 +22,7 @@ import {
 } from "@amazonxbaj/spapi";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  assertBackfillDatabaseAllowed,
   istDayRange,
   parseIstDay,
   planBackfill,
@@ -199,27 +201,67 @@ describe("orders backfill (mocked Amazon responses)", () => {
     expect(await count("orders", account.id)).toBe(12);
   });
 
-  it("stops on a failed page, reports it as incomplete and keeps what was saved", async (ctx) => {
+  it("continues remaining windows, finance and returns when one window fails", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const all = fixtures();
+    let windowIndex = 0;
+    const baseClient = mockClient([]);
+    const windowClient: BackfillClient = {
+      ...baseClient,
+      async *searchAllOrderPages(params, options) {
+        baseClient.searchCalls.push({ params, options });
+        const idx = windowIndex++;
+        if (idx === 0) {
+          yield { orders: all.slice(0, 4) };
+          throw new SpApiError({ status: 500, errors: [] });
+        }
+        if (idx === 1) {
+          yield { orders: all.slice(4, 6) };
+          return;
+        }
+        yield { orders: all.slice(6, 8) };
+      },
+    };
+
+    const result = await runBackfill(deps(db, windowClient), account.id, {
+      target: { kind: "range", range: SEP_RANGE, windowDays: 10 },
+      withFinance: true,
+      returnsRange: SEP_RANGE,
+    });
+
+    expect(result.complete).toBe(false);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("stopped at page 2");
+    expect(result.orders).toMatchObject({ found: 8, saved: 8, failed: 0 });
+    expect(await count("orders", account.id)).toBe(8);
+    expect(baseClient.searchCalls).toHaveLength(3);
+    expect(baseClient.financeCalls).toHaveLength(8);
+    expect(baseClient.reportCalls).toHaveLength(2);
+  });
+
+  it("stops immediately on an auth error without calling remaining windows, finance or returns", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
     const client = mockClient([
-      { orders: fixtures().slice(0, 4) },
-      new SpApiError({ status: 500, errors: [] }),
+      { orders: fixtures().slice(0, 2) },
+      new SpApiAuthError({ status: 400, code: "invalid_grant" }),
     ]);
 
     const result = await runBackfill(deps(db, client), account.id, {
-      ...rangeOptions(10),
+      target: { kind: "range", range: SEP_RANGE, windowDays: 10 },
       withFinance: true,
+      returnsRange: SEP_RANGE,
     });
 
     expect(result.complete).toBe(false);
-    expect(result.problems.join(" ")).toContain("stopped at page 2");
-    expect(result.orders).toMatchObject({ found: 4, saved: 4 });
-    expect(await count("orders", account.id)).toBe(4);
-    // No further windows and no dependent calls after the failure.
+    expect(result.problems.join(" ")).toContain("stopped:");
+    expect(result.orders).toMatchObject({ found: 2, saved: 2 });
     expect(client.searchCalls).toHaveLength(1);
     expect(client.financeCalls).toHaveLength(0);
+    expect(client.reportCalls).toHaveLength(0);
   });
 
   it("re-running creates no duplicates and reports unchanged orders", async (ctx) => {
@@ -409,5 +451,68 @@ describe("orders backfill (mocked Amazon responses)", () => {
       ["A1F83G8C2ARO7P"],
       ["A1F83G8C2ARO7P"],
     ]);
+  });
+
+  it("deduplicates finance lookups across repeated window matches and never double-counts concurrent saves", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const batch = fixtures().slice(0, 6);
+
+    const [runA, runB] = await Promise.all([
+      runBackfill(deps(db, mockClient([{ orders: batch }])), account.id, {
+        target: { kind: "range", range: SEP_RANGE, windowDays: 15 },
+        withFinance: true,
+        returnsRange: null,
+      }),
+      runBackfill(deps(db, mockClient([{ orders: batch }])), account.id, {
+        target: { kind: "range", range: SEP_RANGE, windowDays: 15 },
+        withFinance: false,
+        returnsRange: null,
+      }),
+    ]);
+
+    expect(runA.complete).toBe(true);
+    expect(runB.complete).toBe(true);
+    expect(runA.orders.saved + runB.orders.saved).toBe(batch.length);
+    expect(await count("orders", account.id)).toBe(batch.length);
+    // Repeated matches across the two windows only trigger one finance lookup per unique order.
+    expect(runA.finance.ordersChecked).toBe(batch.length);
+  });
+});
+
+describe("backfill database host guard", () => {
+  it("allows localhost variants by default without leaking credentials", () => {
+    for (const host of ["localhost", "LOCALHOST", "127.0.0.1", "[::1]"]) {
+      const target = assertBackfillDatabaseAllowed(
+        `postgres://seller_user:super-secret@${host}:5433/seller_dashboard?sslmode=disable`,
+        false,
+      );
+      expect(target).toEqual({
+        host: host.toLowerCase(),
+        database: "seller_dashboard",
+        isLocal: true,
+      });
+    }
+  });
+
+  it("rejects non-localhost databases unless allowRemoteDb is true", () => {
+    const remoteUrl = "postgres://seller_user:super-secret@prod-db.internal:5432/prod_orders";
+    expect(() => assertBackfillDatabaseAllowed(remoteUrl, false)).toThrow(/--allow-remote-db/);
+    try {
+      assertBackfillDatabaseAllowed(remoteUrl, false);
+    } catch (error) {
+      expect(error instanceof Error ? error.message : "").not.toContain("super-secret");
+    }
+
+    expect(assertBackfillDatabaseAllowed(remoteUrl, true)).toEqual({
+      host: "prod-db.internal",
+      database: "prod_orders",
+      isLocal: false,
+    });
+  });
+
+  it("rejects invalid database URLs", () => {
+    expect(() => assertBackfillDatabaseAllowed("not-a-url", true)).toThrow(/valid URL/);
   });
 });

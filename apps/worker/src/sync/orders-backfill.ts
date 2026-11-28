@@ -167,17 +167,40 @@ export async function snapshotState(db: Database, accountId: string): Promise<St
   };
 }
 
-async function orderExists(
-  db: Database,
-  accountId: string,
-  amazonOrderId: string,
-): Promise<boolean> {
-  const row = await db.query.orders.findFirst({
-    columns: { id: true },
-    where: (t, { and, eq }) =>
-      and(eq(t.sellerAccountId, accountId), eq(t.amazonOrderId, amazonOrderId)),
-  });
-  return row !== undefined;
+export const LOCAL_BACKFILL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export interface BackfillDatabaseTarget {
+  host: string;
+  database: string;
+  isLocal: boolean;
+}
+
+/**
+ * Allows localhost databases by default and requires `--allow-remote-db` before targeting any
+ * remote PostgreSQL host. Returns host/database metadata without credentials.
+ */
+export function assertBackfillDatabaseAllowed(
+  connectionString: string,
+  allowRemoteDb: boolean,
+): BackfillDatabaseTarget {
+  let parsed: URL;
+  try {
+    parsed = new URL(connectionString);
+  } catch {
+    throw new Error("DATABASE_URL must be a valid URL");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) {
+    throw new Error("DATABASE_URL is missing a hostname");
+  }
+  const isLocal = LOCAL_BACKFILL_HOSTS.has(host);
+  if (!isLocal && !allowRemoteDb) {
+    throw new Error(
+      `orders:backfill targets localhost by default (got host "${host}"); pass --allow-remote-db to run against a remote database`,
+    );
+  }
+  const database = parsed.pathname.replace(/^\/+/, "") || "(default)";
+  return { host, database, isLocal };
 }
 
 export interface BackfillResult {
@@ -225,12 +248,11 @@ export async function runBackfill(
     result.problems.push(problem);
     logger.error({ accountId, problem }, "Backfill step failed");
   };
-  const savedOrderIds: string[] = [];
+  const savedOrderIds = new Set<string>();
 
   const saveOne = async (order: Order, requestId?: string | null): Promise<void> => {
     result.orders.found += 1;
     try {
-      const existed = await orderExists(db, accountId, order.orderId);
       const raw = await saveRawPayload(db, {
         sellerAccountId: accountId,
         source: ORDERS_RAW_PAYLOAD_SOURCE,
@@ -239,10 +261,10 @@ export async function runBackfill(
         payload: order,
       });
       const saved = await saveOrder(db, accountId, order);
-      if (!existed) result.orders.saved += 1;
+      if (saved.created) result.orders.saved += 1;
       else if (raw.inserted && saved.saved) result.orders.updated += 1;
       else result.orders.unchanged += 1;
-      savedOrderIds.push(order.orderId);
+      savedOrderIds.add(order.orderId);
     } catch (error: unknown) {
       result.orders.failed += 1;
       fail(`order ${order.orderId} failed to save: ${errorMessage(error)}`);
@@ -282,10 +304,8 @@ export async function runBackfill(
           if (error instanceof SpApiAuthError) throw error;
           fail(
             `searchOrders window ${params.createdAfter}..${params.createdBefore} stopped at ` +
-              `page ${pages + 1}: ${errorMessage(error)}; no further windows, finance or ` +
-              "returns calls were made",
+              `page ${pages + 1}: ${errorMessage(error)}`,
           );
-          return result;
         }
       }
     }

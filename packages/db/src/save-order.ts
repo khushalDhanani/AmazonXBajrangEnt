@@ -7,6 +7,7 @@ import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.
 
 export interface SaveOrderResult {
   saved: boolean;
+  created: boolean;
   orderId: string;
   skippedReason?: "older_update";
 }
@@ -332,25 +333,18 @@ export async function saveOrder(
   }
 
   return db.transaction(async (tx) => {
-    const existing = await tx
-      .select({
-        id: orders.id,
-        lastUpdatedTime: orders.lastUpdatedTime,
-      })
-      .from(orders)
-      .where(
-        and(eq(orders.sellerAccountId, sellerAccountId), eq(orders.amazonOrderId, order.orderId)),
-      )
-      .limit(1);
-
-    const existingRow = existing[0];
-    if (existingRow && existingRow.lastUpdatedTime.getTime() > lastUpdatedTime.getTime()) {
-      return {
-        saved: false,
-        orderId: existingRow.id,
-        skippedReason: "older_update",
-      };
-    }
+    const selectExistingLocked = () =>
+      tx
+        .select({
+          id: orders.id,
+          lastUpdatedTime: orders.lastUpdatedTime,
+        })
+        .from(orders)
+        .where(
+          and(eq(orders.sellerAccountId, sellerAccountId), eq(orders.amazonOrderId, order.orderId)),
+        )
+        .for("update")
+        .limit(1);
 
     const grandTotal = order.proceeds?.grandTotal;
     const grandTotalMinor = grandTotal
@@ -358,47 +352,79 @@ export async function saveOrder(
       : null;
     const orderCurrency = grandTotal?.currencyCode ?? null;
     const now = new Date();
+    const orderFields = {
+      sellerOrderId: resolveSellerOrderId(order),
+      marketplaceId: order.salesChannel.marketplaceId ?? null,
+      createdTime,
+      lastUpdatedTime,
+      fulfillmentStatus: order.fulfillment?.fulfillmentStatus ?? null,
+      fulfilledBy: order.fulfillment?.fulfilledBy ?? null,
+      serviceLevel: order.fulfillment?.fulfillmentServiceLevel ?? null,
+      shipByLatest: parseTimestamp(order.fulfillment?.shipByWindow?.latestDateTime),
+      deliverByLatest: parseTimestamp(order.fulfillment?.deliverByWindow?.latestDateTime),
+      programs: order.programs ?? null,
+      grandTotalMinor,
+      currency: orderCurrency,
+    };
 
-    const [savedOrder] = await tx
-      .insert(orders)
-      .values({
-        sellerAccountId,
-        amazonOrderId: order.orderId,
-        sellerOrderId: resolveSellerOrderId(order),
-        marketplaceId: order.salesChannel.marketplaceId ?? null,
-        createdTime,
-        lastUpdatedTime,
-        fulfillmentStatus: order.fulfillment?.fulfillmentStatus ?? null,
-        fulfilledBy: order.fulfillment?.fulfilledBy ?? null,
-        serviceLevel: order.fulfillment?.fulfillmentServiceLevel ?? null,
-        shipByLatest: parseTimestamp(order.fulfillment?.shipByWindow?.latestDateTime),
-        deliverByLatest: parseTimestamp(order.fulfillment?.deliverByWindow?.latestDateTime),
-        programs: order.programs ?? null,
-        grandTotalMinor,
-        currency: orderCurrency,
-      })
-      .onConflictDoUpdate({
-        target: [orders.sellerAccountId, orders.amazonOrderId],
-        set: {
-          sellerOrderId: resolveSellerOrderId(order),
-          marketplaceId: order.salesChannel.marketplaceId ?? null,
-          createdTime,
-          lastUpdatedTime,
-          fulfillmentStatus: order.fulfillment?.fulfillmentStatus ?? null,
-          fulfilledBy: order.fulfillment?.fulfilledBy ?? null,
-          serviceLevel: order.fulfillment?.fulfillmentServiceLevel ?? null,
-          shipByLatest: parseTimestamp(order.fulfillment?.shipByWindow?.latestDateTime),
-          deliverByLatest: parseTimestamp(order.fulfillment?.deliverByWindow?.latestDateTime),
-          programs: order.programs ?? null,
-          grandTotalMinor,
-          currency: orderCurrency,
-          updatedAt: now,
-        },
-      })
-      .returning({ id: orders.id });
+    const updateLockedOrder = async (existingRow: { id: string; lastUpdatedTime: Date }) => {
+      if (existingRow.lastUpdatedTime.getTime() > lastUpdatedTime.getTime()) {
+        return {
+          saved: false as const,
+          created: false as const,
+          orderId: existingRow.id,
+          skippedReason: "older_update" as const,
+        };
+      }
+      const [updated] = await tx
+        .update(orders)
+        .set({ ...orderFields, updatedAt: now })
+        .where(eq(orders.id, existingRow.id))
+        .returning({ id: orders.id });
+      if (!updated) {
+        throw new Error(`Failed to update order ${order.orderId}`);
+      }
+      return { saved: true as const, orderId: updated.id };
+    };
 
-    if (!savedOrder) {
-      throw new Error(`Failed to upsert order ${order.orderId}`);
+    const existing = await selectExistingLocked();
+    let savedOrder: { id: string } | undefined;
+    let created = false;
+
+    if (existing[0]) {
+      const updateResult = await updateLockedOrder(existing[0]);
+      if (!updateResult.saved) {
+        return updateResult;
+      }
+      savedOrder = { id: updateResult.orderId };
+    } else {
+      const [inserted] = await tx
+        .insert(orders)
+        .values({
+          sellerAccountId,
+          amazonOrderId: order.orderId,
+          ...orderFields,
+        })
+        .onConflictDoNothing({
+          target: [orders.sellerAccountId, orders.amazonOrderId],
+        })
+        .returning({ id: orders.id });
+
+      if (inserted) {
+        savedOrder = inserted;
+        created = true;
+      } else {
+        // Another transaction committed this order after our initial select.
+        const conflicted = await selectExistingLocked();
+        if (!conflicted[0]) {
+          throw new Error(`Failed to upsert order ${order.orderId}`);
+        }
+        const updateResult = await updateLockedOrder(conflicted[0]);
+        if (!updateResult.saved) {
+          return updateResult;
+        }
+        savedOrder = { id: updateResult.orderId };
+      }
     }
 
     const proceedsToUpsert: ProceedsLineRow[] = [
@@ -567,6 +593,7 @@ export async function saveOrder(
 
     return {
       saved: true,
+      created,
       orderId: savedOrder.id,
     };
   });

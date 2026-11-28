@@ -716,6 +716,7 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
 
     const firstSave = await saveOrder(db, sellerAccountId, initialOrder);
     expect(firstSave.saved).toBe(true);
+    expect(firstSave.created).toBe(true);
 
     // Partial update: drop one item, one order-level proceeds line, one item proceeds line, and one package.
     const trimmedOrder: Order = {
@@ -747,6 +748,7 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
 
     const secondSave = await saveOrder(db, sellerAccountId, trimmedOrder);
     expect(secondSave.saved).toBe(true);
+    expect(secondSave.created).toBe(false);
 
     const remainingItems = await db
       .select({ amazonOrderItemId: orderItems.amazonOrderItemId })
@@ -780,6 +782,7 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
     };
     const siblingSave = await saveOrder(db, sellerAccountId, siblingOrder);
     expect(siblingSave.saved).toBe(true);
+    expect(siblingSave.created).toBe(true);
 
     // Out-of-order older update must not overwrite or delete current child rows.
     const olderUpdate: Order = {
@@ -791,6 +794,7 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
     const staleResult = await saveOrder(db, sellerAccountId, olderUpdate);
     expect(staleResult).toEqual({
       saved: false,
+      created: false,
       orderId: firstSave.orderId,
       skippedReason: "older_update",
     });
@@ -806,6 +810,7 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
 
     const thirdSave = await saveOrder(db, sellerAccountId, emptiedOrder);
     expect(thirdSave.saved).toBe(true);
+    expect(thirdSave.created).toBe(false);
 
     const itemsAfterClear = await db
       .select({ total: count() })
@@ -834,5 +839,62 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
       .where(eq(orderPackages.orderId, siblingSave.orderId));
     expect(siblingItems[0]?.total).toBe(2);
     expect(siblingPackages[0]?.total).toBe(2);
+  });
+
+  it("reports created atomically under concurrent saveOrder calls and preserves newer state", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db } = testDb;
+
+    const olderVersion: Order = {
+      orderId: "408-9990003-0000003",
+      createdTime: "2026-11-20T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-20T09:00:00.000Z",
+      salesChannel: {
+        channelName: "Amazon.in",
+        marketplaceId: "A21TJRUUN4KGV",
+      },
+      orderItems: [
+        {
+          orderItemId: "item-race-1",
+          quantityOrdered: 1,
+          product: { asin: "B0RACE0001", sellerSku: "SKU-RACE" },
+        },
+      ],
+      proceeds: {
+        grandTotal: { amount: "500.00", currencyCode: "INR" },
+        breakdowns: [{ type: "ITEM", monetaryAmount: { amount: "500.00", currencyCode: "INR" } }],
+      },
+    };
+    const newerVersion: Order = {
+      ...olderVersion,
+      lastUpdatedTime: "2026-11-20T12:00:00.000Z",
+      proceeds: {
+        grandTotal: { amount: "900.00", currencyCode: "INR" },
+        breakdowns: [{ type: "ITEM", monetaryAmount: { amount: "900.00", currencyCode: "INR" } }],
+      },
+    };
+
+    const [olderResult, newerResult] = await Promise.all([
+      saveOrder(db, sellerAccountId, olderVersion),
+      saveOrder(db, sellerAccountId, newerVersion),
+    ]);
+
+    expect(olderResult.orderId).toBe(newerResult.orderId);
+    expect([olderResult.created, newerResult.created].filter(Boolean)).toHaveLength(1);
+    expect(newerResult.saved).toBe(true);
+
+    const [persisted] = await db
+      .select({
+        lastUpdatedTime: orders.lastUpdatedTime,
+        grandTotalMinor: orders.grandTotalMinor,
+      })
+      .from(orders)
+      .where(eq(orders.id, newerResult.orderId));
+
+    expect(persisted?.lastUpdatedTime.toISOString()).toBe("2026-11-20T12:00:00.000Z");
+    expect(persisted?.grandTotalMinor).toBe(90000n);
   });
 });
