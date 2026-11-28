@@ -127,7 +127,6 @@ export function loadSpApiConfig(
   env: Record<string, string | undefined> = process.env,
 ): SpApiConfig {
   const parsed = spApiEnvSchema.parse(env);
-  const defaultStrictSchema = parsed.NODE_ENV !== "production";
 
   return {
     mode: parsed.SPAPI_MODE,
@@ -135,7 +134,7 @@ export function loadSpApiConfig(
     marketplaceId: parsed.MARKETPLACE_ID,
     userAgent: parsed.APP_USER_AGENT,
     timeoutMs: parsed.SPAPI_TIMEOUT_MS,
-    strictSchema: parsed.SPAPI_STRICT_SCHEMA ?? defaultStrictSchema,
+    strictSchema: parsed.SPAPI_STRICT_SCHEMA ?? true,
     sellerAccountId: parsed.SPAPI_SELLER_ACCOUNT_ID ?? parsed.MARKETPLACE_ID,
     sellerId: parsed.SPAPI_SELLER_ID,
     redisUrl: parsed.REDIS_URL,

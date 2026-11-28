@@ -486,4 +486,61 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
       }),
     ).rejects.toThrow();
   });
+
+  it("saveOrder validates malformed/drifted order payloads at the save boundary", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db } = testDb;
+
+    const fixture = FIXTURE_ORDERS[0];
+    if (!fixture) throw new Error("Expected fixture order");
+    const base = structuredClone(fixture);
+    await expect(saveOrder(db, sellerAccountId, {} as unknown as Order)).rejects.toThrow(
+      /missing non-empty orderId/,
+    );
+    await expect(
+      saveOrder(db, sellerAccountId, { ...base, salesChannel: undefined } as unknown as Order),
+    ).rejects.toThrow(/missing valid salesChannel/);
+    await expect(
+      saveOrder(db, sellerAccountId, { ...base, orderItems: "not-an-array" } as unknown as Order),
+    ).rejects.toThrow(/missing valid orderItems array/);
+    await expect(
+      saveOrder(db, sellerAccountId, {
+        ...base,
+        orderItems: [{ orderItemId: "" }],
+      } as unknown as Order),
+    ).rejects.toThrow(/missing valid orderItemId/);
+    await expect(
+      saveOrder(db, sellerAccountId, {
+        ...base,
+        packages: [{ packageReferenceId: "" }],
+      } as unknown as Order),
+    ).rejects.toThrow(/missing valid packageReferenceId/);
+    await expect(
+      saveOrder(db, sellerAccountId, {
+        ...base,
+        orderAliases: { aliasType: "SELLER_ORDER_ID" },
+      } as unknown as Order),
+    ).rejects.toThrow(/invalid orderAliases/);
+    await expect(
+      saveOrder(db, sellerAccountId, {
+        ...base,
+        proceeds: { grandTotal: { amount: "10.00" } },
+      } as unknown as Order),
+    ).rejects.toThrow(/missing valid currencyCode/);
+    await expect(
+      saveOrder(db, sellerAccountId, {
+        ...base,
+        proceeds: { breakdowns: "not-an-array" },
+      } as unknown as Order),
+    ).rejects.toThrow(/proceeds\.breakdowns/);
+    await expect(
+      saveOrder(db, sellerAccountId, {
+        ...base,
+        programs: "PRIME",
+      } as unknown as Order),
+    ).rejects.toThrow(/invalid programs/);
+  });
 });

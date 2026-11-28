@@ -14,6 +14,9 @@ const CURRENCY_DECIMALS: Record<string, number> = {
  * Converts a decimal currency amount to integer minor units (e.g. paise for INR).
  */
 export function toMinorUnits(amount: string | number, currency: string): bigint {
+  if (typeof currency !== "string" || currency.trim() === "") {
+    throw new Error("Currency code must be a non-empty string");
+  }
   const normalizedCurrency = currency.trim().toUpperCase();
   const decimals = CURRENCY_DECIMALS[normalizedCurrency];
 

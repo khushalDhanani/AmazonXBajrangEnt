@@ -113,7 +113,7 @@ function createFixtureOrdersApi(pageSize: number) {
 }
 
 describe("loadSpApiConfig", () => {
-  it("defaults SPAPI_MODE to mock, strictSchema by NODE_ENV, and requires credentials in non-mock modes", () => {
+  it("defaults SPAPI_MODE to mock, strictSchema to true (even in production), and requires credentials in non-mock modes", () => {
     const mockDevConfig = loadSpApiConfig({ NODE_ENV: "development" });
     expect(mockDevConfig.mode).toBe("mock");
     expect(mockDevConfig.marketplaceId).toBe("A21TJRUUN4KGV");
@@ -121,7 +121,7 @@ describe("loadSpApiConfig", () => {
     expect(mockDevConfig.strictSchema).toBe(true);
 
     const prodConfig = loadSpApiConfig({ NODE_ENV: "production" });
-    expect(prodConfig.strictSchema).toBe(false);
+    expect(prodConfig.strictSchema).toBe(true);
 
     const overrideProdConfig = loadSpApiConfig({
       NODE_ENV: "production",

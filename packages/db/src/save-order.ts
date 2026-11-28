@@ -18,8 +18,12 @@ interface ProceedsLineRow {
   currency: string;
 }
 
-function parseTimestamp(value: string | undefined): Date | null {
-  if (!value) return null;
+function parseTimestamp(value: unknown): Date | null {
+  if (value === undefined) return null;
+  if (typeof value !== "string") {
+    throw new Error("Invalid timestamp: expected string");
+  }
+  if (value.length === 0) return null;
   const ms = Date.parse(value);
   if (Number.isNaN(ms)) {
     throw new Error(`Invalid timestamp: ${value}`);
@@ -68,6 +72,248 @@ function collectBreakdownLines(
   return lines;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function assertOptionalString(value: unknown, context: string): void {
+  if (value !== undefined && typeof value !== "string") {
+    throw new Error(`${context} (expected string)`);
+  }
+}
+
+function assertOptionalFiniteNumber(value: unknown, context: string): void {
+  if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) {
+    throw new Error(`${context} (expected finite number)`);
+  }
+}
+
+function assertOptionalStringArray(value: unknown, context: string): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new Error(`${context} (expected string array)`);
+  }
+}
+
+function assertMoney(value: unknown, context: string): void {
+  if (!isRecord(value)) {
+    throw new Error(`${context} (expected money object)`);
+  }
+  if (typeof value.amount !== "string" && typeof value.amount !== "number") {
+    throw new Error(`${context} is missing valid amount`);
+  }
+  if (typeof value.currencyCode !== "string" || value.currencyCode.trim() === "") {
+    throw new Error(`${context} is missing valid currencyCode`);
+  }
+}
+
+function assertBreakdowns(value: unknown, context: string): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    throw new Error(`${context} (expected array)`);
+  }
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      throw new Error(`${context} contains a non-object breakdown entry`);
+    }
+    assertOptionalString(entry.type, `${context} has invalid type`);
+    assertOptionalString(entry.subtype, `${context} has invalid subtype`);
+    if (entry.monetaryAmount !== undefined) {
+      assertMoney(entry.monetaryAmount, `${context} has invalid monetaryAmount`);
+    }
+    assertBreakdowns(entry.breakdowns, `${context} nested breakdowns`);
+  }
+}
+
+function assertOrderBoundary(order: unknown): asserts order is Order {
+  if (!isRecord(order)) {
+    throw new Error("Invalid order payload: expected an object");
+  }
+  if (typeof order.orderId !== "string" || order.orderId.trim() === "") {
+    throw new Error("Invalid order payload: missing non-empty orderId");
+  }
+  const orderId = order.orderId;
+  if (!isRecord(order.salesChannel)) {
+    throw new Error(`Order ${orderId} is missing valid salesChannel`);
+  }
+  assertOptionalString(
+    order.salesChannel.marketplaceId,
+    `Order ${orderId} has invalid salesChannel.marketplaceId`,
+  );
+
+  if (order.orderAliases !== undefined) {
+    if (!Array.isArray(order.orderAliases)) {
+      throw new Error(`Order ${orderId} has invalid orderAliases (expected array)`);
+    }
+    for (const alias of order.orderAliases) {
+      if (!isRecord(alias)) {
+        throw new Error(`Order ${orderId} has a non-object entry in orderAliases`);
+      }
+      assertOptionalString(alias.aliasType, `Order ${orderId} has invalid orderAliases.aliasType`);
+      assertOptionalString(alias.aliasId, `Order ${orderId} has invalid orderAliases.aliasId`);
+    }
+  }
+
+  if (order.fulfillment !== undefined) {
+    if (!isRecord(order.fulfillment)) {
+      throw new Error(`Order ${orderId} has invalid fulfillment (expected object)`);
+    }
+    assertOptionalString(
+      order.fulfillment.fulfillmentStatus,
+      `Order ${orderId} has invalid fulfillment.fulfillmentStatus`,
+    );
+    assertOptionalString(
+      order.fulfillment.fulfilledBy,
+      `Order ${orderId} has invalid fulfillment.fulfilledBy`,
+    );
+    assertOptionalString(
+      order.fulfillment.fulfillmentServiceLevel,
+      `Order ${orderId} has invalid fulfillment.fulfillmentServiceLevel`,
+    );
+    if (order.fulfillment.shipByWindow !== undefined) {
+      if (!isRecord(order.fulfillment.shipByWindow)) {
+        throw new Error(`Order ${orderId} has invalid fulfillment.shipByWindow`);
+      }
+      parseTimestamp(order.fulfillment.shipByWindow.latestDateTime);
+    }
+    if (order.fulfillment.deliverByWindow !== undefined) {
+      if (!isRecord(order.fulfillment.deliverByWindow)) {
+        throw new Error(`Order ${orderId} has invalid fulfillment.deliverByWindow`);
+      }
+      parseTimestamp(order.fulfillment.deliverByWindow.latestDateTime);
+    }
+  }
+
+  assertOptionalStringArray(order.programs, `Order ${orderId} has invalid programs`);
+
+  if (order.proceeds !== undefined) {
+    if (!isRecord(order.proceeds)) {
+      throw new Error(`Order ${orderId} has invalid proceeds (expected object)`);
+    }
+    if (order.proceeds.grandTotal !== undefined) {
+      assertMoney(order.proceeds.grandTotal, `Order ${orderId} proceeds.grandTotal`);
+    }
+    assertBreakdowns(order.proceeds.breakdowns, `Order ${orderId} proceeds.breakdowns`);
+  }
+
+  if (!Array.isArray(order.orderItems)) {
+    throw new Error(`Order ${orderId} is missing valid orderItems array`);
+  }
+  for (const item of order.orderItems) {
+    if (!isRecord(item) || typeof item.orderItemId !== "string" || item.orderItemId.trim() === "") {
+      throw new Error(`Order ${orderId} has an item missing valid orderItemId`);
+    }
+    assertOptionalFiniteNumber(
+      item.quantityOrdered,
+      `Order ${orderId} item ${item.orderItemId} has invalid quantityOrdered`,
+    );
+    if (item.product !== undefined) {
+      if (!isRecord(item.product)) {
+        throw new Error(`Order ${orderId} item ${item.orderItemId} has invalid product`);
+      }
+      assertOptionalString(
+        item.product.asin,
+        `Order ${orderId} item ${item.orderItemId} has invalid product.asin`,
+      );
+      assertOptionalString(
+        item.product.sellerSku,
+        `Order ${orderId} item ${item.orderItemId} has invalid product.sellerSku`,
+      );
+      assertOptionalString(
+        item.product.title,
+        `Order ${orderId} item ${item.orderItemId} has invalid product.title`,
+      );
+      if (item.product.price !== undefined) {
+        if (!isRecord(item.product.price)) {
+          throw new Error(`Order ${orderId} item ${item.orderItemId} has invalid product.price`);
+        }
+        if (item.product.price.unitPrice !== undefined) {
+          assertMoney(
+            item.product.price.unitPrice,
+            `Order ${orderId} item ${item.orderItemId} product.price.unitPrice`,
+          );
+        }
+      }
+    }
+    if (item.fulfillment !== undefined) {
+      if (!isRecord(item.fulfillment)) {
+        throw new Error(`Order ${orderId} item ${item.orderItemId} has invalid fulfillment`);
+      }
+      assertOptionalFiniteNumber(
+        item.fulfillment.quantityFulfilled,
+        `Order ${orderId} item ${item.orderItemId} has invalid fulfillment.quantityFulfilled`,
+      );
+      assertOptionalFiniteNumber(
+        item.fulfillment.quantityUnfulfilled,
+        `Order ${orderId} item ${item.orderItemId} has invalid fulfillment.quantityUnfulfilled`,
+      );
+    }
+    if (item.proceeds !== undefined) {
+      if (!isRecord(item.proceeds)) {
+        throw new Error(`Order ${orderId} item ${item.orderItemId} has invalid proceeds`);
+      }
+      if (item.proceeds.proceedsTotal !== undefined) {
+        assertMoney(
+          item.proceeds.proceedsTotal,
+          `Order ${orderId} item ${item.orderItemId} proceeds.proceedsTotal`,
+        );
+      }
+      assertBreakdowns(
+        item.proceeds.breakdowns,
+        `Order ${orderId} item ${item.orderItemId} proceeds.breakdowns`,
+      );
+    }
+    assertOptionalStringArray(
+      item.programs,
+      `Order ${orderId} item ${item.orderItemId} has invalid programs`,
+    );
+  }
+
+  if (order.packages !== undefined) {
+    if (!Array.isArray(order.packages)) {
+      throw new Error(`Order ${orderId} has invalid packages (expected array)`);
+    }
+    for (const pkg of order.packages) {
+      if (
+        !isRecord(pkg) ||
+        typeof pkg.packageReferenceId !== "string" ||
+        pkg.packageReferenceId.trim() === ""
+      ) {
+        throw new Error(`Order ${orderId} has a package missing valid packageReferenceId`);
+      }
+      assertOptionalString(
+        pkg.carrier,
+        `Order ${orderId} package ${pkg.packageReferenceId} has invalid carrier`,
+      );
+      assertOptionalString(
+        pkg.trackingNumber,
+        `Order ${orderId} package ${pkg.packageReferenceId} has invalid trackingNumber`,
+      );
+      assertOptionalString(
+        pkg.shippingService,
+        `Order ${orderId} package ${pkg.packageReferenceId} has invalid shippingService`,
+      );
+      parseTimestamp(pkg.createdTime);
+      parseTimestamp(pkg.shipTime);
+      if (pkg.packageStatus !== undefined) {
+        if (!isRecord(pkg.packageStatus)) {
+          throw new Error(
+            `Order ${orderId} package ${pkg.packageReferenceId} has invalid packageStatus`,
+          );
+        }
+        assertOptionalString(
+          pkg.packageStatus.status,
+          `Order ${orderId} package ${pkg.packageReferenceId} has invalid packageStatus.status`,
+        );
+        assertOptionalString(
+          pkg.packageStatus.detailedStatus,
+          `Order ${orderId} package ${pkg.packageReferenceId} has invalid packageStatus.detailedStatus`,
+        );
+      }
+    }
+  }
+}
+
 /**
  * Idempotently persists an Order and its items, proceeds lines, and packages in one transaction.
  * Never overwrites a stored order that has a newer last_updated_time.
@@ -77,6 +323,7 @@ export async function saveOrder(
   sellerAccountId: string,
   order: Order,
 ): Promise<SaveOrderResult> {
+  assertOrderBoundary(order);
   const createdTime = parseTimestamp(order.createdTime);
   const lastUpdatedTime = parseTimestamp(order.lastUpdatedTime);
   if (!createdTime || !lastUpdatedTime) {
