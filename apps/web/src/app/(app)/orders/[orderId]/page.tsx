@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
+import { cache } from "react";
 import { OrderCostsPanel } from "@/components/order-costs-panel";
 import { PageHeader } from "@/components/page-header";
 import { RefreshButton } from "@/components/refresh-button";
@@ -21,40 +22,58 @@ import { RawPayloadSection } from "./_components/raw-payload-section";
 import { ReturnsSection } from "./_components/returns-section";
 import { BuyerSection, ProgramsSection, SummarySection } from "./_components/summary-sections";
 
-export const metadata: Metadata = { title: "Order · Amazon India Seller Dashboard" };
-
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** One load per request, shared by the page and its metadata. Null when not found. */
+const loadOrder = cache(async (orderId: string) => {
+  if (!UUID_PATTERN.test(orderId)) return null;
+  await connection();
+  const session = await requirePageSession();
+  const db = getDb();
+  const { activeAccount } = await resolveActiveSellerAccount(db, session);
+  if (!activeAccount) return null;
+  const order = await getOrderDetail(db, orderId, activeAccount.id);
+  if (!order) return null;
+  const finance = await getOrderFinanceDetail(
+    db,
+    order.sellerAccountId,
+    order.amazonOrderId,
+    order.items.map((item) => ({
+      orderItemId: item.id,
+      sku: item.sku,
+      asin: item.asin,
+      quantityOrdered: item.quantityOrdered,
+    })),
+    order.fulfillmentStatus,
+  );
+  return { order, finance };
+});
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ orderId: string }>;
+}): Promise<Metadata> {
+  const loaded = await loadOrder((await params).orderId);
+  return {
+    title: loaded
+      ? `Order ${loaded.order.amazonOrderId} · Amazon India Seller Dashboard`
+      : "Order not found · Amazon India Seller Dashboard",
+  };
+}
 
 export default async function OrderDetailPage({
   params,
 }: {
   params: Promise<{ orderId: string }>;
 }) {
-  const { orderId } = await params;
-  if (!UUID_PATTERN.test(orderId)) {
+  const loaded = await loadOrder((await params).orderId);
+  if (!loaded) {
     notFound();
   }
-
-  await connection();
-  const session = await requirePageSession();
-  const db = getDb();
-  const { activeAccount } = await resolveActiveSellerAccount(db, session);
-  if (!activeAccount) {
-    notFound();
-  }
-  const order = await getOrderDetail(db, orderId, activeAccount.id);
-  if (!order) {
-    notFound();
-  }
-
-  const finance = await getOrderFinanceDetail(
-    db,
-    order.sellerAccountId,
-    order.amazonOrderId,
-    order.items,
-    order.fulfillmentStatus,
-  );
+  const { order, finance } = loaded;
   const programs = order.programs ?? [];
+  const costFormSkus = new Set<string>();
 
   return (
     <>
@@ -104,12 +123,15 @@ export default async function OrderDetailPage({
               isReturned={finance.profit.isReturned}
               returnTreatment={finance.profit.returnTreatment}
               items={finance.profit.productChecks.map((check, index) => {
-                // Checks list the Orders API items first, in order, then Finances-only products.
-                const item = order.items[index];
+                const item = order.items.find((row) => row.id === check.orderItemId);
                 const cost =
                   check.orderSku === null ? undefined : finance.skuCosts.get(check.orderSku);
+                // Costs are saved per SKU: only the first item with a SKU gets the form.
+                const editsCosts = check.orderSku !== null && !costFormSkus.has(check.orderSku);
+                if (check.orderSku !== null) costFormSkus.add(check.orderSku);
                 return {
-                  key: `${index}-${check.orderSku ?? check.financeSku ?? "none"}`,
+                  key: check.orderItemId ?? `finance-${index}`,
+                  editsCosts,
                   ...check,
                   title: item?.title ?? null,
                   quantity: item?.quantityOrdered ?? null,
@@ -126,7 +148,7 @@ export default async function OrderDetailPage({
           </aside>
         </div>
 
-        <RawPayloadSection rawPayload={order.rawPayload} />
+        <RawPayloadSection orderId={order.id} fetchedAt={order.rawPayloadFetchedAt} />
       </div>
     </>
   );

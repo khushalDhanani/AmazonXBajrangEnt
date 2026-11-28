@@ -104,7 +104,8 @@ export type OrderDetail = typeof orders.$inferSelect & {
   proceedsLines: (typeof orderProceedsLines.$inferSelect)[];
   packages: (typeof orderPackages.$inferSelect)[];
   /** The most recently saved SP-API payload for this order (buyer data already removed). */
-  rawPayload: { payload: unknown; fetchedAt: Date } | null;
+  /** When the stored raw payload was fetched; the JSON itself loads via `getOrderRawPayload`. */
+  rawPayloadFetchedAt: Date | null;
   returns: (typeof orderReturns.$inferSelect)[];
   displayStatus: string | null;
 };
@@ -401,6 +402,46 @@ export async function listOrderMarketplaces(
   return rows.flatMap((row) => (row.marketplaceId ? [row.marketplaceId] : []));
 }
 
+/** Matches an order's stored Orders API payloads (never a Finances or report payload). */
+function orderRawPayloadWhere(sellerAccountId: string, amazonOrderId: string) {
+  return and(
+    eq(rawPayloads.sellerAccountId, sellerAccountId),
+    eq(rawPayloads.source, "orders_v2026_01_01"),
+    eq(rawPayloads.externalId, amazonOrderId),
+  );
+}
+
+/** Newest payload first. */
+const RAW_PAYLOAD_NEWEST_FIRST = [
+  desc(rawPayloads.fetchedAt),
+  desc(rawPayloads.updatedAt),
+  desc(rawPayloads.id),
+] as const;
+
+/**
+ * The newest PII-redacted Orders API payload for an order of the seller account, or null when the
+ * order does not exist there or has no stored payload.
+ */
+export async function getOrderRawPayload(
+  db: Database,
+  orderId: string,
+  sellerAccountId: string,
+): Promise<{ payload: unknown; fetchedAt: Date } | null> {
+  const [order] = await db
+    .select({ amazonOrderId: orders.amazonOrderId })
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.sellerAccountId, sellerAccountId)))
+    .limit(1);
+  if (!order) return null;
+  const [raw] = await db
+    .select({ payload: rawPayloads.payload, fetchedAt: rawPayloads.fetchedAt })
+    .from(rawPayloads)
+    .where(orderRawPayloadWhere(sellerAccountId, order.amazonOrderId))
+    .orderBy(...RAW_PAYLOAD_NEWEST_FIRST)
+    .limit(1);
+  return raw ?? null;
+}
+
 /**
  * Loads one order with its items, proceeds lines and packages, or null if it does not exist
  * or belongs to a different seller account.
@@ -419,7 +460,7 @@ export async function getOrderDetail(
     return null;
   }
 
-  const [items, proceedsLines, packages] = await Promise.all([
+  const [items, proceedsLines, packages, returns, [raw]] = await Promise.all([
     db
       .select()
       .from(orderItems)
@@ -440,38 +481,30 @@ export async function getOrderDetail(
       .from(orderPackages)
       .where(eq(orderPackages.orderId, orderId))
       .orderBy(asc(orderPackages.packageReferenceId)),
+    db
+      .select()
+      .from(orderReturns)
+      .where(
+        and(
+          eq(orderReturns.sellerAccountId, order.sellerAccountId),
+          eq(orderReturns.amazonOrderId, order.amazonOrderId),
+        ),
+      )
+      .orderBy(sql`${orderReturns.returnDate} asc nulls last`, asc(orderReturns.sku)),
+    db
+      .select({ fetchedAt: rawPayloads.fetchedAt })
+      .from(rawPayloads)
+      .where(orderRawPayloadWhere(order.sellerAccountId, order.amazonOrderId))
+      .orderBy(...RAW_PAYLOAD_NEWEST_FIRST)
+      .limit(1),
   ]);
-
-  const returns = await db
-    .select()
-    .from(orderReturns)
-    .where(
-      and(
-        eq(orderReturns.sellerAccountId, order.sellerAccountId),
-        eq(orderReturns.amazonOrderId, order.amazonOrderId),
-      ),
-    )
-    .orderBy(sql`${orderReturns.returnDate} asc nulls last`, asc(orderReturns.sku));
-
-  const [raw] = await db
-    .select({ payload: rawPayloads.payload, fetchedAt: rawPayloads.fetchedAt })
-    .from(rawPayloads)
-    .where(
-      and(
-        eq(rawPayloads.sellerAccountId, order.sellerAccountId),
-        eq(rawPayloads.source, "orders_v2026_01_01"),
-        eq(rawPayloads.externalId, order.amazonOrderId),
-      ),
-    )
-    .orderBy(desc(rawPayloads.fetchedAt), desc(rawPayloads.updatedAt), desc(rawPayloads.id))
-    .limit(1);
 
   return {
     ...order,
     items,
     proceedsLines,
     packages,
-    rawPayload: raw ?? null,
+    rawPayloadFetchedAt: raw?.fetchedAt ?? null,
     returns,
   };
 }

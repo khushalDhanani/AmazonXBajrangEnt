@@ -36,9 +36,11 @@ function LineTree({
 }
 
 function Difference({ value, currency }: { value: bigint | null; currency: string }) {
+  const mismatch = value !== null && value !== 0n;
   return (
-    <span className={value !== null && value !== 0n ? "font-semibold text-status-danger-fg" : ""}>
+    <span className={mismatch ? "font-semibold text-status-danger-fg" : ""}>
       {formatStoredAmount(value, currency)}
+      {mismatch ? " (does not match)" : ""}
     </span>
   );
 }

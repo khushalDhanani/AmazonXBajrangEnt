@@ -22,6 +22,8 @@ type GstModeInput = "inclusive" | "exclusive";
 /** One Orders API item (or a Finances-only product), compared with the Finances ProductContext. */
 export interface OrderCostsPanelItem {
   key: string;
+  /** False for a later item with the same SKU: costs are saved per SKU, so one form edits them. */
+  editsCosts: boolean;
   orderSku: string | null;
   orderAsin: string | null;
   financeSku: string | null;
@@ -130,14 +132,16 @@ function ItemCosts({
         </div>
       </dl>
       {flagged ? (
-        <p role="alert" className="text-caption font-medium text-status-danger-fg">
-          {item.issue}
-        </p>
+        <p className="text-caption font-medium text-status-danger-fg">{item.issue}</p>
       ) : null}
 
       {sku === null ? (
         <p className="text-caption text-muted-foreground">
           No Orders API SKU, so costs cannot be entered for this item.
+        </p>
+      ) : !item.editsCosts ? (
+        <p className="text-caption text-muted-foreground">
+          Costs for {sku} are entered above: they are saved once per SKU.
         </p>
       ) : (
         <div className="space-y-2">
@@ -186,7 +190,7 @@ function ItemCosts({
                 GST mode
               </label>
               <Select
-                value={draft.gstMode ?? undefined}
+                value={draft.gstMode ?? ""}
                 onValueChange={(value) =>
                   setDraft((d) => ({ ...d, gstMode: value as GstModeInput }))
                 }
@@ -331,7 +335,12 @@ export function OrderCostsPanel({
         ) : (
           <ul className="space-y-3">
             {items.map((item) => (
-              <ItemCosts key={item.key} item={item} sellerAccountId={sellerAccountId} />
+              <ItemCosts
+                // Saved values changing elsewhere (another form, the SKU Costs page) reset the form.
+                key={`${item.key}|${item.cogsInput}|${item.packingInput}|${item.gstRateInput}|${item.gstMode ?? ""}`}
+                item={item}
+                sellerAccountId={sellerAccountId}
+              />
             ))}
           </ul>
         )}

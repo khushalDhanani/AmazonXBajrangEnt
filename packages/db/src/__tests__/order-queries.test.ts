@@ -8,6 +8,7 @@ import {
   getDashboardSummary,
   getOrderCostTreatment,
   getOrderDetail,
+  getOrderRawPayload,
   getOrderFinanceDetail,
   InvalidOrderCursorError,
   listFinanceOrders,
@@ -319,7 +320,8 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     const { rows } = await listOrders(db, { limit: 100, search: fixture.orderId });
     const orderId = rows[0]?.id ?? "";
 
-    expect((await getOrderDetail(db, orderId, account.id))?.rawPayload).toBeNull();
+    expect((await getOrderDetail(db, orderId, account.id))?.rawPayloadFetchedAt).toBeNull();
+    expect(await getOrderRawPayload(db, orderId, account.id)).toBeNull();
     const versionA: Order = { ...structuredClone(fixture), programs: ["PRIME"] };
     const versionB: Order = { ...structuredClone(fixture), programs: ["AMAZON_BUSINESS"] };
 
@@ -354,11 +356,13 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     });
 
     const detail = await getOrderDetail(db, orderId, account.id);
-    expect(detail?.rawPayload?.payload).toMatchObject({
+    expect(detail?.rawPayloadFetchedAt).toEqual(new Date("2026-11-27T12:00:00.000Z"));
+    const raw = await getOrderRawPayload(db, orderId, account.id);
+    expect(raw?.payload).toMatchObject({
       orderId: fixture.orderId,
       programs: ["PRIME"],
     });
-    expect(detail?.rawPayload?.fetchedAt).toEqual(new Date("2026-11-27T12:00:00.000Z"));
+    expect(raw?.fetchedAt).toEqual(new Date("2026-11-27T12:00:00.000Z"));
   });
 
   it("isolates orders, marketplaces, order details, sync status, dashboard, finance, and SKU catalog per seller account", async () => {
@@ -399,7 +403,11 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       orderA.orderId,
     );
     expect(await getOrderDetail(db, savedB.orderId, storeA.id)).toBeNull();
-    expect((await getOrderDetail(db, savedB.orderId, storeB.id))?.rawPayload).not.toBeNull();
+    expect(
+      (await getOrderDetail(db, savedB.orderId, storeB.id))?.rawPayloadFetchedAt,
+    ).not.toBeNull();
+    expect(await getOrderRawPayload(db, savedB.orderId, storeB.id)).not.toBeNull();
+    expect(await getOrderRawPayload(db, savedB.orderId, storeA.id)).toBeNull();
 
     expect((await listOrdersSyncStatus(db, storeA.id)).map((s) => s.sellerAccountId)).toEqual([
       storeA.id,

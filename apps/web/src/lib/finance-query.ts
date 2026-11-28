@@ -31,6 +31,7 @@ export const PROFIT_UNAVAILABLE_LABELS: Record<ProfitUnavailableReason, string> 
   pending: "Pending finances",
   deferred: "Deferred, not yet released",
   finance_unavailable: "Not available",
+  currency_mismatch: "Cost currency differs from order",
   not_applicable: "Not applicable",
 };
 

@@ -48,10 +48,16 @@ test.describe("order detail (synthetic test fixtures)", () => {
     const main = page.getByRole("main");
 
     await expect(main).toContainText("never requests buyer or recipient data");
+    await expect(page).toHaveTitle(/^Order 408-1000002-2222222 · /);
 
+    // The JSON is not in the page HTML; it loads when the box is opened.
     const json = main.locator("pre");
-    await expect(json).toBeHidden();
-    await main.getByText(/^Show raw JSON/).click();
+    await expect(json).toHaveCount(0);
+    expect(await page.content()).not.toContain('"salesChannel"');
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/raw-payload") && res.status() === 200),
+      main.getByText(/^Show raw JSON/).click(),
+    ]);
     await expect(json).toBeVisible();
     await expect(json).toContainText('"orderId": "408-1000002-2222222"');
     await expect(json).not.toContainText('"buyer"');

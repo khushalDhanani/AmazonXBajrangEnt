@@ -43,7 +43,8 @@ export interface OrderFinanceSummary {
  * order item has no SKU or quantity, the Orders API and Finances API SKU/ASIN disagree or one is
  * missing, a returned order has no recovered/lost mark, Finances transactions are pending (none
  * synced) or deferred (not yet released), the transactions could not be summarised in one
- * currency, or the order is cancelled with no transactions.
+ * currency, the saved cost is in a different currency than the order, or the order is cancelled
+ * with no transactions.
  */
 export type ProfitUnavailableReason =
   | "cogs_not_set"
@@ -56,12 +57,15 @@ export type ProfitUnavailableReason =
   | "pending"
   | "deferred"
   | "finance_unavailable"
+  | "currency_mismatch"
   | "not_applicable";
 
 export type GstMode = "inclusive" | "exclusive";
 export type ReturnCostTreatment = "recovered" | "lost";
 
 export interface OrderCostItemInput {
+  /** The stored order item's ID, carried into its ProductCheck. */
+  orderItemId?: string;
   sku: string | null;
   asin: string | null;
   quantityOrdered: number | null;
@@ -74,6 +78,8 @@ export type SkuCostLookup = Pick<
 
 /** One Orders API item compared with the Finances API ProductContext. `issue` null = agree. */
 export interface ProductCheck {
+  /** The Orders API item this check is for; null for a Finances-only product. */
+  orderItemId: string | null;
   orderSku: string | null;
   orderAsin: string | null;
   financeSku: string | null;
@@ -283,7 +289,7 @@ export function summarizeTransactionBreakdowns(
       if (root.currency !== currency) {
         return {
           status,
-          transactionCount: transactions.length,
+          transactionCount: activeTransactions.length,
           currency: null,
           productChargesMinor: null,
           taxMinor: null,
@@ -376,6 +382,7 @@ const COST_REASONS: readonly ProfitUnavailableReason[] = [
   "packing_not_set",
   "gst_rate_not_set",
   "gst_mode_not_set",
+  "currency_mismatch",
   "finance_unavailable",
 ];
 
@@ -396,8 +403,10 @@ function compareProducts(
   const checks: ProductCheck[] = items.map((item) => {
     const orderSku = item.sku?.trim() || null;
     const orderAsin = item.asin?.trim() || null;
+    const orderItemId = item.orderItemId ?? null;
     if (active.length === 0) {
       return {
+        orderItemId,
         orderSku,
         orderAsin,
         financeSku: null,
@@ -413,6 +422,7 @@ function compareProducts(
       financeProducts.find((p) => orderAsin !== null && p.asin === orderAsin);
     if (!match) {
       return {
+        orderItemId,
         orderSku,
         orderAsin,
         financeSku: null,
@@ -433,6 +443,7 @@ function compareProducts(
       issues.push("ASIN differs");
     }
     return {
+      orderItemId,
       orderSku,
       orderAsin,
       financeSku: match.sku,
@@ -443,6 +454,7 @@ function compareProducts(
   for (const product of financeProducts) {
     if (matched.has(product)) continue;
     checks.push({
+      orderItemId: null,
       orderSku: null,
       orderAsin: null,
       financeSku: product.sku,
@@ -563,7 +575,7 @@ export function computeOrderProfit(input: {
       : sku === null || quantity === null
         ? "missing_item_data"
         : cost && !usableCost
-          ? "finance_unavailable"
+          ? "currency_mismatch"
           : usableCost?.cogsMinor == null
             ? "cogs_not_set"
             : usableCost.packagingMinor === null
@@ -793,9 +805,9 @@ export async function getOrderFinanceDetail(
   items: readonly OrderCostItemInput[],
   fulfillmentStatus: string | null,
 ): Promise<OrderFinanceDetail> {
-  const transactions = await listOrderFinTransactions(db, sellerAccountId, amazonOrderId);
   const skus = [...new Set(items.map((item) => item.sku?.trim()).filter((s): s is string => !!s))];
-  const [costRows, returnTreatment, reportedReturns] = await Promise.all([
+  const [transactions, costRows, returnTreatment, reportedReturns] = await Promise.all([
+    listOrderFinTransactions(db, sellerAccountId, amazonOrderId),
     skus.length > 0
       ? db
           .select()

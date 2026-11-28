@@ -79,7 +79,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     const panel = main.getByRole("complementary", { name: "Items and your costs" });
     await expect(panel).toContainText("KURTI-RD-L");
     await expect(panel).toContainText("ASIN (Finances API)");
-    await expect(panel.getByRole("alert").first()).toContainText("ASIN missing in Finances");
+    await expect(panel.getByText("ASIN missing in Finances").first()).toBeVisible();
 
     // Returned order: costs count only once the seller marks them.
     await expect(panel).toContainText("Not marked. Profit is not calculated until you mark it.");
@@ -129,9 +129,9 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(main).toContainText("No financial transactions posted yet");
 
     const panel = main.getByRole("complementary", { name: "Items and your costs" });
-    await expect(panel.getByRole("alert").first()).toContainText(
-      "No Finances transactions synced yet",
-    );
+    await expect(panel.getByText("No Finances transactions synced yet").first()).toBeVisible();
+    // Static item flags are plain text, not alerts announced on page load.
+    await expect(panel.getByRole("alert")).toHaveCount(0);
     await expect(panel).toContainText("COGS not set");
     await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("");
     await expect(panel.getByLabel("GST % for KURTI-BL-M")).toHaveValue("");

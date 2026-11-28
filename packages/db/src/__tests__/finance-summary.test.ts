@@ -569,6 +569,63 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     );
   });
 
+  it("labels a saved cost in another currency as a currency mismatch", () => {
+    const usdCosts = costs();
+    const skuA = usdCosts.get("SKU-A");
+    if (!skuA) throw new Error("expected SKU-A cost");
+    usdCosts.set("SKU-A", { ...skuA, currency: "USD" });
+    const profit = profitFor([sale(), fee()], usdCosts);
+    expect(profit.skus[0]).toMatchObject({
+      sku: "SKU-A",
+      reason: "currency_mismatch",
+      cogsMinor: null,
+      profitMinor: null,
+    });
+    expect(profit.skus[1]?.reason).toBeNull();
+    expect(profit.reason).toBe("currency_mismatch");
+    expect(profit.totalProfitMinor).toBeNull();
+  });
+
+  it("carries each Orders API item's ID into its product check", () => {
+    const withIds = items.map((item, index) => ({ ...item, orderItemId: `item-${index}` }));
+    const onlyFinance = tx("extra", "Shipment", "RELEASED", 0n, [
+      line("extra", "items/0/ProductCharges", 0n, { sku: "SKU-Z", asin: "B0TESTZ0001" }),
+    ]);
+    const profit = profitFor([sale(), onlyFinance], costs(), null, withIds);
+    expect(profit.productChecks.map((c) => c.orderItemId)).toEqual([
+      "item-0",
+      "item-1",
+      "item-2",
+      null,
+    ]);
+    expect(profit.productChecks.at(-1)?.financeSku).toBe("SKU-Z");
+  });
+
+  it("counts only active transactions when the lines are in more than one currency", () => {
+    const released = {
+      ...sale(),
+      id: "sale-rel",
+      transactionId: "TX-TEST-sale-rel",
+      breakdownLines: [
+        line("sale-rel", "items/0/ProductCharges", 70000n, A),
+        { ...line("sale-rel", "items/1/ProductCharges", 30000n, B), currency: "USD" },
+      ],
+    };
+    const deferred: FinTransactionWithBreakdowns = {
+      ...sale("DEFERRED_RELEASED"),
+      relatedIdentifiers: [
+        {
+          relatedIdentifierName: "RELEASE_TRANSACTION_ID",
+          relatedIdentifierValue: "TX-TEST-sale-rel",
+        },
+      ],
+    };
+    const summary = summarizeTransactionBreakdowns([deferred, released]);
+    expect(summary.currency).toBeNull();
+    expect(summary.netSettlementMinor).toBeNull();
+    expect(summary.transactionCount).toBe(1);
+  });
+
   it("derives no profit from deferred or missing finances", () => {
     const deferred = profitFor([sale("DEFERRED")]);
     expect(deferred.skus[0]).toMatchObject({
