@@ -1,5 +1,5 @@
 import type { Order, ProceedsBreakdown } from "@amazonxbaj/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { toMinorUnits } from "./money.ts";
 import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.ts";
@@ -403,6 +403,7 @@ export async function saveOrder(
     const proceedsToUpsert: ProceedsLineRow[] = [
       ...collectBreakdownLines(order.proceeds?.breakdowns, null),
     ];
+    const keptItemIds: string[] = [];
 
     for (const item of order.orderItems) {
       const unitPrice = item.product?.price?.unitPrice;
@@ -454,11 +455,13 @@ export async function saveOrder(
         throw new Error(`Failed to upsert order item ${item.orderItemId}`);
       }
 
+      keptItemIds.push(savedItem.id);
       proceedsToUpsert.push(...collectBreakdownLines(item.proceeds?.breakdowns, savedItem.id));
     }
 
+    const keptProceedsLineIds: string[] = [];
     for (const line of proceedsToUpsert) {
-      await tx
+      const [savedLine] = await tx
         .insert(orderProceedsLines)
         .values({
           sellerAccountId,
@@ -481,11 +484,18 @@ export async function saveOrder(
             currency: line.currency,
             updatedAt: now,
           },
-        });
+        })
+        .returning({ id: orderProceedsLines.id });
+
+      if (!savedLine) {
+        throw new Error(`Failed to upsert proceeds line ${line.type} for order ${order.orderId}`);
+      }
+      keptProceedsLineIds.push(savedLine.id);
     }
 
+    const keptPackageIds: string[] = [];
     for (const pkg of order.packages ?? []) {
-      await tx
+      const [savedPackage] = await tx
         .insert(orderPackages)
         .values({
           sellerAccountId,
@@ -511,8 +521,46 @@ export async function saveOrder(
             shipTime: parseTimestamp(pkg.shipTime),
             updatedAt: now,
           },
-        });
+        })
+        .returning({ id: orderPackages.id });
+
+      if (!savedPackage) {
+        throw new Error(
+          `Failed to upsert package ${pkg.packageReferenceId} for order ${order.orderId}`,
+        );
+      }
+      keptPackageIds.push(savedPackage.id);
     }
+
+    await tx
+      .delete(orderProceedsLines)
+      .where(
+        keptProceedsLineIds.length === 0
+          ? eq(orderProceedsLines.orderId, savedOrder.id)
+          : and(
+              eq(orderProceedsLines.orderId, savedOrder.id),
+              notInArray(orderProceedsLines.id, keptProceedsLineIds),
+            ),
+      );
+
+    await tx
+      .delete(orderItems)
+      .where(
+        keptItemIds.length === 0
+          ? eq(orderItems.orderId, savedOrder.id)
+          : and(eq(orderItems.orderId, savedOrder.id), notInArray(orderItems.id, keptItemIds)),
+      );
+
+    await tx
+      .delete(orderPackages)
+      .where(
+        keptPackageIds.length === 0
+          ? eq(orderPackages.orderId, savedOrder.id)
+          : and(
+              eq(orderPackages.orderId, savedOrder.id),
+              notInArray(orderPackages.id, keptPackageIds),
+            ),
+      );
 
     return {
       saved: true,

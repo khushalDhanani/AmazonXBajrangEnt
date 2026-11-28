@@ -543,4 +543,194 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
       } as unknown as Order),
     ).rejects.toThrow(/invalid programs/);
   });
+
+  it("removes disappeared items, proceeds lines, and packages on newer order updates", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db } = testDb;
+
+    const initialOrder: Order = {
+      orderId: "408-9990001-0000001",
+      createdTime: "2026-11-20T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-20T09:00:00.000Z",
+      salesChannel: {
+        channelName: "Amazon.in",
+        marketplaceId: "A21TJRUUN4KGV",
+      },
+      fulfillment: {
+        fulfillmentStatus: "SHIPPED",
+        fulfilledBy: "MERCHANT",
+      },
+      proceeds: {
+        grandTotal: { amount: "1000.00", currencyCode: "INR" },
+        breakdowns: [
+          { type: "ITEM", monetaryAmount: { amount: "900.00", currencyCode: "INR" } },
+          {
+            type: "TAX",
+            subtype: "GST",
+            monetaryAmount: { amount: "100.00", currencyCode: "INR" },
+          },
+        ],
+      },
+      orderItems: [
+        {
+          orderItemId: "item-keep",
+          quantityOrdered: 1,
+          product: { asin: "B0KEEP0001", sellerSku: "SKU-KEEP" },
+          proceeds: {
+            breakdowns: [
+              { type: "ITEM", monetaryAmount: { amount: "500.00", currencyCode: "INR" } },
+              {
+                type: "SHIPPING",
+                monetaryAmount: { amount: "50.00", currencyCode: "INR" },
+              },
+            ],
+          },
+        },
+        {
+          orderItemId: "item-drop",
+          quantityOrdered: 1,
+          product: { asin: "B0DROP0001", sellerSku: "SKU-DROP" },
+          proceeds: {
+            breakdowns: [
+              { type: "ITEM", monetaryAmount: { amount: "450.00", currencyCode: "INR" } },
+            ],
+          },
+        },
+      ],
+      packages: [
+        {
+          packageReferenceId: "pkg-keep",
+          packageStatus: { status: "DELIVERED" },
+        },
+        {
+          packageReferenceId: "pkg-drop",
+          packageStatus: { status: "IN_TRANSIT" },
+        },
+      ],
+    };
+
+    const firstSave = await saveOrder(db, sellerAccountId, initialOrder);
+    expect(firstSave.saved).toBe(true);
+
+    // Partial update: drop one item, one order-level proceeds line, one item proceeds line, and one package.
+    const trimmedOrder: Order = {
+      ...initialOrder,
+      lastUpdatedTime: "2026-11-20T10:00:00.000Z",
+      proceeds: {
+        grandTotal: { amount: "500.00", currencyCode: "INR" },
+        breakdowns: [{ type: "ITEM", monetaryAmount: { amount: "500.00", currencyCode: "INR" } }],
+      },
+      orderItems: [
+        {
+          orderItemId: "item-keep",
+          quantityOrdered: 1,
+          product: { asin: "B0KEEP0001", sellerSku: "SKU-KEEP" },
+          proceeds: {
+            breakdowns: [
+              { type: "ITEM", monetaryAmount: { amount: "500.00", currencyCode: "INR" } },
+            ],
+          },
+        },
+      ],
+      packages: [
+        {
+          packageReferenceId: "pkg-keep",
+          packageStatus: { status: "DELIVERED" },
+        },
+      ],
+    };
+
+    const secondSave = await saveOrder(db, sellerAccountId, trimmedOrder);
+    expect(secondSave.saved).toBe(true);
+
+    const remainingItems = await db
+      .select({ amazonOrderItemId: orderItems.amazonOrderItemId })
+      .from(orderItems)
+      .where(eq(orderItems.orderId, firstSave.orderId));
+    expect(remainingItems.map((row) => row.amazonOrderItemId)).toEqual(["item-keep"]);
+
+    const remainingProceeds = await db
+      .select({
+        orderItemId: orderProceedsLines.orderItemId,
+        type: orderProceedsLines.type,
+        subtype: orderProceedsLines.subtype,
+      })
+      .from(orderProceedsLines)
+      .where(eq(orderProceedsLines.orderId, firstSave.orderId));
+    expect(remainingProceeds).toHaveLength(2);
+    expect(remainingProceeds.map((row) => row.type)).toEqual(["ITEM", "ITEM"]);
+
+    const remainingPackages = await db
+      .select({
+        packageReferenceId: orderPackages.packageReferenceId,
+        status: orderPackages.status,
+      })
+      .from(orderPackages)
+      .where(eq(orderPackages.orderId, firstSave.orderId));
+    expect(remainingPackages).toEqual([{ packageReferenceId: "pkg-keep", status: "DELIVERED" }]);
+
+    const siblingOrder: Order = {
+      ...initialOrder,
+      orderId: "408-9990002-0000002",
+    };
+    const siblingSave = await saveOrder(db, sellerAccountId, siblingOrder);
+    expect(siblingSave.saved).toBe(true);
+
+    // Out-of-order older update must not overwrite or delete current child rows.
+    const olderUpdate: Order = {
+      ...initialOrder,
+      lastUpdatedTime: "2026-11-20T09:30:00.000Z",
+      orderItems: [],
+      packages: undefined,
+    };
+    const staleResult = await saveOrder(db, sellerAccountId, olderUpdate);
+    expect(staleResult).toEqual({
+      saved: false,
+      orderId: firstSave.orderId,
+      skippedReason: "older_update",
+    });
+
+    // Empty children update: drop all items, proceeds, and packages for first order only.
+    const emptiedOrder: Order = {
+      ...trimmedOrder,
+      lastUpdatedTime: "2026-11-20T11:00:00.000Z",
+      proceeds: undefined,
+      orderItems: [],
+      packages: undefined,
+    };
+
+    const thirdSave = await saveOrder(db, sellerAccountId, emptiedOrder);
+    expect(thirdSave.saved).toBe(true);
+
+    const itemsAfterClear = await db
+      .select({ total: count() })
+      .from(orderItems)
+      .where(eq(orderItems.orderId, firstSave.orderId));
+    const proceedsAfterClear = await db
+      .select({ total: count() })
+      .from(orderProceedsLines)
+      .where(eq(orderProceedsLines.orderId, firstSave.orderId));
+    const packagesAfterClear = await db
+      .select({ total: count() })
+      .from(orderPackages)
+      .where(eq(orderPackages.orderId, firstSave.orderId));
+
+    expect(itemsAfterClear[0]?.total).toBe(0);
+    expect(proceedsAfterClear[0]?.total).toBe(0);
+    expect(packagesAfterClear[0]?.total).toBe(0);
+
+    const siblingItems = await db
+      .select({ total: count() })
+      .from(orderItems)
+      .where(eq(orderItems.orderId, siblingSave.orderId));
+    const siblingPackages = await db
+      .select({ total: count() })
+      .from(orderPackages)
+      .where(eq(orderPackages.orderId, siblingSave.orderId));
+    expect(siblingItems[0]?.total).toBe(2);
+    expect(siblingPackages[0]?.total).toBe(2);
+  });
 });
