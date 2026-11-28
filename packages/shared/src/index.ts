@@ -6,7 +6,7 @@ export interface HealthResponse {
 
 export { IST_OFFSET, IST_OFFSET_MS, istDayStart, parseIstDay } from "./ist.ts";
 
-export { ORDERS_RAW_PAYLOAD_SOURCE } from "./orders.js";
+export { ORDERS_RAW_PAYLOAD_SOURCE } from "./orders.ts";
 export type {
   FulfillmentStatus,
   Money,
