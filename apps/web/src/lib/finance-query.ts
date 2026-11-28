@@ -3,7 +3,8 @@ import type {
   FinanceOrdersQuery,
   ProfitUnavailableReason,
 } from "@amazonxbaj/db";
-import { DEFAULT_PAGE_SIZE, istDayStart, PAGE_SIZES } from "@/lib/orders-query";
+import { istDayStart } from "@amazonxbaj/shared";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from "@/lib/orders-query";
 export {
   formatGstRateInput,
   formatPaiseInput,

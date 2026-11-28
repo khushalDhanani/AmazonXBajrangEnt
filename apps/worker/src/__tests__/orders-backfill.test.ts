@@ -8,6 +8,7 @@ import {
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import type { Order, SearchOrdersResponse } from "@amazonxbaj/shared";
+import { parseIstDay } from "@amazonxbaj/shared";
 import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import {
   createSpApiLogger,
@@ -24,7 +25,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   assertBackfillDatabaseAllowed,
   istDayRange,
-  parseIstDay,
   planBackfill,
   runBackfill,
   snapshotState,

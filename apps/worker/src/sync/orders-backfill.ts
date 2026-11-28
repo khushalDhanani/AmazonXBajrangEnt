@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
-import { saveFinTransactions, saveOrder, saveRawPayload, type Database } from "@amazonxbaj/db";
-import type { Order } from "@amazonxbaj/shared";
+import {
+  saveFinTransactions,
+  saveOrder,
+  saveOrders,
+  saveRawPayload,
+  type Database,
+  type SaveOrdersItemResult,
+} from "@amazonxbaj/db";
+import { parseIstDay, type Order } from "@amazonxbaj/shared";
 import {
   MFN_RETURNS_MAX_RANGE_DAYS,
   RETURNS_REPORT_TYPES,
@@ -19,7 +26,6 @@ import {
 import { reportWindows, saveReturnsReportRows } from "./returns-sync.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const IST_OFFSET = "+05:30";
 /** searchOrders reference: createdBefore must be at least 2 minutes before the request time. */
 const CREATED_BEFORE_MIN_AGE_MS = 2 * 60 * 1000;
 /** Follow pagination to the end; an integer is required by searchAllOrderPages. */
@@ -52,19 +58,6 @@ export interface BackfillPlan {
   returnsWindows: DateRange[];
   /** Human-readable lines: which Amazon calls the run would make. */
   calls: string[];
-}
-
-/** Parses YYYY-MM-DD as a calendar day in Asia/Kolkata; rejects impossible dates. */
-export function parseIstDay(value: string): Date {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new Error(`Invalid date "${value}": expected YYYY-MM-DD`);
-  }
-  const date = new Date(`${value}T00:00:00${IST_OFFSET}`);
-  const roundTrip = new Date(date.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
-  if (Number.isNaN(date.getTime()) || roundTrip !== value) {
-    throw new Error(`Invalid date "${value}"`);
-  }
-  return date;
 }
 
 /**
@@ -250,35 +243,54 @@ export async function runBackfill(
   };
   const savedOrderIds = new Set<string>();
 
-  const saveOne = async (order: Order, requestId?: string | null): Promise<void> => {
-    result.orders.found += 1;
+  const recordSavedOutcome = (order: Order, saved: SaveOrdersItemResult): void => {
+    if (saved.created) result.orders.saved += 1;
+    else if (saved.rawPayload?.inserted && saved.saved) result.orders.updated += 1;
+    else result.orders.unchanged += 1;
+    savedOrderIds.add(order.orderId);
+  };
+
+  const saveBatch = async (batch: readonly Order[], requestId?: string | null): Promise<void> => {
+    if (batch.length === 0) return;
+    result.orders.found += batch.length;
     try {
-      const raw = await saveRawPayload(db, {
-        sellerAccountId: accountId,
-        source: ORDERS_RAW_PAYLOAD_SOURCE,
-        externalId: order.orderId,
-        requestId: requestId ?? null,
-        payload: order,
-      });
-      const saved = await saveOrder(db, accountId, order);
-      if (saved.created) result.orders.saved += 1;
-      else if (raw.inserted && saved.saved) result.orders.updated += 1;
-      else result.orders.unchanged += 1;
-      savedOrderIds.add(order.orderId);
-    } catch (error: unknown) {
-      result.orders.failed += 1;
-      fail(`order ${order.orderId} failed to save: ${errorMessage(error)}`);
+      const savedRows = await saveOrders(
+        db,
+        accountId,
+        batch.map((order) => ({ order, requestId: requestId ?? null })),
+        { rawPayloadSource: ORDERS_RAW_PAYLOAD_SOURCE },
+      );
+      for (let i = 0; i < batch.length; i += 1) {
+        const order = batch[i];
+        const saved = savedRows[i];
+        if (!order || !saved) continue;
+        recordSavedOutcome(order, saved);
+      }
+      return;
+    } catch {
+      // Fall back per order so one bad payload does not drop valid orders on the same page.
+    }
+    for (const order of batch) {
+      try {
+        const saved = await saveOrder(db, accountId, order, {
+          rawPayload: { source: ORDERS_RAW_PAYLOAD_SOURCE, requestId: requestId ?? null },
+        });
+        recordSavedOutcome(order, saved);
+      } catch (error: unknown) {
+        result.orders.failed += 1;
+        fail(`order ${order.orderId} failed to save: ${errorMessage(error)}`);
+      }
     }
   };
 
   try {
     if (options.target.kind === "order") {
       try {
-        await saveOne(
+        await saveBatch([
           await client.getOrder(options.target.orderId, {
             includedData: [...ORDERS_INCLUDED_DATA],
           }),
-        );
+        ]);
       } catch (error: unknown) {
         if (error instanceof SpApiAuthError) throw error;
         fail(`getOrder ${options.target.orderId} failed: ${errorMessage(error)}`);
@@ -298,7 +310,7 @@ export async function runBackfill(
             maxPages: UNLIMITED_PAGES,
           })) {
             pages += 1;
-            for (const order of page.orders) await saveOne(order, page.requestId);
+            await saveBatch(page.orders, page.requestId);
           }
         } catch (error: unknown) {
           if (error instanceof SpApiAuthError) throw error;

@@ -1,15 +1,42 @@
 import type { Order, ProceedsBreakdown } from "@amazonxbaj/shared";
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { refreshOrderDisplayStatus } from "./display-status.ts";
 import { toMinorUnits } from "./money.ts";
+import { saveRawPayloads, type SaveRawPayloadResult } from "./redact.ts";
 import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.ts";
+
+const BATCH_CHUNK_SIZE = 500;
 
 export interface SaveOrderResult {
   saved: boolean;
   created: boolean;
   orderId: string;
   skippedReason?: "older_update";
+}
+
+export interface SaveOrderOptions {
+  /** Also persist the PII-redacted raw payload inside the same transaction. */
+  rawPayload?: {
+    source: string;
+    requestId?: string | null;
+    fetchedAt?: Date;
+  };
+}
+
+export interface SaveOrdersInputItem {
+  order: Order;
+  requestId?: string | null;
+  fetchedAt?: Date;
+}
+
+export interface SaveOrdersOptions {
+  /** Persist PII-redacted raw payloads inside the same transaction under this source. */
+  rawPayloadSource?: string;
+}
+
+export interface SaveOrdersItemResult extends SaveOrderResult {
+  rawPayload?: SaveRawPayloadResult;
 }
 
 interface ProceedsLineRow {
@@ -316,15 +343,72 @@ function assertOrderBoundary(order: unknown): asserts order is Order {
   }
 }
 
-/**
- * Idempotently persists an Order and its items, proceeds lines, and packages in one transaction.
- * Never overwrites a stored order that has a newer last_updated_time.
- */
-export async function saveOrder(
-  db: Database,
-  sellerAccountId: string,
-  order: Order,
-): Promise<SaveOrderResult> {
+type DbTransaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+interface PreparedOrderFields {
+  sellerOrderId: string | null;
+  marketplaceId: string | null;
+  createdTime: Date;
+  lastUpdatedTime: Date;
+  fulfillmentStatus: string | null;
+  fulfilledBy: string | null;
+  serviceLevel: string | null;
+  shipByLatest: Date | null;
+  deliverByLatest: Date | null;
+  programs: string[] | null;
+  grandTotalMinor: bigint | null;
+  currency: string | null;
+}
+
+interface PreparedOrderItem {
+  amazonOrderItemId: string;
+  asin: string | null;
+  sku: string | null;
+  title: string | null;
+  quantityOrdered: number | null;
+  quantityFulfilled: number | null;
+  quantityUnfulfilled: number | null;
+  unitPriceMinor: bigint | null;
+  proceedsTotalMinor: bigint | null;
+  currency: string | null;
+  programs: string[] | null;
+  breakdowns: ProceedsBreakdown[] | undefined;
+}
+
+interface PreparedOrderPackage {
+  packageReferenceId: string;
+  carrier: string | null;
+  trackingNumber: string | null;
+  shippingService: string | null;
+  status: string | null;
+  detailedStatus: string | null;
+  packageCreatedTime: Date | null;
+  shipTime: Date | null;
+}
+
+interface PreparedOrderWrite {
+  amazonOrderId: string;
+  createdTime: Date;
+  lastUpdatedTime: Date;
+  orderFields: PreparedOrderFields;
+  orderProceeds: ProceedsLineRow[];
+  items: PreparedOrderItem[];
+  packages: PreparedOrderPackage[];
+}
+
+function chunkArray<T>(items: readonly T[], size = BATCH_CHUNK_SIZE): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function compareTextAsc(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function prepareOrderWrite(order: Order): PreparedOrderWrite {
   assertOrderBoundary(order);
   const createdTime = parseTimestamp(order.createdTime);
   const lastUpdatedTime = parseTimestamp(order.lastUpdatedTime);
@@ -332,27 +416,53 @@ export async function saveOrder(
     throw new Error(`Order ${order.orderId} is missing valid createdTime or lastUpdatedTime`);
   }
 
-  return db.transaction(async (tx) => {
-    const selectExistingLocked = () =>
-      tx
-        .select({
-          id: orders.id,
-          lastUpdatedTime: orders.lastUpdatedTime,
-        })
-        .from(orders)
-        .where(
-          and(eq(orders.sellerAccountId, sellerAccountId), eq(orders.amazonOrderId, order.orderId)),
-        )
-        .for("update")
-        .limit(1);
+  const grandTotal = order.proceeds?.grandTotal;
+  const grandTotalMinor = grandTotal
+    ? toMinorUnits(grandTotal.amount, grandTotal.currencyCode)
+    : null;
 
-    const grandTotal = order.proceeds?.grandTotal;
-    const grandTotalMinor = grandTotal
-      ? toMinorUnits(grandTotal.amount, grandTotal.currencyCode)
-      : null;
-    const orderCurrency = grandTotal?.currencyCode ?? null;
-    const now = new Date();
-    const orderFields = {
+  const itemsById = new Map<string, PreparedOrderItem>();
+  for (const item of order.orderItems) {
+    const unitPrice = item.product?.price?.unitPrice;
+    const proceedsTotal = item.proceeds?.proceedsTotal;
+    const itemCurrency = unitPrice?.currencyCode ?? proceedsTotal?.currencyCode ?? null;
+    itemsById.set(item.orderItemId, {
+      amazonOrderItemId: item.orderItemId,
+      asin: item.product?.asin ?? null,
+      sku: item.product?.sellerSku ?? null,
+      title: item.product?.title ?? null,
+      quantityOrdered: item.quantityOrdered ?? null,
+      quantityFulfilled: item.fulfillment?.quantityFulfilled ?? null,
+      quantityUnfulfilled: item.fulfillment?.quantityUnfulfilled ?? null,
+      unitPriceMinor: unitPrice ? toMinorUnits(unitPrice.amount, unitPrice.currencyCode) : null,
+      proceedsTotalMinor: proceedsTotal
+        ? toMinorUnits(proceedsTotal.amount, proceedsTotal.currencyCode)
+        : null,
+      currency: itemCurrency,
+      programs: item.programs ?? null,
+      breakdowns: item.proceeds?.breakdowns,
+    });
+  }
+
+  const packagesByRef = new Map<string, PreparedOrderPackage>();
+  for (const pkg of order.packages ?? []) {
+    packagesByRef.set(pkg.packageReferenceId, {
+      packageReferenceId: pkg.packageReferenceId,
+      carrier: pkg.carrier ?? null,
+      trackingNumber: pkg.trackingNumber ?? null,
+      shippingService: pkg.shippingService ?? null,
+      status: pkg.packageStatus?.status ?? null,
+      detailedStatus: pkg.packageStatus?.detailedStatus ?? null,
+      packageCreatedTime: parseTimestamp(pkg.createdTime),
+      shipTime: parseTimestamp(pkg.shipTime),
+    });
+  }
+
+  return {
+    amazonOrderId: order.orderId,
+    createdTime,
+    lastUpdatedTime,
+    orderFields: {
       sellerOrderId: resolveSellerOrderId(order),
       marketplaceId: order.salesChannel.marketplaceId ?? null,
       createdTime,
@@ -364,237 +474,520 @@ export async function saveOrder(
       deliverByLatest: parseTimestamp(order.fulfillment?.deliverByWindow?.latestDateTime),
       programs: order.programs ?? null,
       grandTotalMinor,
-      currency: orderCurrency,
-    };
+      currency: grandTotal?.currencyCode ?? null,
+    },
+    orderProceeds: collectBreakdownLines(order.proceeds?.breakdowns, null),
+    items: [...itemsById.values()],
+    packages: [...packagesByRef.values()],
+  };
+}
 
-    const updateLockedOrder = async (existingRow: { id: string; lastUpdatedTime: Date }) => {
-      if (existingRow.lastUpdatedTime.getTime() > lastUpdatedTime.getTime()) {
-        return {
-          saved: false as const,
-          created: false as const,
+async function lockExistingOrders(
+  tx: DbTransaction,
+  sellerAccountId: string,
+  sortedOrderIds: readonly string[],
+): Promise<Map<string, { id: string; lastUpdatedTime: Date }>> {
+  const existingMap = new Map<string, { id: string; lastUpdatedTime: Date }>();
+  for (const chunk of chunkArray(sortedOrderIds)) {
+    const rows = await tx
+      .select({
+        id: orders.id,
+        amazonOrderId: orders.amazonOrderId,
+        lastUpdatedTime: orders.lastUpdatedTime,
+      })
+      .from(orders)
+      .where(and(eq(orders.sellerAccountId, sellerAccountId), inArray(orders.amazonOrderId, chunk)))
+      .orderBy(asc(orders.amazonOrderId))
+      .for("update");
+    for (const row of rows) {
+      existingMap.set(row.amazonOrderId, { id: row.id, lastUpdatedTime: row.lastUpdatedTime });
+    }
+  }
+  return existingMap;
+}
+
+async function batchUpdateOrderHeaders(
+  tx: DbTransaction,
+  sellerAccountId: string,
+  entries: readonly PreparedOrderWrite[],
+  now: Date,
+): Promise<{ id: string; amazonOrderId: string }[]> {
+  const updated: { id: string; amazonOrderId: string }[] = [];
+  for (const chunk of chunkArray(entries)) {
+    const rows = await tx
+      .insert(orders)
+      .values(
+        chunk.map((entry) => ({
+          sellerAccountId,
+          amazonOrderId: entry.amazonOrderId,
+          ...entry.orderFields,
+          updatedAt: now,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [orders.sellerAccountId, orders.amazonOrderId],
+        set: {
+          sellerOrderId: sql`excluded.seller_order_id`,
+          marketplaceId: sql`excluded.marketplace_id`,
+          createdTime: sql`excluded.created_time`,
+          lastUpdatedTime: sql`excluded.last_updated_time`,
+          fulfillmentStatus: sql`excluded.fulfillment_status`,
+          fulfilledBy: sql`excluded.fulfilled_by`,
+          serviceLevel: sql`excluded.service_level`,
+          shipByLatest: sql`excluded.ship_by_latest`,
+          deliverByLatest: sql`excluded.deliver_by_latest`,
+          programs: sql`excluded.programs`,
+          grandTotalMinor: sql`excluded.grand_total_minor`,
+          currency: sql`excluded.currency`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      })
+      .returning({ id: orders.id, amazonOrderId: orders.amazonOrderId });
+    updated.push(...rows);
+  }
+  return updated;
+}
+
+/**
+ * Idempotently persists a batch of Orders (and optionally their raw payloads) in one transaction
+ * using multi-row upserts for orders, items, proceeds lines, packages, and raw payloads.
+ * Never overwrites a stored order that has a newer `last_updated_time`.
+ */
+export async function saveOrders(
+  db: Database,
+  sellerAccountId: string,
+  items: readonly SaveOrdersInputItem[],
+  options?: SaveOrdersOptions,
+): Promise<SaveOrdersItemResult[]> {
+  if (items.length === 0) return [];
+
+  const preparedByInput = items.map((item) => prepareOrderWrite(item.order));
+
+  // Collapse duplicate amazonOrderIds within one batch so multi-row INSERT ... ON CONFLICT never
+  // affects the same row twice; keep newest lastUpdatedTime (ties: last occurrence).
+  const winnerByOrderId = new Map<string, { winnerIndex: number; prepared: PreparedOrderWrite }>();
+  for (let i = 0; i < preparedByInput.length; i += 1) {
+    const prepared = preparedByInput[i];
+    if (!prepared) continue;
+    const prev = winnerByOrderId.get(prepared.amazonOrderId);
+    if (!prev || prepared.lastUpdatedTime.getTime() > prev.prepared.lastUpdatedTime.getTime()) {
+      winnerByOrderId.set(prepared.amazonOrderId, { winnerIndex: i, prepared });
+    }
+  }
+
+  // Sort deterministically by amazonOrderId so concurrent multi-order transactions acquire row locks
+  // in identical order without deadlocks.
+  const sortedWinners = [...winnerByOrderId.values()].sort((a, b) =>
+    compareTextAsc(a.prepared.amazonOrderId, b.prepared.amazonOrderId),
+  );
+  const rawPayloadSource = options?.rawPayloadSource;
+
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    const rawResults = rawPayloadSource
+      ? await saveRawPayloads(
+          tx,
+          items.map((item) => ({
+            sellerAccountId,
+            source: rawPayloadSource,
+            externalId: item.order.orderId,
+            requestId: item.requestId ?? null,
+            payload: item.order,
+            fetchedAt: item.fetchedAt ?? now,
+          })),
+        )
+      : undefined;
+
+    const existingMap = await lockExistingOrders(
+      tx,
+      sellerAccountId,
+      sortedWinners.map((entry) => entry.prepared.amazonOrderId),
+    );
+
+    const outcomeByOrderId = new Map<string, SaveOrderResult>();
+    const writtenOrders: { orderUuid: string; prepared: PreparedOrderWrite }[] = [];
+    const toUpdate: PreparedOrderWrite[] = [];
+    const toInsert: PreparedOrderWrite[] = [];
+
+    for (const { prepared } of sortedWinners) {
+      const existingRow = existingMap.get(prepared.amazonOrderId);
+      if (!existingRow) {
+        toInsert.push(prepared);
+      } else if (existingRow.lastUpdatedTime.getTime() > prepared.lastUpdatedTime.getTime()) {
+        outcomeByOrderId.set(prepared.amazonOrderId, {
+          saved: false,
+          created: false,
           orderId: existingRow.id,
-          skippedReason: "older_update" as const,
-        };
-      }
-      const [updated] = await tx
-        .update(orders)
-        .set({ ...orderFields, updatedAt: now })
-        .where(eq(orders.id, existingRow.id))
-        .returning({ id: orders.id });
-      if (!updated) {
-        throw new Error(`Failed to update order ${order.orderId}`);
-      }
-      return { saved: true as const, orderId: updated.id };
-    };
-
-    const existing = await selectExistingLocked();
-    let savedOrder: { id: string } | undefined;
-    let created = false;
-
-    if (existing[0]) {
-      const updateResult = await updateLockedOrder(existing[0]);
-      if (!updateResult.saved) {
-        return updateResult;
-      }
-      savedOrder = { id: updateResult.orderId };
-    } else {
-      const [inserted] = await tx
-        .insert(orders)
-        .values({
-          sellerAccountId,
-          amazonOrderId: order.orderId,
-          ...orderFields,
-        })
-        .onConflictDoNothing({
-          target: [orders.sellerAccountId, orders.amazonOrderId],
-        })
-        .returning({ id: orders.id });
-
-      if (inserted) {
-        savedOrder = inserted;
-        created = true;
+          skippedReason: "older_update",
+        });
       } else {
-        // Another transaction committed this order after our initial select.
-        const conflicted = await selectExistingLocked();
-        if (!conflicted[0]) {
-          throw new Error(`Failed to upsert order ${order.orderId}`);
-        }
-        const updateResult = await updateLockedOrder(conflicted[0]);
-        if (!updateResult.saved) {
-          return updateResult;
-        }
-        savedOrder = { id: updateResult.orderId };
+        toUpdate.push(prepared);
       }
     }
 
-    const proceedsToUpsert: ProceedsLineRow[] = [
-      ...collectBreakdownLines(order.proceeds?.breakdowns, null),
-    ];
-    const keptItemIds: string[] = [];
-
-    for (const item of order.orderItems) {
-      const unitPrice = item.product?.price?.unitPrice;
-      const proceedsTotal = item.proceeds?.proceedsTotal;
-      const itemCurrency = unitPrice?.currencyCode ?? proceedsTotal?.currencyCode ?? null;
-
-      const [savedItem] = await tx
-        .insert(orderItems)
-        .values({
-          sellerAccountId,
-          orderId: savedOrder.id,
-          amazonOrderItemId: item.orderItemId,
-          asin: item.product?.asin ?? null,
-          sku: item.product?.sellerSku ?? null,
-          title: item.product?.title ?? null,
-          quantityOrdered: item.quantityOrdered ?? null,
-          quantityFulfilled: item.fulfillment?.quantityFulfilled ?? null,
-          quantityUnfulfilled: item.fulfillment?.quantityUnfulfilled ?? null,
-          unitPriceMinor: unitPrice ? toMinorUnits(unitPrice.amount, unitPrice.currencyCode) : null,
-          proceedsTotalMinor: proceedsTotal
-            ? toMinorUnits(proceedsTotal.amount, proceedsTotal.currencyCode)
-            : null,
-          currency: itemCurrency,
-          programs: item.programs ?? null,
-        })
-        .onConflictDoUpdate({
-          target: [orderItems.orderId, orderItems.amazonOrderItemId],
-          set: {
-            asin: item.product?.asin ?? null,
-            sku: item.product?.sellerSku ?? null,
-            title: item.product?.title ?? null,
-            quantityOrdered: item.quantityOrdered ?? null,
-            quantityFulfilled: item.fulfillment?.quantityFulfilled ?? null,
-            quantityUnfulfilled: item.fulfillment?.quantityUnfulfilled ?? null,
-            unitPriceMinor: unitPrice
-              ? toMinorUnits(unitPrice.amount, unitPrice.currencyCode)
-              : null,
-            proceedsTotalMinor: proceedsTotal
-              ? toMinorUnits(proceedsTotal.amount, proceedsTotal.currencyCode)
-              : null,
-            currency: itemCurrency,
-            programs: item.programs ?? null,
-            updatedAt: now,
-          },
-        })
-        .returning({ id: orderItems.id });
-
-      if (!savedItem) {
-        throw new Error(`Failed to upsert order item ${item.orderItemId}`);
-      }
-
-      keptItemIds.push(savedItem.id);
-      proceedsToUpsert.push(...collectBreakdownLines(item.proceeds?.breakdowns, savedItem.id));
-    }
-
-    const keptProceedsLineIds: string[] = [];
-    for (const line of proceedsToUpsert) {
-      const [savedLine] = await tx
-        .insert(orderProceedsLines)
-        .values({
-          sellerAccountId,
-          orderId: savedOrder.id,
-          orderItemId: line.orderItemId,
-          type: line.type,
-          subtype: line.subtype,
-          amountMinor: line.amountMinor,
-          currency: line.currency,
-        })
-        .onConflictDoUpdate({
-          target: [
-            orderProceedsLines.orderId,
-            orderProceedsLines.orderItemId,
-            orderProceedsLines.type,
-            orderProceedsLines.subtype,
-          ],
-          set: {
-            amountMinor: line.amountMinor,
-            currency: line.currency,
-            updatedAt: now,
-          },
-        })
-        .returning({ id: orderProceedsLines.id });
-
-      if (!savedLine) {
-        throw new Error(`Failed to upsert proceeds line ${line.type} for order ${order.orderId}`);
-      }
-      keptProceedsLineIds.push(savedLine.id);
-    }
-
-    const keptPackageIds: string[] = [];
-    for (const pkg of order.packages ?? []) {
-      const [savedPackage] = await tx
-        .insert(orderPackages)
-        .values({
-          sellerAccountId,
-          orderId: savedOrder.id,
-          packageReferenceId: pkg.packageReferenceId,
-          carrier: pkg.carrier ?? null,
-          trackingNumber: pkg.trackingNumber ?? null,
-          shippingService: pkg.shippingService ?? null,
-          status: pkg.packageStatus?.status ?? null,
-          detailedStatus: pkg.packageStatus?.detailedStatus ?? null,
-          packageCreatedTime: parseTimestamp(pkg.createdTime),
-          shipTime: parseTimestamp(pkg.shipTime),
-        })
-        .onConflictDoUpdate({
-          target: [orderPackages.orderId, orderPackages.packageReferenceId],
-          set: {
-            carrier: pkg.carrier ?? null,
-            trackingNumber: pkg.trackingNumber ?? null,
-            shippingService: pkg.shippingService ?? null,
-            status: pkg.packageStatus?.status ?? null,
-            detailedStatus: pkg.packageStatus?.detailedStatus ?? null,
-            packageCreatedTime: parseTimestamp(pkg.createdTime),
-            shipTime: parseTimestamp(pkg.shipTime),
-            updatedAt: now,
-          },
-        })
-        .returning({ id: orderPackages.id });
-
-      if (!savedPackage) {
+    if (toUpdate.length > 0) {
+      const preparedById = new Map(toUpdate.map((entry) => [entry.amazonOrderId, entry]));
+      const updatedRows = await batchUpdateOrderHeaders(tx, sellerAccountId, toUpdate, now);
+      if (updatedRows.length !== toUpdate.length) {
         throw new Error(
-          `Failed to upsert package ${pkg.packageReferenceId} for order ${order.orderId}`,
+          `Expected ${toUpdate.length} updated order rows, got ${updatedRows.length}`,
         );
       }
-      keptPackageIds.push(savedPackage.id);
+      for (const row of updatedRows) {
+        const prepared = preparedById.get(row.amazonOrderId);
+        if (!prepared) continue;
+        outcomeByOrderId.set(row.amazonOrderId, { saved: true, created: false, orderId: row.id });
+        writtenOrders.push({ orderUuid: row.id, prepared });
+      }
     }
 
-    await tx
-      .delete(orderProceedsLines)
-      .where(
-        keptProceedsLineIds.length === 0
-          ? eq(orderProceedsLines.orderId, savedOrder.id)
-          : and(
-              eq(orderProceedsLines.orderId, savedOrder.id),
-              notInArray(orderProceedsLines.id, keptProceedsLineIds),
-            ),
+    if (toInsert.length > 0) {
+      const preparedById = new Map(toInsert.map((entry) => [entry.amazonOrderId, entry]));
+      const insertedSet = new Set<string>();
+      for (const chunk of chunkArray(toInsert)) {
+        const rows = await tx
+          .insert(orders)
+          .values(
+            chunk.map((entry) => ({
+              sellerAccountId,
+              amazonOrderId: entry.amazonOrderId,
+              ...entry.orderFields,
+            })),
+          )
+          .onConflictDoNothing({ target: [orders.sellerAccountId, orders.amazonOrderId] })
+          .returning({ id: orders.id, amazonOrderId: orders.amazonOrderId });
+        for (const row of rows) {
+          insertedSet.add(row.amazonOrderId);
+          const prepared = preparedById.get(row.amazonOrderId);
+          if (!prepared) continue;
+          outcomeByOrderId.set(row.amazonOrderId, { saved: true, created: true, orderId: row.id });
+          writtenOrders.push({ orderUuid: row.id, prepared });
+        }
+      }
+
+      const conflicted = toInsert.filter((entry) => !insertedSet.has(entry.amazonOrderId));
+      if (conflicted.length > 0) {
+        // Concurrent transactions inserted these orders after our initial lock query.
+        const conflictedExisting = await lockExistingOrders(
+          tx,
+          sellerAccountId,
+          conflicted.map((entry) => entry.amazonOrderId),
+        );
+        const conflictedToUpdate: PreparedOrderWrite[] = [];
+        for (const prepared of conflicted) {
+          const existingRow = conflictedExisting.get(prepared.amazonOrderId);
+          if (!existingRow) {
+            throw new Error(`Failed to upsert order ${prepared.amazonOrderId}`);
+          }
+          if (existingRow.lastUpdatedTime.getTime() > prepared.lastUpdatedTime.getTime()) {
+            outcomeByOrderId.set(prepared.amazonOrderId, {
+              saved: false,
+              created: false,
+              orderId: existingRow.id,
+              skippedReason: "older_update",
+            });
+          } else {
+            conflictedToUpdate.push(prepared);
+          }
+        }
+        if (conflictedToUpdate.length > 0) {
+          const updatedRows = await batchUpdateOrderHeaders(
+            tx,
+            sellerAccountId,
+            conflictedToUpdate,
+            now,
+          );
+          for (const row of updatedRows) {
+            const prepared = preparedById.get(row.amazonOrderId);
+            if (!prepared) continue;
+            outcomeByOrderId.set(row.amazonOrderId, {
+              saved: true,
+              created: false,
+              orderId: row.id,
+            });
+            writtenOrders.push({ orderUuid: row.id, prepared });
+          }
+        }
+      }
+    }
+
+    if (writtenOrders.length > 0) {
+      const writtenOrderUuids = writtenOrders.map((entry) => entry.orderUuid);
+      const writtenAmazonOrderIds = writtenOrders.map((entry) => entry.prepared.amazonOrderId);
+
+      // 1. Multi-row upsert all items across written orders.
+      const itemInputs: { orderUuid: string; item: PreparedOrderItem }[] = [];
+      for (const { orderUuid, prepared } of writtenOrders) {
+        for (const item of prepared.items) {
+          itemInputs.push({ orderUuid, item });
+        }
+      }
+
+      const keptItemIds: string[] = [];
+      const itemIdByOrderAndAmazonItemId = new Map<string, string>();
+      for (const chunk of chunkArray(itemInputs)) {
+        const savedItems = await tx
+          .insert(orderItems)
+          .values(
+            chunk.map(({ orderUuid, item }) => ({
+              sellerAccountId,
+              orderId: orderUuid,
+              amazonOrderItemId: item.amazonOrderItemId,
+              asin: item.asin,
+              sku: item.sku,
+              title: item.title,
+              quantityOrdered: item.quantityOrdered,
+              quantityFulfilled: item.quantityFulfilled,
+              quantityUnfulfilled: item.quantityUnfulfilled,
+              unitPriceMinor: item.unitPriceMinor,
+              proceedsTotalMinor: item.proceedsTotalMinor,
+              currency: item.currency,
+              programs: item.programs,
+              updatedAt: now,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [orderItems.orderId, orderItems.amazonOrderItemId],
+            set: {
+              asin: sql`excluded.asin`,
+              sku: sql`excluded.sku`,
+              title: sql`excluded.title`,
+              quantityOrdered: sql`excluded.quantity_ordered`,
+              quantityFulfilled: sql`excluded.quantity_fulfilled`,
+              quantityUnfulfilled: sql`excluded.quantity_unfulfilled`,
+              unitPriceMinor: sql`excluded.unit_price_minor`,
+              proceedsTotalMinor: sql`excluded.proceeds_total_minor`,
+              currency: sql`excluded.currency`,
+              programs: sql`excluded.programs`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          })
+          .returning({
+            id: orderItems.id,
+            orderId: orderItems.orderId,
+            amazonOrderItemId: orderItems.amazonOrderItemId,
+          });
+        if (savedItems.length !== chunk.length) {
+          throw new Error(`Expected ${chunk.length} saved order items, got ${savedItems.length}`);
+        }
+        for (const savedItem of savedItems) {
+          keptItemIds.push(savedItem.id);
+          itemIdByOrderAndAmazonItemId.set(
+            `${savedItem.orderId}\0${savedItem.amazonOrderItemId}`,
+            savedItem.id,
+          );
+        }
+      }
+
+      // 2. Multi-row upsert all order-level & item-level proceeds lines (deduped last-wins on conflict key).
+      const proceedsByKey = new Map<
+        string,
+        {
+          sellerAccountId: string;
+          orderId: string;
+          orderItemId: string | null;
+          type: string;
+          subtype: string | null;
+          amountMinor: bigint;
+          currency: string;
+          updatedAt: Date;
+        }
+      >();
+      for (const { orderUuid, prepared } of writtenOrders) {
+        const pushProceeds = (lines: readonly ProceedsLineRow[]) => {
+          for (const line of lines) {
+            const key = JSON.stringify([orderUuid, line.orderItemId, line.type, line.subtype]);
+            proceedsByKey.set(key, {
+              sellerAccountId,
+              orderId: orderUuid,
+              orderItemId: line.orderItemId,
+              type: line.type,
+              subtype: line.subtype,
+              amountMinor: line.amountMinor,
+              currency: line.currency,
+              updatedAt: now,
+            });
+          }
+        };
+        pushProceeds(prepared.orderProceeds);
+        for (const item of prepared.items) {
+          const itemUuid = itemIdByOrderAndAmazonItemId.get(
+            `${orderUuid}\0${item.amazonOrderItemId}`,
+          );
+          if (!itemUuid) {
+            throw new Error(`Missing persisted item id for ${item.amazonOrderItemId}`);
+          }
+          pushProceeds(collectBreakdownLines(item.breakdowns, itemUuid));
+        }
+      }
+
+      const proceedsRows = [...proceedsByKey.values()];
+      const keptProceedsLineIds: string[] = [];
+      for (const chunk of chunkArray(proceedsRows)) {
+        const savedLines = await tx
+          .insert(orderProceedsLines)
+          .values(chunk)
+          .onConflictDoUpdate({
+            target: [
+              orderProceedsLines.orderId,
+              orderProceedsLines.orderItemId,
+              orderProceedsLines.type,
+              orderProceedsLines.subtype,
+            ],
+            set: {
+              amountMinor: sql`excluded.amount_minor`,
+              currency: sql`excluded.currency`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          })
+          .returning({ id: orderProceedsLines.id });
+        if (savedLines.length !== chunk.length) {
+          throw new Error(
+            `Expected ${chunk.length} saved proceeds lines, got ${savedLines.length}`,
+          );
+        }
+        for (const line of savedLines) {
+          keptProceedsLineIds.push(line.id);
+        }
+      }
+
+      // 3. Multi-row upsert all packages across written orders.
+      const packageRows = writtenOrders.flatMap(({ orderUuid, prepared }) =>
+        prepared.packages.map((pkg) => ({
+          sellerAccountId,
+          orderId: orderUuid,
+          packageReferenceId: pkg.packageReferenceId,
+          carrier: pkg.carrier,
+          trackingNumber: pkg.trackingNumber,
+          shippingService: pkg.shippingService,
+          status: pkg.status,
+          detailedStatus: pkg.detailedStatus,
+          packageCreatedTime: pkg.packageCreatedTime,
+          shipTime: pkg.shipTime,
+          updatedAt: now,
+        })),
       );
+      const keptPackageIds: string[] = [];
+      for (const chunk of chunkArray(packageRows)) {
+        const savedPackages = await tx
+          .insert(orderPackages)
+          .values(chunk)
+          .onConflictDoUpdate({
+            target: [orderPackages.orderId, orderPackages.packageReferenceId],
+            set: {
+              carrier: sql`excluded.carrier`,
+              trackingNumber: sql`excluded.tracking_number`,
+              shippingService: sql`excluded.shipping_service`,
+              status: sql`excluded.status`,
+              detailedStatus: sql`excluded.detailed_status`,
+              packageCreatedTime: sql`excluded.package_created_time`,
+              shipTime: sql`excluded.ship_time`,
+              updatedAt: sql`excluded.updated_at`,
+            },
+          })
+          .returning({ id: orderPackages.id });
+        if (savedPackages.length !== chunk.length) {
+          throw new Error(`Expected ${chunk.length} saved packages, got ${savedPackages.length}`);
+        }
+        for (const pkg of savedPackages) {
+          keptPackageIds.push(pkg.id);
+        }
+      }
 
-    await tx
-      .delete(orderItems)
-      .where(
-        keptItemIds.length === 0
-          ? eq(orderItems.orderId, savedOrder.id)
-          : and(eq(orderItems.orderId, savedOrder.id), notInArray(orderItems.id, keptItemIds)),
-      );
+      // 4. Bulk-delete disappeared proceeds lines, items, and packages across all written orders.
+      await tx
+        .delete(orderProceedsLines)
+        .where(
+          keptProceedsLineIds.length === 0
+            ? inArray(orderProceedsLines.orderId, writtenOrderUuids)
+            : and(
+                inArray(orderProceedsLines.orderId, writtenOrderUuids),
+                notInArray(orderProceedsLines.id, keptProceedsLineIds),
+              ),
+        );
 
-    await tx
-      .delete(orderPackages)
-      .where(
-        keptPackageIds.length === 0
-          ? eq(orderPackages.orderId, savedOrder.id)
-          : and(
-              eq(orderPackages.orderId, savedOrder.id),
-              notInArray(orderPackages.id, keptPackageIds),
-            ),
-      );
+      await tx
+        .delete(orderItems)
+        .where(
+          keptItemIds.length === 0
+            ? inArray(orderItems.orderId, writtenOrderUuids)
+            : and(
+                inArray(orderItems.orderId, writtenOrderUuids),
+                notInArray(orderItems.id, keptItemIds),
+              ),
+        );
 
-    await refreshOrderDisplayStatus(tx, sellerAccountId, [order.orderId]);
+      await tx
+        .delete(orderPackages)
+        .where(
+          keptPackageIds.length === 0
+            ? inArray(orderPackages.orderId, writtenOrderUuids)
+            : and(
+                inArray(orderPackages.orderId, writtenOrderUuids),
+                notInArray(orderPackages.id, keptPackageIds),
+              ),
+        );
 
-    return {
-      saved: true,
-      created,
-      orderId: savedOrder.id,
-    };
+      // 5. Refresh derived display_status once across all written orders in this transaction.
+      await refreshOrderDisplayStatus(tx, sellerAccountId, writtenAmazonOrderIds);
+    }
+
+    return preparedByInput.map((prepared, index): SaveOrdersItemResult => {
+      const winner = winnerByOrderId.get(prepared.amazonOrderId);
+      const outcome = outcomeByOrderId.get(prepared.amazonOrderId);
+      if (!winner || !outcome) {
+        throw new Error(`Missing save outcome for order ${prepared.amazonOrderId}`);
+      }
+      const rawPayload = rawResults?.[index];
+      const base: SaveOrdersItemResult =
+        winner.winnerIndex === index
+          ? outcome
+          : {
+              saved: false,
+              created: false,
+              orderId: outcome.orderId,
+              skippedReason: "older_update",
+            };
+      return rawPayload ? { ...base, rawPayload } : base;
+    });
   });
+}
+
+/**
+ * Idempotently persists an Order and its items, proceeds lines, and packages in one transaction
+ * using multi-row upserts. Never overwrites a stored order that has a newer `last_updated_time`.
+ */
+export async function saveOrder(
+  db: Database,
+  sellerAccountId: string,
+  order: Order,
+): Promise<SaveOrderResult>;
+export async function saveOrder(
+  db: Database,
+  sellerAccountId: string,
+  order: Order,
+  options: SaveOrderOptions,
+): Promise<SaveOrdersItemResult>;
+export async function saveOrder(
+  db: Database,
+  sellerAccountId: string,
+  order: Order,
+  options?: SaveOrderOptions,
+): Promise<SaveOrderResult | SaveOrdersItemResult> {
+  const [result] = await saveOrders(
+    db,
+    sellerAccountId,
+    [
+      {
+        order,
+        requestId: options?.rawPayload?.requestId,
+        fetchedAt: options?.rawPayload?.fetchedAt,
+      },
+    ],
+    options?.rawPayload ? { rawPayloadSource: options.rawPayload.source } : undefined,
+  );
+  if (!result) {
+    throw new Error(`Failed to save order ${order.orderId}`);
+  }
+  return result;
 }

@@ -1,8 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { IST_OFFSET_MS } from "@amazonxbaj/shared";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { orderLinks, SEEDED_ORDER_COUNT, signIn } from "./support/helpers";
-
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 /** Calendar date of an ISO instant in Asia/Kolkata (YYYY-MM-DD). */
 function istDate(iso: string): string {

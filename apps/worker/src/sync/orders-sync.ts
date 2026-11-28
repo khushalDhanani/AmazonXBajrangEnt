@@ -9,7 +9,7 @@ import {
   renewLease,
   resolveOrderSyncFailure,
   saveOrder,
-  saveRawPayload,
+  saveOrders,
   sellerAccounts,
   type Database,
   type OrderSyncFailureRecord,
@@ -187,14 +187,12 @@ async function persistOrder(
   order: Order,
   requestId?: string | null,
 ): Promise<boolean> {
-  await saveRawPayload(db, {
-    sellerAccountId: accountId,
-    source: ORDERS_RAW_PAYLOAD_SOURCE,
-    externalId: order.orderId,
-    requestId: requestId ?? null,
-    payload: order,
+  const saved = await saveOrder(db, accountId, order, {
+    rawPayload: {
+      source: ORDERS_RAW_PAYLOAD_SOURCE,
+      requestId: requestId ?? null,
+    },
   });
-  const saved = await saveOrder(db, accountId, order);
   return saved.saved;
 }
 
@@ -352,6 +350,12 @@ export async function syncAccountOrders(
         result.pages += 1;
         let lastValidUpdatedTime: Date | null = null;
 
+        const pageEntries: {
+          order: Order;
+          existingFailure: OrderSyncFailureRecord | undefined;
+          parsedUpdated: Date | null;
+        }[] = [];
+
         for (const order of page.orders) {
           result.ordersSeen += 1;
           ordersSeenInWindow += 1;
@@ -368,35 +372,72 @@ export async function syncAccountOrders(
             );
             continue;
           }
+          pageEntries.push({ order, existingFailure, parsedUpdated });
+        }
+
+        if (pageEntries.length > 0) {
+          const saveSingleEntry = async (entry: (typeof pageEntries)[number]) => {
+            try {
+              const saved = await persistOrder(db, accountId, entry.order, page.requestId);
+              if (saved) {
+                result.ordersSaved += 1;
+              }
+              if (entry.existingFailure && unresolvedByOrderId.has(entry.order.orderId)) {
+                await resolveOrderSyncFailure(db, accountId, entry.order.orderId);
+                unresolvedByOrderId.delete(entry.order.orderId);
+              }
+            } catch (error: unknown) {
+              result.failures += 1;
+              const msg = errorMessage(error);
+              logger.error(
+                { accountId, orderId: entry.order.orderId, error: msg },
+                "Failed to save order",
+              );
+              const recorded = await recordOrderSyncFailure(db, {
+                sellerAccountId: accountId,
+                amazonOrderId: entry.order.orderId,
+                orderLastUpdatedTime: entry.parsedUpdated,
+                errorMessage: msg,
+                payload: entry.order,
+                quarantineAfter: maxOrderFailures,
+              });
+              unresolvedByOrderId.set(entry.order.orderId, recorded);
+              if (recorded.quarantinedAt) {
+                result.quarantined += 1;
+                logger.warn(
+                  { accountId, orderId: entry.order.orderId, failureCount: recorded.failureCount },
+                  "Order quarantined after repeated sync failures",
+                );
+              }
+            }
+          };
 
           try {
-            const saved = await persistOrder(db, accountId, order, page.requestId);
-            if (saved) {
-              result.ordersSaved += 1;
+            const batchResults = await saveOrders(
+              db,
+              accountId,
+              pageEntries.map((entry) => ({
+                order: entry.order,
+                requestId: page.requestId ?? null,
+              })),
+              { rawPayloadSource: ORDERS_RAW_PAYLOAD_SOURCE },
+            );
+            for (let i = 0; i < pageEntries.length; i += 1) {
+              const entry = pageEntries[i];
+              const saved = batchResults[i];
+              if (!entry || !saved) continue;
+              if (saved.saved) {
+                result.ordersSaved += 1;
+              }
+              if (entry.existingFailure && unresolvedByOrderId.has(entry.order.orderId)) {
+                await resolveOrderSyncFailure(db, accountId, entry.order.orderId);
+                unresolvedByOrderId.delete(entry.order.orderId);
+              }
             }
-            if (existingFailure) {
-              await resolveOrderSyncFailure(db, accountId, order.orderId);
-              unresolvedByOrderId.delete(order.orderId);
-            }
-          } catch (error: unknown) {
-            result.failures += 1;
-            const msg = errorMessage(error);
-            logger.error({ accountId, orderId: order.orderId, error: msg }, "Failed to save order");
-            const recorded = await recordOrderSyncFailure(db, {
-              sellerAccountId: accountId,
-              amazonOrderId: order.orderId,
-              orderLastUpdatedTime: parsedUpdated,
-              errorMessage: msg,
-              payload: order,
-              quarantineAfter: maxOrderFailures,
-            });
-            unresolvedByOrderId.set(order.orderId, recorded);
-            if (recorded.quarantinedAt) {
-              result.quarantined += 1;
-              logger.warn(
-                { accountId, orderId: order.orderId, failureCount: recorded.failureCount },
-                "Order quarantined after repeated sync failures",
-              );
+          } catch {
+            // Fall back per order so one malformed order never drops valid orders on the page.
+            for (const entry of pageEntries) {
+              await saveSingleEntry(entry);
             }
           }
         }

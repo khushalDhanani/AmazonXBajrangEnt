@@ -29,11 +29,20 @@ export {
   pruneSupersededRawPayloads,
   redactPii,
   saveRawPayload,
+  saveRawPayloads,
   type PruneRawPayloadsOptions,
   type SaveRawPayloadInput,
   type SaveRawPayloadResult,
 } from "./redact.ts";
-export { saveOrder, type SaveOrderResult } from "./save-order.ts";
+export {
+  saveOrder,
+  saveOrders,
+  type SaveOrderOptions,
+  type SaveOrderResult,
+  type SaveOrdersInputItem,
+  type SaveOrdersItemResult,
+  type SaveOrdersOptions,
+} from "./save-order.ts";
 export {
   getDashboardSummary,
   IN_TRANSIT_PACKAGE_STATUSES,

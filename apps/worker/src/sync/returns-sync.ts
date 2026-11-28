@@ -21,6 +21,7 @@ import {
 } from "@amazonxbaj/spapi";
 import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import type { WorkerLogger } from "./orders-sync.js";
+import { parseIstDay } from "@amazonxbaj/shared";
 
 export const RETURNS_STREAM = "returns";
 /** Long enough for several reports, each polled for up to about 30 minutes; renewed per report. */
@@ -109,9 +110,12 @@ export function parseMfnReportDate(value: string | null): Date | null {
   const month = match?.[2] ? MONTHS[match[2]] : undefined;
   if (!match || !month) return null;
   const iso = `${match[3]}-${month}-${match[1]}`;
-  const date = new Date(`${iso}T00:00:00+05:30`);
   // Reject impossible days such as 31-Feb (Date would roll them over).
-  return new Date(date.getTime() + 5.5 * 3600_000).toISOString().startsWith(iso) ? date : null;
+  try {
+    return parseIstDay(iso);
+  } catch {
+    return null;
+  }
 }
 
 function amountMinor(amount: string | null, currency: string | null): bigint | null {

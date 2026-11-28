@@ -5,7 +5,7 @@ import {
   type OrderSortField,
   type SortDirection,
 } from "@amazonxbaj/db";
-import type { FulfillmentStatus } from "@amazonxbaj/shared";
+import { istDayStart, type FulfillmentStatus } from "@amazonxbaj/shared";
 
 export const PAGE_SIZES = [10, 25, 50, 100] as const;
 export const DEFAULT_PAGE_SIZE = 50;
@@ -24,8 +24,6 @@ export const ALL = "all";
 const MAX_SEARCH_LENGTH = 100;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** India Standard Time has a fixed +05:30 offset (no daylight saving). */
-const IST_OFFSET = "+05:30";
 
 /** Orders page state, always valid: unknown or malformed URL values fall back to defaults. */
 export interface OrdersPageState {
@@ -64,11 +62,6 @@ function validDate(value: string | null): string | null {
   if (!value || !DATE_PATTERN.test(value)) return null;
   const parsed = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value) ? value : null;
-}
-
-/** Start of a calendar day in Asia/Kolkata, as a UTC instant. */
-export function istDayStart(date: string): Date {
-  return new Date(`${date}T00:00:00${IST_OFFSET}`);
 }
 
 export function parseOrdersPageState(params: SearchParams): OrdersPageState {

@@ -1,6 +1,6 @@
 import type { Order } from "@amazonxbaj/shared";
 import { and, count, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   orderItems,
   orderPackages,
@@ -10,7 +10,9 @@ import {
   rawPayloads,
   redactPii,
   saveOrder,
+  saveOrders,
   saveRawPayload,
+  saveRawPayloads,
   sellerAccounts,
   syncState,
   toMinorUnits,
@@ -896,5 +898,258 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
 
     expect(persisted?.lastUpdatedTime.toISOString()).toBe("2026-11-20T12:00:00.000Z");
     expect(persisted?.grandTotalMinor).toBe(90000n);
+  });
+
+  it("batches child upserts in saveOrder instead of querying once per row", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db, pool } = testDb;
+
+    const manyItemsOrder: Order = {
+      orderId: "408-9990004-0000004",
+      createdTime: "2026-11-21T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-21T09:00:00.000Z",
+      salesChannel: { channelName: "Amazon.in", marketplaceId: "A21TJRUUN4KGV" },
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
+      proceeds: {
+        grandTotal: { amount: "1200.00", currencyCode: "INR" },
+        breakdowns: [
+          { type: "ITEM", monetaryAmount: { amount: "1000.00", currencyCode: "INR" } },
+          {
+            type: "TAX",
+            subtype: "GST",
+            monetaryAmount: { amount: "200.00", currencyCode: "INR" },
+          },
+        ],
+      },
+      orderItems: Array.from({ length: 12 }, (_, idx) => ({
+        orderItemId: `batch-item-${idx}`,
+        quantityOrdered: 1,
+        product: { asin: `B0BATCH${String(idx).padStart(3, "0")}`, sellerSku: `SKU-B-${idx}` },
+        proceeds: {
+          breakdowns: [
+            { type: "ITEM", monetaryAmount: { amount: "100.00", currencyCode: "INR" } },
+            {
+              type: "TAX",
+              subtype: "GST",
+              monetaryAmount: { amount: "18.00", currencyCode: "INR" },
+            },
+          ],
+        },
+      })),
+      packages: Array.from({ length: 6 }, (_, idx) => ({
+        packageReferenceId: `batch-pkg-${idx}`,
+        packageStatus: { status: "DELIVERED" },
+      })),
+    };
+
+    const querySpy = vi.spyOn(pool, "query");
+    try {
+      const saved = await saveOrder(db, sellerAccountId, manyItemsOrder);
+      expect(saved).toMatchObject({ saved: true, created: true });
+      // 12 items + 26 proceeds lines + 6 packages must batch into constant query count.
+      expect(querySpy.mock.calls.length).toBeLessThanOrEqual(15);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it("saveOrders batches multiple orders, raw payloads, mixed statuses, and concurrency in one tx", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db, pool } = testDb;
+
+    const baseOrder: Order = {
+      orderId: "408-9990005-0000001",
+      createdTime: "2026-11-22T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-22T10:00:00.000Z",
+      salesChannel: { channelName: "Amazon.in", marketplaceId: "A21TJRUUN4KGV" },
+      fulfillment: { fulfillmentStatus: "UNSHIPPED", fulfilledBy: "MERCHANT" },
+      orderItems: [{ orderItemId: "item-1", quantityOrdered: 1, product: { sellerSku: "SKU-1" } }],
+    };
+    const stalePreseeded: Order = {
+      ...baseOrder,
+      orderId: "408-9990005-0000002",
+      lastUpdatedTime: "2026-11-22T12:00:00.000Z",
+    };
+
+    await saveOrders(
+      db,
+      sellerAccountId,
+      [
+        { order: baseOrder, requestId: "req-seed" },
+        { order: stalePreseeded, requestId: "req-seed" },
+      ],
+      { rawPayloadSource: "orders_v2026_01_01" },
+    );
+
+    const updatedFirst: Order = {
+      ...baseOrder,
+      lastUpdatedTime: "2026-11-22T11:00:00.000Z",
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
+      packages: [{ packageReferenceId: "pkg-new", packageStatus: { status: "DELIVERED" } }],
+    };
+    const olderForSecond: Order = {
+      ...stalePreseeded,
+      lastUpdatedTime: "2026-11-22T09:00:00.000Z",
+    };
+    const newThird: Order = {
+      ...baseOrder,
+      orderId: "408-9990005-0000003",
+    };
+
+    const querySpy = vi.spyOn(pool, "query");
+    try {
+      const results = await saveOrders(
+        db,
+        sellerAccountId,
+        [
+          { order: updatedFirst, requestId: "req-batch-2" },
+          { order: olderForSecond, requestId: "req-batch-2" },
+          { order: newThird, requestId: "req-batch-2" },
+          { order: newThird, requestId: "req-batch-2" },
+        ],
+        { rawPayloadSource: "orders_v2026_01_01" },
+      );
+
+      expect(results[0]).toMatchObject({
+        saved: true,
+        created: false,
+        rawPayload: { inserted: true },
+      });
+      expect(results[1]).toMatchObject({
+        saved: false,
+        created: false,
+        skippedReason: "older_update",
+        rawPayload: { inserted: true },
+      });
+      expect(results[2]).toMatchObject({
+        saved: true,
+        created: true,
+        rawPayload: { inserted: true },
+      });
+      expect(results[3]).toMatchObject({
+        saved: false,
+        created: false,
+        skippedReason: "older_update",
+        rawPayload: { inserted: false },
+      });
+      expect(querySpy.mock.calls.length).toBeLessThanOrEqual(20);
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const [firstDbRow] = await db
+      .select({ displayStatus: orders.displayStatus })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.sellerAccountId, sellerAccountId),
+          eq(orders.amazonOrderId, baseOrder.orderId),
+        ),
+      );
+    expect(firstDbRow?.displayStatus).toBe("DELIVERED");
+
+    // Concurrent multi-order batches in reverse key order must not deadlock and count created once each.
+    const batchOrders = Array.from({ length: 6 }, (_, i) => ({
+      order: {
+        ...baseOrder,
+        orderId: `408-9990006-${String(i).padStart(7, "0")}`,
+      },
+      requestId: `req-conc-${i}`,
+    }));
+    const [resForward, resReverse] = await Promise.all([
+      saveOrders(db, sellerAccountId, batchOrders, { rawPayloadSource: "orders_v2026_01_01" }),
+      saveOrders(db, sellerAccountId, [...batchOrders].reverse(), {
+        rawPayloadSource: "orders_v2026_01_01",
+      }),
+    ]);
+    const totalCreated = [...resForward, ...resReverse].filter((r) => r.created).length;
+    expect(totalCreated).toBe(batchOrders.length);
+  });
+
+  it("saveRawPayloads batches inserts and colliding updates while updating fetchedAt and requestId", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db, pool } = testDb;
+
+    const firstTime = new Date("2026-11-20T01:00:00.000Z");
+    const laterTime = new Date("2026-11-25T01:00:00.000Z");
+
+    const seed = await saveRawPayloads(db, [
+      {
+        sellerAccountId,
+        source: "orders_v2026_01_01",
+        externalId: "408-RAW-BATCH-1",
+        requestId: "req-1",
+        payload: { orderId: "408-RAW-BATCH-1", status: "A", buyer: { name: "hidden" } },
+        fetchedAt: firstTime,
+      },
+      {
+        sellerAccountId,
+        source: "orders_v2026_01_01",
+        externalId: "408-RAW-BATCH-2",
+        requestId: "req-2-orig",
+        payload: { orderId: "408-RAW-BATCH-2", status: "A" },
+        fetchedAt: firstTime,
+      },
+    ]);
+    expect(seed.map((r) => r.inserted)).toEqual([true, true]);
+
+    const querySpy = vi.spyOn(pool, "query");
+    try {
+      const mixed = await saveRawPayloads(db, [
+        {
+          sellerAccountId,
+          source: "orders_v2026_01_01",
+          externalId: "408-RAW-BATCH-1",
+          requestId: "req-1-bumped",
+          payload: { orderId: "408-RAW-BATCH-1", status: "A" },
+          fetchedAt: laterTime,
+        },
+        {
+          sellerAccountId,
+          source: "orders_v2026_01_01",
+          externalId: "408-RAW-BATCH-2",
+          requestId: null,
+          payload: { orderId: "408-RAW-BATCH-2", status: "A" },
+          fetchedAt: laterTime,
+        },
+        {
+          sellerAccountId,
+          source: "orders_v2026_01_01",
+          externalId: "408-RAW-BATCH-3",
+          requestId: "req-3",
+          payload: { orderId: "408-RAW-BATCH-3", status: "NEW" },
+          fetchedAt: laterTime,
+        },
+      ]);
+      expect(mixed.map((r) => r.inserted)).toEqual([false, false, true]);
+      expect(querySpy.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    const stored = await db
+      .select({
+        externalId: rawPayloads.externalId,
+        requestId: rawPayloads.requestId,
+        fetchedAt: rawPayloads.fetchedAt,
+      })
+      .from(rawPayloads)
+      .where(eq(rawPayloads.sellerAccountId, sellerAccountId));
+
+    const row1 = stored.find((r) => r.externalId === "408-RAW-BATCH-1");
+    const row2 = stored.find((r) => r.externalId === "408-RAW-BATCH-2");
+    expect(row1?.requestId).toBe("req-1-bumped");
+    expect(row1?.fetchedAt.toISOString()).toBe(laterTime.toISOString());
+    expect(row2?.requestId).toBe("req-2-orig");
+    expect(row2?.fetchedAt.toISOString()).toBe(laterTime.toISOString());
   });
 });
