@@ -15,7 +15,7 @@ import type { WorkerLogger } from "./orders-sync.js";
 
 export const FINANCES_STREAM = "finances";
 export const FINANCES_LEASE_TTL_SECONDS = 30 * 60;
-const RAW_PAYLOAD_SOURCE = "finances_v2024_06_19";
+export const FINANCES_RAW_PAYLOAD_SOURCE = "finances_v2024_06_19";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type FinancesClient = Pick<SpApiClient, "listOrderTransactions">;
@@ -100,7 +100,7 @@ export async function syncAccountFinances(
           for (const tx of transactions) {
             await saveRawPayload(db, {
               sellerAccountId: accountId,
-              source: RAW_PAYLOAD_SOURCE,
+              source: FINANCES_RAW_PAYLOAD_SOURCE,
               externalId: tx.transactionId?.trim() || amazonOrderId,
               payload: tx,
             });
