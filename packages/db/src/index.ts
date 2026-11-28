@@ -145,4 +145,10 @@ export {
   type OrderSyncFailureRecord,
   type RecordOrderSyncFailureInput,
 } from "./order-sync-failures.ts";
+export {
+  createWebSession,
+  isWebSessionActive,
+  pruneWebSessions,
+  revokeWebSession,
+} from "./web-sessions.ts";
 export * from "./schema.ts";

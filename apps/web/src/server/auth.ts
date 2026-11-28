@@ -12,6 +12,8 @@ export interface AuthConfig {
 
 export interface SessionPayload {
   username: string;
+  /** The web_sessions row; the session is valid only while that row is active. */
+  sid: string;
   sellerAccountId?: string;
   exp: number;
 }
@@ -54,7 +56,8 @@ export function signSessionToken(payload: SessionPayload, secret: string): strin
 
 /**
  * Verifies a signed session token against `config.secret`, expiration, and `config.username`.
- * Returns null for any malformed, tampered, or expired token.
+ * Returns null for any malformed, tampered, or expired token. It does not check revocation:
+ * `getServerSession` also requires the token's web_sessions row to be active.
  */
 export function verifySessionToken(
   token: string | undefined,
@@ -97,6 +100,10 @@ export function verifySessionToken(
   ) {
     return null;
   }
+  // Tokens from before revocable sessions have no sid: they are no longer accepted.
+  if (typeof record.sid !== "string" || !UUID_PATTERN.test(record.sid)) {
+    return null;
+  }
   if (
     record.sellerAccountId !== undefined &&
     (typeof record.sellerAccountId !== "string" || !UUID_PATTERN.test(record.sellerAccountId))
@@ -106,6 +113,7 @@ export function verifySessionToken(
 
   return {
     username: record.username,
+    sid: record.sid,
     ...(typeof record.sellerAccountId === "string"
       ? { sellerAccountId: record.sellerAccountId }
       : {}),

@@ -39,10 +39,20 @@ test.describe("authentication and route protection", () => {
     await expect(page).toHaveURL(/\/orders$/);
     await expect(page.getByRole("heading", { level: 1, name: "Orders" })).toBeVisible();
 
+    // Keep a copy of the session cookie, as a thief would.
+    const stolen = (await page.context().cookies()).filter((c) => c.name === "amazonxbaj_session");
+    expect(stolen).toHaveLength(1);
+
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL(/\/login$/);
 
     await page.goto("/");
     await expect(page).toHaveURL(/\/login$/);
+
+    // Signing out revoked the session on the server: the copied cookie no longer works.
+    await page.context().addCookies(stolen);
+    await page.goto("/orders");
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   });
 });

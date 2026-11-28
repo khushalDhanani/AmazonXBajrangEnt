@@ -547,3 +547,19 @@ export const orderSyncFailures = pgTable(
     unique("order_sync_failures_seller_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
   ],
 );
+
+/**
+ * Web sign-in sessions. The session cookie carries the row's ID; a session is valid only while
+ * its row exists, has not expired and has not been revoked (logout revokes it).
+ */
+export const webSessions = pgTable(
+  "web_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    username: text("username").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [index("web_sessions_expires_at_idx").on(t.expiresAt)],
+);

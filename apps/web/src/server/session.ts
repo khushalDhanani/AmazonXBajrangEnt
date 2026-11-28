@@ -1,12 +1,20 @@
-import { listSellerAccounts, type Database, type SellerAccountRef } from "@amazonxbaj/db";
+import {
+  isWebSessionActive,
+  listSellerAccounts,
+  type Database,
+  type SellerAccountRef,
+} from "@amazonxbaj/db";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import { cache } from "react";
 import {
   loadAuthConfig,
   SESSION_COOKIE_NAME,
   verifySessionToken,
   type SessionPayload,
 } from "./auth";
+import { getDb } from "./db";
+import { isDatabaseUnreachable } from "./db-unreachable";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -18,14 +26,33 @@ export interface ActiveSellerContext {
 export type ApiSellerResolution =
   { ok: true; sellerAccountId: string } | { ok: false; status: 400 | 403; error: string };
 
-/** Reads and verifies the current session cookie, or returns null when unauthenticated. */
-export async function getServerSession(): Promise<SessionPayload | null> {
+/**
+ * Reads and verifies the current session cookie, or returns null when unauthenticated: the token
+ * must be validly signed and unexpired, and its web_sessions row must be active (not revoked by a
+ * logout). Checked once per request. When the database is unreachable, the signature alone is
+ * trusted (see below); any other database error is thrown.
+ */
+export const getServerSession = cache(async (): Promise<SessionPayload | null> => {
   const cookieStore = await cookies();
   const config = loadAuthConfig();
   if (!config) return null;
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  return verifySessionToken(token, config);
-}
+  const session = verifySessionToken(token, config);
+  if (!session) return null;
+  try {
+    const active = await isWebSessionActive(getDb(), {
+      id: session.sid,
+      username: session.username,
+    });
+    return active ? session : null;
+  } catch (error: unknown) {
+    if (!isDatabaseUnreachable(error)) throw error;
+    // With the database down no page can show data and no write can succeed, so a validly
+    // signed token is accepted until it is back; the pages then show their unavailable state.
+    console.warn("Session revocation not checked: the database is unreachable.");
+    return session;
+  }
+});
 
 /** Requires an authenticated session for Server Components, redirecting to /login otherwise. */
 export async function requirePageSession(): Promise<SessionPayload> {

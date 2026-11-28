@@ -71,6 +71,13 @@
       "when": 1795860584081,
       "tag": "0009_sweet_forge",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795863951230,
+      "tag": "0010_solid_ink",
+      "breakpoints": true
     }
   ]
 }

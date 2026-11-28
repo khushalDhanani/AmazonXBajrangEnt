@@ -13,10 +13,9 @@ export function proxy(request: NextRequest) {
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   const session = config ? verifySessionToken(token, config) : null;
 
+  // The login page itself sends a signed-in visitor on: only it can check that the session has
+  // not been revoked, so the proxy (signature only) never redirects away from /login.
   if (pathname === "/login") {
-    if (session) {
-      return NextResponse.redirect(new URL("/", request.url));
-    }
     return NextResponse.next();
   }
 

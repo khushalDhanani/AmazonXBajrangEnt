@@ -52,7 +52,7 @@ export async function POST(request: Request) {
 
   const remainingSeconds = Math.max(1, session.exp - Math.floor(Date.now() / 1000));
   const token = signSessionToken(
-    { username: session.username, sellerAccountId, exp: session.exp },
+    { username: session.username, sid: session.sid, sellerAccountId, exp: session.exp },
     config.secret,
   );
   const response = NextResponse.json({ ok: true, sellerAccountId });

@@ -26,6 +26,7 @@ import {
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { E2E_ENV } from "./e2e-env.ts";
 import { RETURN_FIXTURES } from "./return-fixtures.ts";
 
 type Mode = "seeded" | "empty" | "db-error";
@@ -33,17 +34,6 @@ type Mode = "seeded" | "empty" | "db-error";
 const WEB_DIR = path.resolve(import.meta.dirname, "../..");
 const REPO_ROOT = path.resolve(WEB_DIR, "../..");
 const MODES: readonly Mode[] = ["seeded", "empty", "db-error"];
-
-/** Fixed E2E environment: mock SP-API only (no Amazon calls) and a non-India server timezone. */
-const E2E_ENV = {
-  SPAPI_MODE: "mock",
-  TZ: "UTC",
-  SELLER_NAME: "E2E store",
-  DASHBOARD_NOW_ISO: "2026-11-27T12:00:00.000Z",
-  AUTH_USERNAME: "e2e-operator",
-  AUTH_PASSWORD: "e2e-test-password",
-  AUTH_SECRET: "e2e-test-secret-0123456789abcdef0123456789",
-} as const;
 
 function argument(name: string): string {
   const prefix = `--${name}=`;

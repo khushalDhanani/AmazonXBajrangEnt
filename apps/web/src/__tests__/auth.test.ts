@@ -9,7 +9,10 @@ import {
   signSessionToken,
   verifyCredentials,
   verifySessionToken,
+  type SessionPayload,
 } from "../server/auth";
+import { isDatabaseUnreachable } from "../server/db-unreachable";
+import { LoginRateLimiter, loginClientKey } from "../server/login-rate-limit";
 
 let testDb: TestDatabase | null = null;
 let mockCookieToken: string | undefined;
@@ -32,6 +35,8 @@ import { POST as loginPost } from "../app/api/auth/login/route";
 import { POST as logoutPost } from "../app/api/auth/logout/route";
 import { POST as switchAccountPost } from "../app/api/session/account/route";
 import { proxy } from "../proxy";
+
+const SID = "22222222-2222-4222-8222-222222222222";
 
 const TEST_ENV = {
   AUTH_USERNAME: "operator",
@@ -65,6 +70,7 @@ describe("auth utilities", () => {
     const token = signSessionToken(
       {
         username: "operator",
+        sid: SID,
         sellerAccountId: "11111111-1111-4111-8111-111111111111",
         exp: 1_700_003_600,
       },
@@ -72,6 +78,7 @@ describe("auth utilities", () => {
     );
     expect(verifySessionToken(token, config, now)).toEqual({
       username: "operator",
+      sid: SID,
       sellerAccountId: "11111111-1111-4111-8111-111111111111",
       exp: 1_700_003_600,
     });
@@ -83,8 +90,17 @@ describe("auth utilities", () => {
     // Expired token is rejected.
     expect(verifySessionToken(token, config, 1_700_003_601_000)).toBeNull();
     // Token signed for another username is rejected.
-    const otherUser = signSessionToken({ username: "someone", exp: 1_700_003_600 }, config.secret);
+    const otherUser = signSessionToken(
+      { username: "someone", sid: SID, exp: 1_700_003_600 },
+      config.secret,
+    );
     expect(verifySessionToken(otherUser, config, now)).toBeNull();
+    // A token from before revocable sessions (no sid) is no longer accepted.
+    const legacy = signSessionToken(
+      { username: "operator", exp: 1_700_003_600 } as unknown as SessionPayload,
+      config.secret,
+    );
+    expect(verifySessionToken(legacy, config, now)).toBeNull();
   });
 
   it("sanitizes redirect targets to prevent open redirects", () => {
@@ -127,7 +143,7 @@ describe("Next.js proxy and auth routes", () => {
     );
 
     const token = signSessionToken(
-      { username: TEST_ENV.AUTH_USERNAME, exp: Math.floor(Date.now() / 1000) + 3600 },
+      { username: TEST_ENV.AUTH_USERNAME, sid: SID, exp: Math.floor(Date.now() / 1000) + 3600 },
       TEST_ENV.AUTH_SECRET,
     );
     const authedOrders = proxy(
@@ -142,8 +158,10 @@ describe("Next.js proxy and auth routes", () => {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${token}` },
       }),
     );
-    expect(authedLogin.status).toBe(307);
-    expect(authedLogin.headers.get("location")).toBe("http://localhost:3001/");
+    // The proxy cannot see revocation, so it never redirects away from /login (the login page,
+    // which checks the session in the database, does that). Redirecting here looped forever
+    // with a revoked cookie.
+    expect(authedLogin.status).toBe(200);
   });
 
   it("logs in, sets an HttpOnly session cookie, switches seller accounts, and logs out", async (ctx) => {
@@ -206,10 +224,146 @@ describe("Next.js proxy and auth routes", () => {
     const verified = verifySessionToken(switchedToken, loadAuthConfig(TEST_ENV)!);
     expect(verified?.sellerAccountId).toBe(storeB.id);
 
-    const loggedOut = logoutPost(
-      new Request("http://localhost/api/auth/logout", { method: "POST" }),
+    // Logout from another site is rejected and leaves the session working.
+    expect(
+      (
+        await logoutPost(
+          new Request("http://localhost/api/auth/logout", {
+            method: "POST",
+            headers: { origin: "https://evil.example" },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+
+    const loggedOut = await logoutPost(
+      new Request("http://localhost/api/auth/logout", {
+        method: "POST",
+        headers: { origin: "http://localhost" },
+      }),
     );
     expect(loggedOut.status).toBe(200);
     expect(loggedOut.headers.get("set-cookie")).toContain("Max-Age=0");
+
+    // The server revoked the session: the same (stolen) cookie no longer works.
+    const afterLogout = await switchAccountPost(
+      new Request("http://localhost/api/session/account", {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost" },
+        body: JSON.stringify({ sellerAccountId: storeB.id }),
+      }),
+    );
+    expect(afterLogout.status).toBe(401);
+  });
+
+  it("locks a client out with 429 after 5 failed logins, even for the right password", async (ctx) => {
+    try {
+      testDb = await createTestDatabase();
+    } catch (error: unknown) {
+      return ctx.skip(
+        `PostgreSQL unreachable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+    const login = (password: string, ip: string) =>
+      loginPost(
+        new Request("http://localhost/api/auth/login", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://localhost",
+            "x-forwarded-for": ip,
+          },
+          body: JSON.stringify({ username: "operator", password }),
+        }),
+      );
+
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      expect((await login("wrong", "203.0.113.7")).status).toBe(401);
+    }
+    const fifth = await login("wrong", "203.0.113.7");
+    expect(fifth.status).toBe(429);
+    expect(Number(fifth.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect((await login(TEST_ENV.AUTH_PASSWORD, "203.0.113.7")).status).toBe(429);
+    // Another client is not affected.
+    expect((await login(TEST_ENV.AUTH_PASSWORD, "203.0.113.8")).status).toBe(200);
+  });
+
+  it("rejects a non-JSON login body before counting it", async () => {
+    const res = await loginPost(
+      new Request("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: { "content-type": "text/plain", origin: "http://localhost" },
+        body: "username=operator&password=x",
+      }),
+    );
+    expect(res.status).toBe(415);
+  });
+});
+
+describe("LoginRateLimiter", () => {
+  const options = {
+    maxFailuresPerClient: 3,
+    maxFailuresGlobal: 5,
+    windowMs: 1000,
+    lockoutMs: 5000,
+  };
+
+  it("locks a client after its limit and releases it after the lockout", () => {
+    const limiter = new LoginRateLimiter(options);
+    limiter.recordFailure("a", 0);
+    limiter.recordFailure("a", 10);
+    expect(limiter.retryAfterSeconds("a", 20)).toBe(0);
+    limiter.recordFailure("a", 20);
+    expect(limiter.retryAfterSeconds("a", 20)).toBe(5);
+    expect(limiter.retryAfterSeconds("b", 20)).toBe(0);
+    expect(limiter.retryAfterSeconds("a", 5020)).toBe(0);
+  });
+
+  it("forgets failures outside the window and on success", () => {
+    const limiter = new LoginRateLimiter(options);
+    limiter.recordFailure("a", 0);
+    limiter.recordFailure("a", 10);
+    limiter.recordFailure("a", 2000);
+    expect(limiter.retryAfterSeconds("a", 2000)).toBe(0);
+    limiter.recordFailure("a", 2010);
+    limiter.recordSuccess("a");
+    limiter.recordFailure("a", 2020);
+    expect(limiter.retryAfterSeconds("a", 2020)).toBe(0);
+  });
+
+  it("locks every client once the global limit is reached across many addresses", () => {
+    const limiter = new LoginRateLimiter(options);
+    for (let i = 0; i < 5; i += 1) limiter.recordFailure(`client-${i}`, i);
+    expect(limiter.retryAfterSeconds("never-seen", 10)).toBe(5);
+  });
+
+  it("reads the client key from the proxy headers", () => {
+    const req = (headers: Record<string, string>) => new Request("http://localhost/", { headers });
+    expect(loginClientKey(req({ "x-forwarded-for": "198.51.100.1, 10.0.0.1" }))).toBe(
+      "198.51.100.1",
+    );
+    expect(loginClientKey(req({ "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
+    expect(loginClientKey(req({}))).toBe("unknown");
+  });
+});
+
+describe("isDatabaseUnreachable", () => {
+  const withCode = (code: string) =>
+    new Error("Failed query", { cause: Object.assign(new Error("x"), { code }) });
+
+  it("is true only when the database cannot be reached at all", () => {
+    expect(isDatabaseUnreachable(withCode("ECONNREFUSED"))).toBe(true);
+    expect(isDatabaseUnreachable(withCode("08006"))).toBe(true);
+    expect(isDatabaseUnreachable(withCode("57P03"))).toBe(true);
+    expect(isDatabaseUnreachable(withCode("3D000"))).toBe(true);
+    expect(
+      isDatabaseUnreachable(
+        new AggregateError([Object.assign(new Error("x"), { code: "ECONNREFUSED" })]),
+      ),
+    ).toBe(true);
+    // A failing query on a reachable database must not bypass the revocation check.
+    expect(isDatabaseUnreachable(withCode("42P01"))).toBe(false);
+    expect(isDatabaseUnreachable(withCode("40P01"))).toBe(false);
+    expect(isDatabaseUnreachable(new Error("unexpected"))).toBe(false);
   });
 });
