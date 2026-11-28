@@ -99,7 +99,11 @@ export {
   type OrderReturnInput,
   type StoredReportRow,
 } from "./order-returns.ts";
-export { ensureSellerAccount, type SellerAccountRef } from "./seller-accounts.ts";
+export {
+  ensureSellerAccount,
+  listSellerAccounts,
+  type SellerAccountRef,
+} from "./seller-accounts.ts";
 export {
   acquireLease,
   advanceSyncCursor,

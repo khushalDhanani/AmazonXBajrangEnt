@@ -1,12 +1,17 @@
 import { setOrderCostTreatment } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { getDb } from "@/server/db";
+import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_ORDER_ID_LENGTH = 64;
 
 /** Saves the seller's recovered/lost mark for a returned order's COGS and packing. */
 export async function POST(request: Request) {
+  const session = await requireApiSession();
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -18,11 +23,6 @@ export async function POST(request: Request) {
   }
 
   const record = body as Record<string, unknown>;
-  const sellerAccountId =
-    typeof record.sellerAccountId === "string" ? record.sellerAccountId.trim() : "";
-  if (!UUID_PATTERN.test(sellerAccountId)) {
-    return NextResponse.json({ error: "Invalid sellerAccountId" }, { status: 400 });
-  }
   const amazonOrderId = typeof record.amazonOrderId === "string" ? record.amazonOrderId.trim() : "";
   if (!amazonOrderId || amazonOrderId.length > MAX_ORDER_ID_LENGTH) {
     return NextResponse.json({ error: "Invalid amazonOrderId" }, { status: 400 });
@@ -35,8 +35,14 @@ export async function POST(request: Request) {
     );
   }
 
+  const db = getDb();
+  const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
+  if (!account.ok) {
+    return NextResponse.json({ error: account.error }, { status: account.status });
+  }
+
   try {
-    await setOrderCostTreatment(getDb(), sellerAccountId, amazonOrderId, treatment);
+    await setOrderCostTreatment(db, account.sellerAccountId, amazonOrderId, treatment);
     return NextResponse.json({ ok: true, treatment });
   } catch (error: unknown) {
     const notFound = error instanceof Error && error.message === "Order not found";

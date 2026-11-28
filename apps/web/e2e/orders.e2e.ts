@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { SEEDED_ORDER_COUNT } from "./support/helpers";
+import { SEEDED_ORDER_COUNT, signIn } from "./support/helpers";
 
 /** Labels StatusBadge shows for the order statuses present in the synthetic test fixtures. */
 const ORDER_STATUS_LABELS = new Set([
@@ -13,6 +13,9 @@ const ORDER_STATUS_LABELS = new Set([
 ]);
 
 test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("lists every synced order with a status label and no fake ₹0.00 totals", async ({
     page,
   }) => {

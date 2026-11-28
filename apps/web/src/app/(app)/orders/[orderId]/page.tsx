@@ -34,6 +34,7 @@ import {
 } from "@/lib/finance-query";
 import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
 import { getDb } from "@/server/db";
+import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
 export const metadata: Metadata = { title: "Order · Amazon India Seller Dashboard" };
 
@@ -352,13 +353,19 @@ export default async function OrderDetailPage({
   }
 
   await connection();
-  const order = await getOrderDetail(getDb(), orderId);
+  const session = await requirePageSession();
+  const db = getDb();
+  const { activeAccount } = await resolveActiveSellerAccount(db, session);
+  if (!activeAccount) {
+    notFound();
+  }
+  const order = await getOrderDetail(db, orderId, activeAccount.id);
   if (!order) {
     notFound();
   }
 
   const finance = await getOrderFinanceDetail(
-    getDb(),
+    db,
     order.sellerAccountId,
     order.amazonOrderId,
     order.items,

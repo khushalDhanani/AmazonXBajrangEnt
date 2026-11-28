@@ -40,3 +40,14 @@ export function orderLinks(page: Page): Locator {
   return page.getByRole("table").getByRole("link", { name: /^\d{3}-\d{7}-\d{7}$/ });
 }
 export const NOT_FOUND_TEXT = "This page could not be found.";
+
+export const E2E_AUTH = {
+  username: "e2e-operator",
+  password: "e2e-test-password",
+} as const;
+
+/** Signs into the E2E server using the real /api/auth/login endpoint. */
+export async function signIn(page: Page): Promise<void> {
+  const response = await page.request.post("/api/auth/login", { data: E2E_AUTH });
+  expect(response.status(), "E2E login failed").toBe(200);
+}

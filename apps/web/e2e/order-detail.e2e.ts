@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { signIn } from "./support/helpers";
 
 test.describe("order detail (synthetic test fixtures)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("shows compact sections, Prime and Business flags, and per-item tax from proceeds", async ({
     page,
   }) => {

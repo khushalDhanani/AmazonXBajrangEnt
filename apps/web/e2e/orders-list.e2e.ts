@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
-import { orderLinks, SEEDED_ORDER_COUNT } from "./support/helpers";
+import { orderLinks, SEEDED_ORDER_COUNT, signIn } from "./support/helpers";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -24,6 +24,9 @@ async function applyFilters(page: Page): Promise<void> {
 }
 
 test.describe("orders list (synthetic test fixtures)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("filters by status and fulfillment channel, and clears back to every order", async ({
     page,
   }) => {

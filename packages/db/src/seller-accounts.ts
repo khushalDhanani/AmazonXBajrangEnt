@@ -1,10 +1,18 @@
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { sellerAccounts } from "./schema.ts";
 
 export interface SellerAccountRef {
   id: string;
   name: string;
+}
+
+/** Lists all configured seller accounts in creation order. */
+export async function listSellerAccounts(db: Database): Promise<SellerAccountRef[]> {
+  return db
+    .select({ id: sellerAccounts.id, name: sellerAccounts.name })
+    .from(sellerAccounts)
+    .orderBy(asc(sellerAccounts.createdAt));
 }
 
 /**

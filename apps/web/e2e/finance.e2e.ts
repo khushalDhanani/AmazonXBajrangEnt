@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { signIn } from "./support/helpers";
 
 test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("displays settlement breakdowns, Other / unclassified charges, and pending finances", async ({
     page,
   }) => {

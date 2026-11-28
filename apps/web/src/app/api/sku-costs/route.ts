@@ -2,11 +2,16 @@ import { upsertSkuCost } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { parseGstRateInput, parseInrInput } from "@/lib/finance-query";
 import { getDb } from "@/server/db";
+import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SKU_LENGTH = 128;
 
 export async function POST(request: Request) {
+  const session = await requireApiSession();
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -25,17 +30,6 @@ export async function POST(request: Request) {
       { error: `SKU must be between 1 and ${MAX_SKU_LENGTH} characters` },
       { status: 400 },
     );
-  }
-
-  let sellerAccountId: string | undefined;
-  if (record.sellerAccountId !== undefined && record.sellerAccountId !== null) {
-    if (
-      typeof record.sellerAccountId !== "string" ||
-      !UUID_PATTERN.test(record.sellerAccountId.trim())
-    ) {
-      return NextResponse.json({ error: "Invalid sellerAccountId" }, { status: 400 });
-    }
-    sellerAccountId = record.sellerAccountId.trim();
   }
 
   const rawCogs = record.cogs === null || record.cogs === undefined ? null : String(record.cogs);
@@ -92,11 +86,17 @@ export async function POST(request: Request) {
     gstMode = record.gstMode;
   }
 
+  const db = getDb();
+  const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
+  if (!account.ok) {
+    return NextResponse.json({ error: account.error }, { status: account.status });
+  }
+
   try {
     const saved = await upsertSkuCost(
-      getDb(),
+      db,
       {
-        sellerAccountId,
+        sellerAccountId: account.sellerAccountId,
         sku: rawSku,
         cogsMinor: parsedCogs.minor,
         packagingMinor: parsedPackaging.minor,

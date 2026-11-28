@@ -1,4 +1,4 @@
-import { and, asc, count, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { getPendingFinancesCount } from "./finance-summary.ts";
 import { displayStatusSql } from "./order-queries.ts";
@@ -37,6 +37,7 @@ export async function getDashboardSummary(
   db: Database,
   now: Date = new Date(),
   toShipLimit = 10,
+  sellerAccountId?: string,
 ): Promise<DashboardSummary> {
   if (Number.isNaN(now.getTime())) {
     throw new Error("now must be a valid Date");
@@ -46,7 +47,18 @@ export async function getDashboardSummary(
   }
 
   const lateRiskCutoff = new Date(now.getTime() + LATE_RISK_WINDOW_MS);
-  const toShipCondition = inArray(orders.fulfillmentStatus, [...TO_SHIP_FULFILLMENT_STATUSES]);
+  const accountCondition = sellerAccountId
+    ? eq(orders.sellerAccountId, sellerAccountId)
+    : undefined;
+  const toShipBase = inArray(orders.fulfillmentStatus, [...TO_SHIP_FULFILLMENT_STATUSES]);
+  const toShipCondition = accountCondition ? and(accountCondition, toShipBase) : toShipBase;
+  const inTransitSql = sql`(${displayStatusSql}) IS DISTINCT FROM 'RETURNED'
+    AND EXISTS (
+      SELECT 1 FROM "order_packages"
+      WHERE "order_packages"."order_id" = "orders"."id"
+        AND "order_packages"."status" IN ('IN_TRANSIT', 'SHIPPED')
+    )`;
+  const inTransitCondition = accountCondition ? and(accountCondition, inTransitSql) : inTransitSql;
 
   const [[toShipRow], [lateRiskRow], [inTransitRow], feesPendingCount, toShipOrders] =
     await Promise.all([
@@ -61,18 +73,8 @@ export async function getDashboardSummary(
             lte(orders.shipByLatest, lateRiskCutoff),
           ),
         ),
-      db
-        .select({ total: count() })
-        .from(orders)
-        .where(
-          sql`(${displayStatusSql}) IS DISTINCT FROM 'RETURNED'
-            AND EXISTS (
-              SELECT 1 FROM "order_packages"
-              WHERE "order_packages"."order_id" = "orders"."id"
-                AND "order_packages"."status" IN ('IN_TRANSIT', 'SHIPPED')
-            )`,
-        ),
-      getPendingFinancesCount(db),
+      db.select({ total: count() }).from(orders).where(inTransitCondition),
+      getPendingFinancesCount(db, sellerAccountId),
       db
         .select({
           id: orders.id,

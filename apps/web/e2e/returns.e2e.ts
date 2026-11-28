@@ -1,8 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { orderLinks } from "./support/helpers";
+import { orderLinks, signIn } from "./support/helpers";
 
 // Synthetic return events (e2e/support/return-fixtures.ts) for orders in ORDER_FIXTURES.
 test.describe("returns and delivery: one displayed status (synthetic test fixtures)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("each order shows exactly one status, with returns taking precedence over delivery", async ({
     page,
   }) => {

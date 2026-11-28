@@ -110,6 +110,7 @@ export type OrderSortField = (typeof ORDER_SORT_FIELDS)[number];
 export type SortDirection = "asc" | "desc";
 
 export interface OrderListQuery {
+  sellerAccountId?: string;
   /** Inclusive lower bound on createdTime. */
   createdFrom?: Date;
   /** Exclusive upper bound on createdTime. */
@@ -157,6 +158,7 @@ function escapeLikePattern(value: string): string {
 
 function buildOrderFilters(query: OrderListQuery): SQL | undefined {
   const conditions: SQL[] = [];
+  if (query.sellerAccountId) conditions.push(eq(orders.sellerAccountId, query.sellerAccountId));
   if (query.createdFrom) conditions.push(gte(orders.createdTime, query.createdFrom));
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
@@ -231,18 +233,34 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
 }
 
 /** Distinct marketplace IDs present in synced orders, for the marketplace filter. */
-export async function listOrderMarketplaces(db: Database): Promise<string[]> {
+export async function listOrderMarketplaces(
+  db: Database,
+  sellerAccountId?: string,
+): Promise<string[]> {
+  const where = sellerAccountId
+    ? and(eq(orders.sellerAccountId, sellerAccountId), isNotNull(orders.marketplaceId))
+    : isNotNull(orders.marketplaceId);
   const rows = await db
     .selectDistinct({ marketplaceId: orders.marketplaceId })
     .from(orders)
-    .where(isNotNull(orders.marketplaceId))
+    .where(where)
     .orderBy(asc(orders.marketplaceId));
   return rows.flatMap((row) => (row.marketplaceId ? [row.marketplaceId] : []));
 }
 
-/** Loads one order with its items, proceeds lines and packages, or null if it does not exist. */
-export async function getOrderDetail(db: Database, orderId: string): Promise<OrderDetail | null> {
-  const [order] = await db.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+/**
+ * Loads one order with its items, proceeds lines and packages, or null if it does not exist
+ * (or belongs to a different seller account when `sellerAccountId` is provided).
+ */
+export async function getOrderDetail(
+  db: Database,
+  orderId: string,
+  sellerAccountId?: string,
+): Promise<OrderDetail | null> {
+  const where = sellerAccountId
+    ? and(eq(orders.id, orderId), eq(orders.sellerAccountId, sellerAccountId))
+    : eq(orders.id, orderId);
+  const [order] = await db.select().from(orders).where(where).limit(1);
   if (!order) {
     return null;
   }
@@ -308,9 +326,12 @@ export async function getOrderDetail(db: Database, orderId: string): Promise<Ord
   };
 }
 
-/** Orders sync status for every seller account; accounts that never synced have null fields. */
-export async function listOrdersSyncStatus(db: Database): Promise<OrdersSyncStatus[]> {
-  return db
+/** Orders sync status for seller accounts; accounts that never synced have null fields. */
+export async function listOrdersSyncStatus(
+  db: Database,
+  sellerAccountId?: string,
+): Promise<OrdersSyncStatus[]> {
+  const baseQuery = db
     .select({
       sellerAccountId: sellerAccounts.id,
       sellerAccountName: sellerAccounts.name,
@@ -321,6 +342,9 @@ export async function listOrdersSyncStatus(db: Database): Promise<OrdersSyncStat
     .leftJoin(
       syncState,
       and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "orders")),
-    )
-    .orderBy(asc(sellerAccounts.createdAt));
+    );
+  const filtered = sellerAccountId
+    ? baseQuery.where(eq(sellerAccounts.id, sellerAccountId))
+    : baseQuery;
+  return filtered.orderBy(asc(sellerAccounts.createdAt));
 }

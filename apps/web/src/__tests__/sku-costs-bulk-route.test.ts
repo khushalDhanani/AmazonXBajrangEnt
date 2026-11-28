@@ -4,6 +4,7 @@ import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let testDb: TestDatabase | null = null;
+let mockAuthenticated = true;
 
 vi.mock("@/server/db", () => ({
   getDb: () => {
@@ -11,6 +12,17 @@ vi.mock("@/server/db", () => ({
     return testDb.db;
   },
 }));
+
+vi.mock("@/server/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/session")>();
+  return {
+    ...actual,
+    requireApiSession: async () =>
+      mockAuthenticated
+        ? { username: "operator", exp: Math.floor(Date.now() / 1000) + 3600 }
+        : null,
+  };
+});
 
 import { POST } from "../app/api/sku-costs/bulk/route";
 
@@ -24,6 +36,7 @@ function jsonRequest(body: unknown): Request {
 
 describe("POST /api/sku-costs/bulk (synthetic test fixtures)", () => {
   beforeEach(async (ctx) => {
+    mockAuthenticated = true;
     try {
       testDb = await createTestDatabase();
     } catch (error: unknown) {
@@ -116,5 +129,19 @@ describe("POST /api/sku-costs/bulk (synthetic test fixtures)", () => {
     ]) {
       expect((await POST(jsonRequest(body))).status).toBe(400);
     }
+
+    const other = await ensureSellerAccount(testDb.db, "Other store");
+    expect(
+      (
+        await POST(
+          jsonRequest({ sellerAccountId: other.id, rows: [{ sku: "STOLE-BG-OS", cogs: "1" }] }),
+        )
+      ).status,
+    ).toBe(403);
+
+    mockAuthenticated = false;
+    expect((await POST(jsonRequest({ rows: [{ sku: "STOLE-BG-OS", cogs: "1" }] }))).status).toBe(
+      401,
+    );
   });
 });

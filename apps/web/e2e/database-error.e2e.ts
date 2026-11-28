@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { signIn } from "./support/helpers";
 
 test.describe("database unavailable", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("Orders shows the error state with a retry action and no internal details", async ({
     page,
   }) => {

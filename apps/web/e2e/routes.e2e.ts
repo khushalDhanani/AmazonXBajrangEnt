@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { NOT_FOUND_TEXT, orderLinks } from "./support/helpers";
+import { NOT_FOUND_TEXT, orderLinks, signIn } from "./support/helpers";
 
 test.describe("routes (production build)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("Dashboard renders live shipping and finance metrics and Orders to ship soon", async ({
     page,
   }) => {

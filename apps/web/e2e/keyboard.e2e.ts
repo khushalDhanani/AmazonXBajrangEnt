@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { expectVisibleFocus, tabTo } from "./support/helpers";
+import { expectVisibleFocus, signIn, tabTo } from "./support/helpers";
 
 test.describe("keyboard use", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("the first Tab reveals the skip link, which moves focus to the main content", async ({
     page,
   }) => {

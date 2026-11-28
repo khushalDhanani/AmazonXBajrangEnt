@@ -663,18 +663,20 @@ export function reconcileTransaction(tx: FinTransactionWithBreakdowns): Transact
 /**
  * Counts non-cancelled orders that do not yet have any rows in `fin_transactions`.
  */
-export async function getPendingFinancesCount(db: Database): Promise<number> {
-  const [row] = await db
-    .select({ total: count() })
-    .from(orders)
-    .where(
-      sql`${orders.fulfillmentStatus} IS DISTINCT FROM 'CANCELLED'
-        AND NOT EXISTS (
-          SELECT 1 FROM "fin_transactions"
-          WHERE "fin_transactions"."seller_account_id" = "orders"."seller_account_id"
-            AND "fin_transactions"."amazon_order_id" = "orders"."amazon_order_id"
-        )`,
-    );
+export async function getPendingFinancesCount(
+  db: Database,
+  sellerAccountId?: string,
+): Promise<number> {
+  const pendingSql = sql`${orders.fulfillmentStatus} IS DISTINCT FROM 'CANCELLED'
+    AND NOT EXISTS (
+      SELECT 1 FROM "fin_transactions"
+      WHERE "fin_transactions"."seller_account_id" = "orders"."seller_account_id"
+        AND "fin_transactions"."amazon_order_id" = "orders"."amazon_order_id"
+    )`;
+  const where = sellerAccountId
+    ? and(eq(orders.sellerAccountId, sellerAccountId), pendingSql)
+    : pendingSql;
+  const [row] = await db.select({ total: count() }).from(orders).where(where);
   return row?.total ?? 0;
 }
 
@@ -791,6 +793,7 @@ export async function getOrderFinanceDetail(
 export type FinanceFilterStatus = "all" | "settled" | "pending";
 
 export interface FinanceOrdersQuery {
+  sellerAccountId?: string;
   createdFrom?: Date;
   createdBefore?: Date;
   search?: string;
@@ -860,6 +863,7 @@ export async function listFinanceOrders(
   }
 
   const conditions: SQL[] = [];
+  if (query.sellerAccountId) conditions.push(eq(orders.sellerAccountId, query.sellerAccountId));
   if (query.createdFrom) conditions.push(gte(orders.createdTime, query.createdFrom));
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   const search = query.search?.trim();
@@ -1112,9 +1116,12 @@ export async function listFinanceOrders(
   };
 }
 
-/** Finances sync status for every seller account; accounts never synced have null fields. */
-export async function listFinancesSyncStatus(db: Database): Promise<OrdersSyncStatus[]> {
-  return db
+/** Finances sync status for seller accounts; accounts never synced have null fields. */
+export async function listFinancesSyncStatus(
+  db: Database,
+  sellerAccountId?: string,
+): Promise<OrdersSyncStatus[]> {
+  const baseQuery = db
     .select({
       sellerAccountId: sellerAccounts.id,
       sellerAccountName: sellerAccounts.name,
@@ -1125,6 +1132,9 @@ export async function listFinancesSyncStatus(db: Database): Promise<OrdersSyncSt
     .leftJoin(
       syncState,
       and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "finances")),
-    )
-    .orderBy(asc(sellerAccounts.createdAt));
+    );
+  const filtered = sellerAccountId
+    ? baseQuery.where(eq(sellerAccounts.id, sellerAccountId))
+    : baseQuery;
+  return filtered.orderBy(asc(sellerAccounts.createdAt));
 }

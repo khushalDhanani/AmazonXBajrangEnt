@@ -4,10 +4,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireLease,
   ensureSellerAccount,
+  getDashboardSummary,
   getOrderDetail,
+  listFinanceOrders,
   listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
+  listSellerAccounts,
+  listSkuCatalog,
   markSyncFailure,
   markSyncSuccess,
   saveOrder,
@@ -316,5 +320,61 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     const detail = await getOrderDetail(db, orderId);
     expect(detail?.rawPayload?.payload).toMatchObject({ orderId: fixture.orderId });
     expect(detail?.rawPayload?.fetchedAt).toBeInstanceOf(Date);
+  });
+
+  it("isolates orders, marketplaces, order details, sync status, dashboard, finance, and SKU catalog per seller account", async () => {
+    if (!testDb) throw new Error("test database not created");
+    const { db } = testDb;
+    const storeA = await ensureSellerAccount(db, "Store A");
+    const storeB = await ensureSellerAccount(db, "Store B");
+    expect((await listSellerAccounts(db)).map((a) => a.id)).toEqual([storeA.id, storeB.id]);
+
+    const orderA = structuredClone(WITH_TOTAL);
+    const orderB: Order = {
+      ...structuredClone(WITHOUT_TOTAL),
+      orderId: "408-9999999-9999999",
+      salesChannel: { marketplaceId: "A1F83G8C2ARO7P", marketplaceName: "Amazon.co.uk" },
+      fulfillment: { fulfillmentStatus: "UNSHIPPED", fulfilledBy: "MERCHANT" },
+      orderItems: [
+        { orderItemId: "item-b-only", quantityOrdered: 1, product: { sellerSku: "SKU-ONLY-B" } },
+      ],
+    };
+
+    const savedA = await saveOrder(db, storeA.id, orderA);
+    const savedB = await saveOrder(db, storeB.id, orderB);
+    await saveRawPayload(db, {
+      sellerAccountId: storeB.id,
+      source: "orders_v2026_01_01",
+      externalId: orderB.orderId,
+      payload: orderB,
+    });
+
+    const listA = await listOrders(db, { limit: 50, sellerAccountId: storeA.id });
+    expect(listA.total).toBe(1);
+    expect(listA.rows.map((r) => r.amazonOrderId)).toEqual([orderA.orderId]);
+
+    expect(await listOrderMarketplaces(db, storeA.id)).toEqual(["A21TJRUUN4KGV"]);
+    expect(await listOrderMarketplaces(db, storeB.id)).toEqual(["A1F83G8C2ARO7P"]);
+
+    expect((await getOrderDetail(db, savedA.orderId, storeA.id))?.amazonOrderId).toBe(
+      orderA.orderId,
+    );
+    expect(await getOrderDetail(db, savedB.orderId, storeA.id)).toBeNull();
+    expect((await getOrderDetail(db, savedB.orderId, storeB.id))?.rawPayload).not.toBeNull();
+
+    expect((await listOrdersSyncStatus(db, storeA.id)).map((s) => s.sellerAccountId)).toEqual([
+      storeA.id,
+    ]);
+
+    const summaryA = await getDashboardSummary(db, new Date("2026-11-23T00:00:00Z"), 10, storeA.id);
+    expect(summaryA.toShipCount).toBe(0);
+    const summaryB = await getDashboardSummary(db, new Date("2026-11-23T00:00:00Z"), 10, storeB.id);
+    expect(summaryB.toShipCount).toBe(1);
+
+    const financeA = await listFinanceOrders(db, { limit: 50, sellerAccountId: storeA.id });
+    expect(financeA.rows.map((r) => r.amazonOrderId)).toEqual([orderA.orderId]);
+
+    const catalogA = await listSkuCatalog(db, storeA.id);
+    expect(catalogA.rows.map((r) => r.sku)).toEqual(["SKU-B"]);
   });
 });

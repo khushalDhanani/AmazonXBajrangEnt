@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { signIn } from "./support/helpers";
 
 test.describe("empty database (seller account, no synced orders)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("Dashboard shows zero counts and No unshipped orders when empty", async ({ page }) => {
     const response = await page.goto("/");
     expect(response?.status()).toBe(200);

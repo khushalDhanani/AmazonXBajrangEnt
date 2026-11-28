@@ -1,9 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { expectNoPageHorizontalScroll, orderLinks, tabTo } from "./support/helpers";
+import { expectNoPageHorizontalScroll, orderLinks, signIn, tabTo } from "./support/helpers";
 
 const MIN_TOUCH_TARGET = 44;
 
 test.describe("360px wide screen", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("pages never scroll sideways; wide tables scroll inside their own container", async ({
     page,
   }) => {

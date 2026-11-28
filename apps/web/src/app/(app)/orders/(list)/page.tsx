@@ -40,6 +40,7 @@ import {
   type OrdersPageState,
 } from "@/lib/orders-query";
 import { getDb } from "@/server/db";
+import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 import type { OrderListRow, OrderSortField } from "@amazonxbaj/db";
 
 export const metadata: Metadata = { title: "Orders · Amazon India Seller Dashboard" };
@@ -283,13 +284,17 @@ export default async function OrdersPage({
 }) {
   // Orders come from the database that the worker keeps in sync; render per request.
   await connection();
+  const session = await requirePageSession();
   const state = parseOrdersPageState(await searchParams);
   const db = getDb();
-  const [list, syncStatus, marketplaces] = await Promise.all([
-    listOrders(db, toOrderListQuery(state)),
-    listOrdersSyncStatus(db),
-    listOrderMarketplaces(db),
-  ]);
+  const { activeAccount } = await resolveActiveSellerAccount(db, session);
+  const [list, syncStatus, marketplaces] = activeAccount
+    ? await Promise.all([
+        listOrders(db, { ...toOrderListQuery(state), sellerAccountId: activeAccount.id }),
+        listOrdersSyncStatus(db, activeAccount.id),
+        listOrderMarketplaces(db, activeAccount.id),
+      ])
+    : [{ rows: [], total: 0 }, [], []];
   const filtered = hasActiveFilters(state);
 
   return (

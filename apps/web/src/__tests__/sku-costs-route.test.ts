@@ -4,6 +4,7 @@ import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let testDb: TestDatabase | null = null;
+let mockAuthenticated = true;
 
 vi.mock("@/server/db", () => ({
   getDb: () => {
@@ -11,6 +12,17 @@ vi.mock("@/server/db", () => ({
     return testDb.db;
   },
 }));
+
+vi.mock("@/server/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/session")>();
+  return {
+    ...actual,
+    requireApiSession: async () =>
+      mockAuthenticated
+        ? { username: "operator", exp: Math.floor(Date.now() / 1000) + 3600 }
+        : null,
+  };
+});
 
 import { POST } from "../app/api/sku-costs/route";
 
@@ -24,6 +36,7 @@ function jsonRequest(body: unknown): Request {
 
 describe("POST /api/sku-costs", () => {
   beforeEach(async (ctx) => {
+    mockAuthenticated = true;
     try {
       testDb = await createTestDatabase();
     } catch (error: unknown) {
@@ -141,5 +154,20 @@ describe("POST /api/sku-costs", () => {
     expect((await getSkuCostMapForAccount(testDb.db, account.id)).has("NOT-AN-AMAZON-SKU")).toBe(
       false,
     );
+  });
+
+  it("rejects unauthenticated requests with 401 and mismatched sellerAccountId with 403", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    await ensureSellerAccount(testDb.db, "My store");
+    const other = await ensureSellerAccount(testDb.db, "Other store");
+
+    const forbidden = await POST(
+      jsonRequest({ sellerAccountId: other.id, sku: "KURTI-RD-L", cogs: "100", packaging: "5" }),
+    );
+    expect(forbidden.status).toBe(403);
+
+    mockAuthenticated = false;
+    const unauth = await POST(jsonRequest({ sku: "KURTI-RD-L", cogs: "100", packaging: "5" }));
+    expect(unauth.status).toBe(401);
   });
 });

@@ -3,8 +3,8 @@ import { NextResponse } from "next/server";
 import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
 import { validateBulkRow } from "@/lib/sku-cost-csv";
 import { getDb } from "@/server/db";
+import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_ROWS = 2000;
 
 function optionalString(value: unknown): string | undefined | null {
@@ -18,6 +18,11 @@ function optionalString(value: unknown): string | undefined | null {
  * invalid or names a SKU Amazon never returned.
  */
 export async function POST(request: Request) {
+  const session = await requireApiSession();
+  if (!session) {
+    return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -28,11 +33,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
   }
   const record = body as Record<string, unknown>;
-  const sellerAccountId =
-    typeof record.sellerAccountId === "string" ? record.sellerAccountId.trim() : "";
-  if (!UUID_PATTERN.test(sellerAccountId)) {
-    return NextResponse.json({ error: "Invalid sellerAccountId" }, { status: 400 });
-  }
   if (!Array.isArray(record.rows) || record.rows.length === 0 || record.rows.length > MAX_ROWS) {
     return NextResponse.json(
       { error: `rows must be an array of 1 to ${MAX_ROWS} items` },
@@ -82,8 +82,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid rows; nothing was saved", errors }, { status: 400 });
   }
 
+  const db = getDb();
+  const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
+  if (!account.ok) {
+    return NextResponse.json({ error: account.error }, { status: account.status });
+  }
+
   try {
-    const saved = await bulkUpsertSkuCosts(getDb(), sellerAccountId, rows);
+    const saved = await bulkUpsertSkuCosts(db, account.sellerAccountId, rows);
     return NextResponse.json({ ok: true, saved });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "";

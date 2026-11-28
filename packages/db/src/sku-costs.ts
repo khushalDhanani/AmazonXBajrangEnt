@@ -62,23 +62,29 @@ export interface ListingsSyncInfo {
  */
 export async function listSkuCatalog(
   db: Database,
+  sellerAccountId?: string,
 ): Promise<{ syncs: ListingsSyncInfo[]; rows: SkuCatalogRow[] }> {
+  const accountsQuery = db
+    .select({
+      id: sellerAccounts.id,
+      name: sellerAccounts.name,
+      cursorTime: syncState.cursorTime,
+      lastSuccessAt: syncState.lastSuccessAt,
+      lastError: syncState.lastError,
+    })
+    .from(sellerAccounts)
+    .leftJoin(
+      syncState,
+      and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "listings")),
+    );
   const [accounts, listings, ordered, financed, costs, catalog] = await Promise.all([
-    db
-      .select({
-        id: sellerAccounts.id,
-        name: sellerAccounts.name,
-        cursorTime: syncState.cursorTime,
-        lastSuccessAt: syncState.lastSuccessAt,
-        lastError: syncState.lastError,
-      })
-      .from(sellerAccounts)
-      .leftJoin(
-        syncState,
-        and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "listings")),
-      )
-      .orderBy(asc(sellerAccounts.createdAt)),
-    db.select().from(listingItems),
+    (sellerAccountId
+      ? accountsQuery.where(eq(sellerAccounts.id, sellerAccountId))
+      : accountsQuery
+    ).orderBy(asc(sellerAccounts.createdAt)),
+    sellerAccountId
+      ? db.select().from(listingItems).where(eq(listingItems.sellerAccountId, sellerAccountId))
+      : db.select().from(listingItems),
     db
       .selectDistinct({
         sellerAccountId: orderItems.sellerAccountId,
@@ -86,7 +92,11 @@ export async function listSkuCatalog(
         asin: orderItems.asin,
       })
       .from(orderItems)
-      .where(isNotNull(orderItems.sku)),
+      .where(
+        sellerAccountId
+          ? and(eq(orderItems.sellerAccountId, sellerAccountId), isNotNull(orderItems.sku))
+          : isNotNull(orderItems.sku),
+      ),
     db
       .selectDistinct({
         sellerAccountId: finBreakdownLines.sellerAccountId,
@@ -94,8 +104,17 @@ export async function listSkuCatalog(
         asin: finBreakdownLines.asin,
       })
       .from(finBreakdownLines)
-      .where(isNotNull(finBreakdownLines.sku)),
-    db.select().from(skuCosts),
+      .where(
+        sellerAccountId
+          ? and(
+              eq(finBreakdownLines.sellerAccountId, sellerAccountId),
+              isNotNull(finBreakdownLines.sku),
+            )
+          : isNotNull(finBreakdownLines.sku),
+      ),
+    sellerAccountId
+      ? db.select().from(skuCosts).where(eq(skuCosts.sellerAccountId, sellerAccountId))
+      : db.select().from(skuCosts),
     db.select().from(catalogItems),
   ]);
 
