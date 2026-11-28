@@ -42,7 +42,9 @@ export function LoginForm({ configured, nextPath }: { configured: boolean; nextP
   return (
     <Card className="w-full max-w-sm shadow-sm">
       <CardHeader>
-        <CardTitle className="text-title">Sign in</CardTitle>
+        <CardTitle>
+          <h1 className="text-title">Sign in</h1>
+        </CardTitle>
         <CardDescription>Amazon India Seller Dashboard</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

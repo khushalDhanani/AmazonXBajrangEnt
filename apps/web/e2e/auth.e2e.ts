@@ -30,7 +30,9 @@ test.describe("authentication and route protection", () => {
     await page.getByLabel("Username").fill(E2E_AUTH.username);
     await page.getByLabel("Password").fill("wrong-password");
     await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page.getByRole("alert")).toContainText("Invalid username or password");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Invalid username or password" }),
+    ).toBeVisible();
 
     await page.getByLabel("Password").fill(E2E_AUTH.password);
     await page.getByRole("button", { name: "Sign in" }).click();

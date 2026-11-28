@@ -20,9 +20,9 @@ export type ApiSellerResolution =
 
 /** Reads and verifies the current session cookie, or returns null when unauthenticated. */
 export async function getServerSession(): Promise<SessionPayload | null> {
+  const cookieStore = await cookies();
   const config = loadAuthConfig();
   if (!config) return null;
-  const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   return verifySessionToken(token, config);
 }
