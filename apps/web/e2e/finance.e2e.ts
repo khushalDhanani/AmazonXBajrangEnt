@@ -153,7 +153,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     for (const [sku, cogs, packaging] of entries) {
       const row = page.getByRole("row").filter({ hasText: sku });
       await row.getByLabel(`COGS for ${sku}`).fill(cogs);
-      await row.getByLabel(`Packaging for ${sku}`).fill(packaging);
+      await row.getByLabel(`Packing for ${sku}`).fill(packaging);
       await Promise.all([
         page.waitForResponse(
           (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
@@ -165,7 +165,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // Saved values survive a full reload of the SKU Costs page.
     await page.reload();
     await expect(page.getByLabel("COGS for KURTI-RD-L")).toHaveValue("300.00");
-    await expect(page.getByLabel("Packaging for KURTI-RD-L")).toHaveValue("25.00");
+    await expect(page.getByLabel("Packing for KURTI-RD-L")).toHaveValue("25.00");
 
     // Finance (Amazon data) is unchanged by SKU cost edits.
     await page.goto("/finance");
@@ -179,5 +179,71 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(profit).toContainText("₹600.00");
     await expect(profit).toContainText("₹50.00");
     await expect(profit).toContainText("GST % not set");
+  });
+
+  test("SKU Costs lists Amazon SKUs with flags, and supports search, filter, bulk edit and CSV import", async ({
+    page,
+  }) => {
+    await page.goto("/sku-costs");
+    const table = page.getByRole("region", { name: "SKU costs" });
+
+    // No listings sync has run (mock mode): order SKUs are listed and flagged, never invented.
+    const palazzo = table.getByRole("row").filter({ hasText: "PALAZZO-NV-M" });
+    await expect(palazzo).toContainText("Orders API");
+    await expect(palazzo).toContainText("Listings not synced yet");
+    await expect(palazzo).toContainText("Not available");
+    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("");
+    await expect(palazzo.getByLabel("GST mode for PALAZZO-NV-M")).toHaveValue("");
+    await expect(page.getByText("last successful listings sync never")).toBeVisible();
+
+    // Search narrows the list by SKU.
+    await page.getByLabel("Search").fill("lehenga");
+    await expect(table.getByRole("row")).toHaveCount(2);
+    await page.getByLabel("Search").fill("");
+
+    // Bulk edit: set GST for two selected SKUs; other fields stay unchanged (empty).
+    await table.getByLabel("Select PALAZZO-NV-M").check();
+    await table.getByLabel("Select LEHENGA-PK-M").check();
+    await page.getByLabel("GST %", { exact: true }).fill("12");
+    await page.getByLabel("GST mode", { exact: true }).selectOption("exclusive");
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
+      page.getByRole("button", { name: "Apply to 2 selected" }).click(),
+    ]);
+    await expect(palazzo.getByLabel("GST % for PALAZZO-NV-M")).toHaveValue("12.00");
+    await expect(palazzo.getByLabel("GST mode for PALAZZO-NV-M")).toHaveValue("exclusive");
+    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("");
+
+    // CSV import with an unknown SKU saves nothing and lists the problem.
+    const csvInput = page.getByLabel("Import CSV");
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
+      csvInput.setInputFiles({
+        name: "costs.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\nNOT-AN-AMAZON-SKU,1,1\n"),
+      }),
+    ]);
+    await expect(page.getByRole("alert").filter({ hasText: "NOT-AN-AMAZON-SKU" })).toBeVisible();
+    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("");
+
+    // A valid CSV saves; GST values from the bulk edit are left unchanged.
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
+      csvInput.setInputFiles({
+        name: "costs.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\n"),
+      }),
+    ]);
+    await page.reload();
+    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("400.00");
+    await expect(palazzo.getByLabel("Packing for PALAZZO-NV-M")).toHaveValue("30.00");
+    await expect(palazzo.getByLabel("GST % for PALAZZO-NV-M")).toHaveValue("12.00");
+
+    // "Cost not set" hides PALAZZO (all four inputs set) and keeps LEHENGA (COGS not set).
+    await page.getByLabel("Show", { exact: true }).selectOption("not_set");
+    await expect(table.getByRole("row").filter({ hasText: "PALAZZO-NV-M" })).toHaveCount(0);
+    await expect(table.getByRole("row").filter({ hasText: "LEHENGA-PK-M" })).toHaveCount(1);
   });
 });

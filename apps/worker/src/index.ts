@@ -41,6 +41,33 @@ const financesScheduler = startScheduler({
   logger: runtime.logger,
 });
 
+// Listings never call Amazon on start or reload unless asked: the 24h schedule runs only with
+// SYNC_SCHEDULE_ENABLED=true, and its first run waits 24h unless LISTINGS_SYNC_ON_START=true.
+// Run `pnpm --filter @amazonxbaj/worker listings:sync` for a manual sync.
+const { syncScheduleEnabled, listingsSyncOnStart } = runtime.config;
+const listingsScheduler = syncScheduleEnabled
+  ? startScheduler({
+      intervalMs: RETURNS_SYNC_INTERVAL_MS,
+      run: async (signal) => {
+        await runtime.runListingsSync("schedule", signal);
+      },
+      logger: runtime.logger,
+      runImmediately: listingsSyncOnStart,
+    })
+  : null;
+runtime.logger.info(
+  {
+    syncScheduleEnabled,
+    listingsSyncOnStart,
+    firstListingsSyncAt: syncScheduleEnabled
+      ? new Date(Date.now() + (listingsSyncOnStart ? 0 : RETURNS_SYNC_INTERVAL_MS)).toISOString()
+      : null,
+  },
+  syncScheduleEnabled
+    ? "Listings sync schedule enabled (every 24h)"
+    : "Listings sync schedule disabled: no automatic listings calls (run listings:sync manually)",
+);
+
 const shutdown = createShutdownHandler({
   scheduler: {
     stop: async () => {
@@ -48,6 +75,7 @@ const shutdown = createShutdownHandler({
         ordersScheduler.stop(),
         returnsScheduler.stop(),
         financesScheduler.stop(),
+        listingsScheduler?.stop(),
       ]);
     },
   },

@@ -12,6 +12,7 @@
     "test": "vitest run",
     "sync:once": "tsx --env-file-if-exists=../../.env src/sync-once.ts",
     "finances:sync": "tsx --env-file-if-exists=../../.env src/finances-sync-once.ts",
+    "listings:sync": "tsx --env-file-if-exists=../../.env src/listings-sync-once.ts",
     "returns:backfill": "tsx --env-file-if-exists=../../.env src/returns-backfill.ts"
   },
   "dependencies": {

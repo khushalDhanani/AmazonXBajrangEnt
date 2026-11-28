@@ -78,12 +78,21 @@ export {
   type SkuCostLookup,
 } from "./finance-summary.ts";
 export {
+  bulkUpsertSkuCosts,
   getSkuCostMapForAccount,
-  listSkuCostsCatalog,
+  listSkuCatalog,
   upsertSkuCost,
-  type SkuCostCatalogRow,
+  type ListingsSyncInfo,
+  type SkuCatalogRow,
+  type SkuListing,
   type UpsertSkuCostInput,
 } from "./sku-costs.ts";
+export {
+  listAsinsMissingCatalog,
+  saveCatalogItem,
+  saveListingItems,
+  type ListingItemInput,
+} from "./listings.ts";
 export {
   listStoredReportRows,
   saveOrderReturns,

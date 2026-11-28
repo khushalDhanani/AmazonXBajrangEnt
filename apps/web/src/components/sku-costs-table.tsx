@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
 import { Button } from "@/components/ui/button";
@@ -15,26 +15,46 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { parseInrInput } from "@/lib/inr-input";
-import { formatText } from "@/lib/format";
+import { NOT_AVAILABLE } from "@/lib/format";
+import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
+import {
+  parseSkuCostCsv,
+  SKU_COST_CSV_COLUMNS,
+  validateBulkRow,
+  type BulkSkuCostRow,
+} from "@/lib/sku-cost-csv";
+
+type GstModeInput = "inclusive" | "exclusive";
 
 export interface SkuCostRowView {
   sellerAccountId: string;
-  sellerAccountName: string;
   sku: string;
+  /** Null when Amazon returned no ASIN, or sources disagree (then a flag explains). */
   asin: string | null;
+  /** Catalog Items API title; null when not available. */
   title: string | null;
+  /** Listing status text; null when the SKU is not in the listing results. */
+  listingStatus: string | null;
+  sources: string[];
+  flags: string[];
   cogsInput: string;
-  packagingInput: string;
+  packingInput: string;
+  gstRateInput: string;
+  gstMode: GstModeInput | null;
   updatedAtLabel: string | null;
 }
 
 interface RowDraft {
   cogs: string;
-  packaging: string;
+  packing: string;
+  gstRate: string;
+  gstMode: GstModeInput | "";
   saving: boolean;
   error: string | null;
 }
+
+const selectClass =
+  "h-touch rounded-lg border border-input bg-card px-2.5 text-body md:h-8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
 export async function postSkuCost(payload: {
   sellerAccountId?: string;
@@ -42,7 +62,7 @@ export async function postSkuCost(payload: {
   cogs: string | null;
   packaging: string | null;
   gstRate?: string | null;
-  gstMode?: "inclusive" | "exclusive" | null;
+  gstMode?: GstModeInput | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const response = await fetch("/api/sku-costs", {
     method: "POST",
@@ -56,265 +76,393 @@ export async function postSkuCost(payload: {
   return { ok: true };
 }
 
-export function SkuCostsTable({
-  rows,
-  accounts,
-}: {
-  rows: SkuCostRowView[];
-  accounts: { id: string; name: string }[];
-}) {
+async function postBulk(
+  sellerAccountId: string,
+  rows: BulkSkuCostRow[],
+): Promise<{ ok: true; saved: number } | { ok: false; errors: string[] }> {
+  const response = await fetch("/api/sku-costs/bulk", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sellerAccountId, rows }),
+  });
+  const data = (await response.json().catch(() => null)) as {
+    saved?: number;
+    error?: string;
+    errors?: string[];
+  } | null;
+  if (!response.ok) {
+    return {
+      ok: false,
+      errors: [data?.error ?? `Request failed (${response.status})`, ...(data?.errors ?? [])],
+    };
+  }
+  return { ok: true, saved: data?.saved ?? rows.length };
+}
+
+function isCostNotSet(row: SkuCostRowView): boolean {
+  return !row.cogsInput || !row.packingInput || !row.gstRateInput || row.gstMode === null;
+}
+
+export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   const router = useRouter();
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
-  const [newSku, setNewSku] = useState("");
-  const [newCogs, setNewCogs] = useState("");
-  const [newPackaging, setNewPackaging] = useState("");
-  const [newAccountId, setNewAccountId] = useState(accounts[0]?.id ?? "");
-  const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [onlyNotSet, setOnlyNotSet] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState({ cogs: "", packing: "", gstRate: "", gstMode: "" });
+  const [bulkErrors, setBulkErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
 
-  const keyFor = (row: Pick<SkuCostRowView, "sellerAccountId" | "sku">) =>
-    `${row.sellerAccountId}\0${row.sku}`;
+  const keyFor = (row: SkuCostRowView) => `${row.sellerAccountId}\0${row.sku}`;
+  const accountIds = [...new Set(rows.map((r) => r.sellerAccountId))];
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return rows.filter(
+      (row) =>
+        (!onlyNotSet || isCostNotSet(row)) &&
+        (!q || [row.sku, row.asin ?? "", row.title ?? ""].some((v) => v.toLowerCase().includes(q))),
+    );
+  }, [rows, query, onlyNotSet]);
 
   function getDraft(row: SkuCostRowView): RowDraft {
     return (
       drafts[keyFor(row)] ?? {
         cogs: row.cogsInput,
-        packaging: row.packagingInput,
+        packing: row.packingInput,
+        gstRate: row.gstRateInput,
+        gstMode: row.gstMode ?? "",
         saving: false,
         error: null,
       }
     );
   }
 
-  function setRowDraft(key: string, patch: Partial<RowDraft>, base: RowDraft) {
-    setDrafts((prev) => ({
-      ...prev,
-      [key]: { ...base, ...prev[key], ...patch },
-    }));
+  function patchDraft(row: SkuCostRowView, patch: Partial<RowDraft>) {
+    const base = getDraft(row);
+    setDrafts((prev) => ({ ...prev, [keyFor(row)]: { ...base, ...prev[keyFor(row)], ...patch } }));
   }
 
   async function saveRow(row: SkuCostRowView) {
-    const key = keyFor(row);
     const draft = getDraft(row);
-
-    const parsedCogs = parseInrInput(draft.cogs, "COGS");
-    if (!parsedCogs.ok) {
-      setRowDraft(key, { error: parsedCogs.error }, draft);
+    const cogs = parseInrInput(draft.cogs, "COGS");
+    const packing = parseInrInput(draft.packing, "Packing");
+    const gst = parseGstRateInput(draft.gstRate);
+    const error = !cogs.ok ? cogs.error : !packing.ok ? packing.error : !gst.ok ? gst.error : null;
+    if (error) {
+      patchDraft(row, { error });
       return;
     }
-    const parsedPackaging = parseInrInput(draft.packaging, "Packaging cost");
-    if (!parsedPackaging.ok) {
-      setRowDraft(key, { error: parsedPackaging.error }, draft);
-      return;
-    }
-
-    setRowDraft(key, { saving: true, error: null }, draft);
+    patchDraft(row, { saving: true, error: null });
     const result = await postSkuCost({
       sellerAccountId: row.sellerAccountId,
       sku: row.sku,
-      cogs: draft.cogs.trim() === "" ? null : draft.cogs.trim(),
-      packaging: draft.packaging.trim() === "" ? null : draft.packaging.trim(),
+      cogs: draft.cogs.trim() || null,
+      packaging: draft.packing.trim() || null,
+      gstRate: draft.gstRate.trim() || null,
+      gstMode: draft.gstMode || null,
     });
-
     if (!result.ok) {
-      setRowDraft(key, { saving: false, error: result.error }, draft);
+      patchDraft(row, { saving: false, error: result.error });
       return;
     }
-
-    setRowDraft(key, { saving: false, error: null }, draft);
+    patchDraft(row, { saving: false });
     toast.success(`Saved costs for ${row.sku}`);
     router.refresh();
   }
 
-  async function handleAddSku(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const sku = newSku.trim();
-    if (!sku) {
-      setAddError("SKU is required");
-      return;
+  async function saveBulkRows(rowsByAccount: Map<string, BulkSkuCostRow[]>): Promise<boolean> {
+    setBusy(true);
+    const errors: string[] = [];
+    let saved = 0;
+    for (const [accountId, accountRows] of rowsByAccount) {
+      const result = await postBulk(accountId, accountRows);
+      if (result.ok) saved += result.saved;
+      else errors.push(...result.errors);
     }
-    const parsedCogs = parseInrInput(newCogs, "COGS");
-    if (!parsedCogs.ok) {
-      setAddError(parsedCogs.error);
-      return;
+    setBusy(false);
+    setBulkErrors(errors);
+    if (saved > 0) {
+      toast.success(`Saved inputs for ${saved} SKU(s)`);
+      router.refresh();
     }
-    const parsedPackaging = parseInrInput(newPackaging, "Packaging cost");
-    if (!parsedPackaging.ok) {
-      setAddError(parsedPackaging.error);
-      return;
-    }
-
-    setAdding(true);
-    setAddError(null);
-    const result = await postSkuCost({
-      sellerAccountId: newAccountId || accounts[0]?.id,
-      sku,
-      cogs: newCogs.trim() === "" ? null : newCogs.trim(),
-      packaging: newPackaging.trim() === "" ? null : newPackaging.trim(),
-    });
-    setAdding(false);
-
-    if (!result.ok) {
-      setAddError(result.error);
-      return;
-    }
-
-    setNewSku("");
-    setNewCogs("");
-    setNewPackaging("");
-    toast.success(`Saved costs for ${sku}`);
-    router.refresh();
+    return errors.length === 0;
   }
 
-  const showAccountColumn = accounts.length > 1;
+  async function applyBulk() {
+    const targets = rows.filter((row) => selected.has(keyFor(row)));
+    const byAccount = new Map<string, BulkSkuCostRow[]>();
+    const errors: string[] = [];
+    for (const row of targets) {
+      const result = validateBulkRow({ sku: row.sku, ...bulk });
+      if (!result.ok) {
+        errors.push(`${row.sku}: ${result.error}`);
+        continue;
+      }
+      byAccount.set(row.sellerAccountId, [
+        ...(byAccount.get(row.sellerAccountId) ?? []),
+        result.row,
+      ]);
+    }
+    if (errors.length > 0) {
+      setBulkErrors(errors);
+      return;
+    }
+    if (await saveBulkRows(byAccount)) {
+      setSelected(new Set());
+      setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "" });
+    }
+  }
+
+  async function importCsv(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const parsed = parseSkuCostCsv(await file.text());
+    if (!parsed.ok) {
+      setBulkErrors(parsed.errors);
+      return;
+    }
+    const accountId = accountIds[0];
+    if (accountIds.length !== 1 || !accountId) {
+      setBulkErrors(["CSV import needs exactly one seller account"]);
+      return;
+    }
+    await saveBulkRows(new Map([[accountId, parsed.rows]]));
+  }
+
+  const allVisibleSelected = visible.length > 0 && visible.every((r) => selected.has(keyFor(r)));
+
+  if (rows.length === 0) {
+    return (
+      <EmptyState
+        title="No SKUs synced yet"
+        description="SKUs appear here after the worker syncs listings, orders or finances."
+      />
+    );
+  }
 
   return (
     <div className="space-y-4">
       <Card size="sm">
         <CardHeader>
-          <CardTitle className="text-lead">Add or update SKU cost</CardTitle>
+          <CardTitle className="text-lead">Bulk edit and CSV import</CardTitle>
           <CardDescription>
-            Enter unit COGS and packaging in INR. Leave blank for &ldquo;not entered&rdquo;; enter{" "}
-            <span className="font-mono">0</span> for zero cost.
+            Blank fields are left unchanged. CSV header: {SKU_COST_CSV_COLUMNS.join(",")} (sku
+            required; amounts in ₹ per unit; gst_mode inclusive or exclusive). Nothing is saved if
+            any row is invalid or names a SKU Amazon never returned.
           </CardDescription>
         </CardHeader>
-        <CardContent>
-          <form onSubmit={(e) => void handleAddSku(e)} className="flex flex-wrap items-end gap-2.5">
-            {showAccountColumn ? (
-              <div className="grid gap-1">
-                <label htmlFor="add-sku-account" className="text-caption font-medium">
-                  Account
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap items-end gap-2.5">
+            {(
+              [
+                ["cogs", "COGS (₹)"],
+                ["packing", "Packing (₹)"],
+                ["gstRate", "GST %"],
+              ] as const
+            ).map(([field, label]) => (
+              <div key={field} className="grid w-32 gap-1">
+                <label htmlFor={`bulk-${field}`} className="text-caption font-medium">
+                  {label}
                 </label>
-                <select
-                  id="add-sku-account"
-                  value={newAccountId}
-                  onChange={(e) => setNewAccountId(e.target.value)}
-                  className="h-touch rounded-lg border border-input bg-card px-2.5 text-body md:h-8"
-                >
-                  {accounts.map((account) => (
-                    <option key={account.id} value={account.id}>
-                      {account.name}
-                    </option>
-                  ))}
-                </select>
+                <Input
+                  id={`bulk-${field}`}
+                  inputMode="decimal"
+                  value={bulk[field]}
+                  onChange={(e) => setBulk((b) => ({ ...b, [field]: e.target.value }))}
+                  placeholder="Unchanged"
+                  className="h-touch md:h-8"
+                />
               </div>
-            ) : null}
-            <div className="grid min-w-44 flex-1 gap-1">
-              <label htmlFor="add-sku-code" className="text-caption font-medium">
-                SKU
+            ))}
+            <div className="grid gap-1">
+              <label htmlFor="bulk-gstMode" className="text-caption font-medium">
+                GST mode
               </label>
-              <Input
-                id="add-sku-code"
-                value={newSku}
-                onChange={(e) => setNewSku(e.target.value)}
-                placeholder="e.g. KURTI-RD-L"
-                className="h-touch font-mono md:h-8"
-              />
-            </div>
-            <div className="grid w-36 gap-1">
-              <label htmlFor="add-sku-cogs" className="text-caption font-medium">
-                COGS (₹)
-              </label>
-              <Input
-                id="add-sku-cogs"
-                inputMode="decimal"
-                value={newCogs}
-                onChange={(e) => setNewCogs(e.target.value)}
-                placeholder="Not entered"
-                className="h-touch md:h-8"
-              />
-            </div>
-            <div className="grid w-36 gap-1">
-              <label htmlFor="add-sku-packaging" className="text-caption font-medium">
-                Packaging (₹)
-              </label>
-              <Input
-                id="add-sku-packaging"
-                inputMode="decimal"
-                value={newPackaging}
-                onChange={(e) => setNewPackaging(e.target.value)}
-                placeholder="Not entered"
-                className="h-touch md:h-8"
-              />
+              <select
+                id="bulk-gstMode"
+                value={bulk.gstMode}
+                onChange={(e) => setBulk((b) => ({ ...b, gstMode: e.target.value }))}
+                className={selectClass}
+              >
+                <option value="">Unchanged</option>
+                <option value="exclusive">Exclusive</option>
+                <option value="inclusive">Inclusive</option>
+              </select>
             </div>
             <Button
-              type="submit"
-              disabled={adding || accounts.length === 0}
+              type="button"
               className="h-touch md:h-8"
+              disabled={busy || selected.size === 0}
+              onClick={() => void applyBulk()}
             >
-              {adding ? "Saving…" : "Save SKU cost"}
+              Apply to {selected.size} selected
             </Button>
-          </form>
-          {addError ? (
-            <p role="alert" className="mt-2 text-caption text-status-danger-fg">
-              {addError}
-            </p>
+            <div className="grid gap-1">
+              <label htmlFor="sku-cost-csv" className="text-caption font-medium">
+                Import CSV
+              </label>
+              <Input
+                id="sku-cost-csv"
+                type="file"
+                accept=".csv,text/csv"
+                disabled={busy}
+                onChange={(e) => void importCsv(e)}
+                className="h-touch md:h-8"
+              />
+            </div>
+          </div>
+          {bulkErrors.length > 0 ? (
+            <ul role="alert" className="space-y-0.5 text-caption text-status-danger-fg">
+              {bulkErrors.map((error) => (
+                <li key={error}>{error}</li>
+              ))}
+            </ul>
           ) : null}
         </CardContent>
       </Card>
 
-      {rows.length === 0 ? (
-        <EmptyState
-          title="No SKUs synced yet"
-          description="SKUs appear here automatically once orders are synced, or you can add one above."
-        />
-      ) : (
+      <div
+        role="search"
+        aria-label="Filter SKUs"
+        className="flex flex-wrap items-end gap-2.5 rounded-xl border bg-card p-3 shadow-xs"
+      >
+        <div className="grid min-w-56 flex-1 gap-1">
+          <label htmlFor="sku-search" className="text-caption font-medium">
+            Search
+          </label>
+          <Input
+            id="sku-search"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="SKU, ASIN or title"
+            className="h-touch md:h-8"
+          />
+        </div>
+        <div className="grid gap-1">
+          <label htmlFor="sku-filter" className="text-caption font-medium">
+            Show
+          </label>
+          <select
+            id="sku-filter"
+            value={onlyNotSet ? "not_set" : "all"}
+            onChange={(e) => setOnlyNotSet(e.target.value === "not_set")}
+            className={selectClass}
+          >
+            <option value="all">All SKUs</option>
+            <option value="not_set">Cost not set</option>
+          </select>
+        </div>
+        <p className="text-body text-muted-foreground">
+          {visible.length} of {rows.length} SKUs
+        </p>
+      </div>
+
+      <section aria-label="SKU costs">
         <Table containerClassName="max-h-[calc(100svh-18rem)] min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              {showAccountColumn ? (
-                <TableHead className="sticky top-0 z-10 bg-card">Account</TableHead>
-              ) : null}
+              <TableHead className="sticky top-0 z-10 bg-card">
+                <input
+                  type="checkbox"
+                  aria-label="Select all shown SKUs"
+                  checked={allVisibleSelected}
+                  onChange={(e) =>
+                    setSelected((prev) => {
+                      const next = new Set(prev);
+                      for (const row of visible) {
+                        if (e.target.checked) next.add(keyFor(row));
+                        else next.delete(keyFor(row));
+                      }
+                      return next;
+                    })
+                  }
+                />
+              </TableHead>
               <TableHead className="sticky top-0 z-10 bg-card">SKU</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Product</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">ASIN</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">Title (Catalog)</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">Listing status</TableHead>
               <TableHead className="sticky top-0 z-10 bg-card">COGS (₹)</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Packaging (₹)</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Last updated</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">Packing (₹)</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">GST %</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">GST mode</TableHead>
               <TableHead className="sticky top-0 z-10 bg-card text-right">Action</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map((row) => {
+            {visible.map((row) => {
               const key = keyFor(row);
               const draft = getDraft(row);
               return (
                 <TableRow key={key}>
-                  {showAccountColumn ? <TableCell>{row.sellerAccountName}</TableCell> : null}
-                  <TableCell className="font-mono text-caption font-semibold">{row.sku}</TableCell>
+                  <TableCell>
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${row.sku}`}
+                      checked={selected.has(key)}
+                      onChange={(e) =>
+                        setSelected((prev) => {
+                          const next = new Set(prev);
+                          if (e.target.checked) next.add(key);
+                          else next.delete(key);
+                          return next;
+                        })
+                      }
+                    />
+                  </TableCell>
+                  <TableCell className="font-mono text-caption font-semibold">
+                    {row.sku}
+                    <span className="block font-sans font-normal text-muted-foreground">
+                      {row.sources.join(" · ")}
+                    </span>
+                    {row.flags.map((flag) => (
+                      <span key={flag} className="block font-sans text-status-danger-fg">
+                        {flag}
+                      </span>
+                    ))}
+                  </TableCell>
+                  {/* Amazon values that were not returned show "Not available", never a default. */}
+                  <TableCell className="font-mono text-caption">
+                    {row.asin ?? NOT_AVAILABLE}
+                  </TableCell>
                   <TableCell className="max-w-72 truncate" title={row.title ?? undefined}>
-                    {formatText(row.title)}
+                    {row.title ?? NOT_AVAILABLE}
                   </TableCell>
-                  <TableCell className="min-w-32">
-                    <Input
-                      aria-label={`COGS for ${row.sku}`}
-                      inputMode="decimal"
-                      value={draft.cogs}
+                  <TableCell>{row.listingStatus ?? NOT_AVAILABLE}</TableCell>
+                  {(
+                    [
+                      ["cogs", "COGS"],
+                      ["packing", "Packing"],
+                      ["gstRate", "GST %"],
+                    ] as const
+                  ).map(([field, label]) => (
+                    <TableCell key={field} className="min-w-28">
+                      <Input
+                        aria-label={`${label} for ${row.sku}`}
+                        inputMode="decimal"
+                        value={draft[field]}
+                        onChange={(e) => patchDraft(row, { [field]: e.target.value, error: null })}
+                        placeholder="Not set"
+                        className="h-touch w-24 md:h-8"
+                      />
+                    </TableCell>
+                  ))}
+                  <TableCell>
+                    <select
+                      aria-label={`GST mode for ${row.sku}`}
+                      value={draft.gstMode}
                       onChange={(e) =>
-                        setRowDraft(key, { cogs: e.target.value, error: null }, draft)
+                        patchDraft(row, { gstMode: e.target.value as GstModeInput | "" })
                       }
-                      placeholder="Not entered"
-                      className="h-touch w-28 md:h-8"
-                    />
-                  </TableCell>
-                  <TableCell className="min-w-32">
-                    <Input
-                      aria-label={`Packaging for ${row.sku}`}
-                      inputMode="decimal"
-                      value={draft.packaging}
-                      onChange={(e) =>
-                        setRowDraft(key, { packaging: e.target.value, error: null }, draft)
-                      }
-                      placeholder="Not entered"
-                      className="h-touch w-28 md:h-8"
-                    />
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {row.updatedAtLabel ?? "Not entered"}
-                    {draft.error ? (
-                      <p role="alert" className="mt-1 text-caption text-status-danger-fg">
-                        {draft.error}
-                      </p>
-                    ) : null}
+                      className={selectClass}
+                    >
+                      <option value="">Not set</option>
+                      <option value="exclusive">Exclusive</option>
+                      <option value="inclusive">Inclusive</option>
+                    </select>
                   </TableCell>
                   <TableCell className="text-right">
                     <Button
@@ -326,13 +474,21 @@ export function SkuCostsTable({
                     >
                       {draft.saving ? "Saving…" : "Save"}
                     </Button>
+                    <span className="mt-1 block text-caption text-muted-foreground">
+                      {row.updatedAtLabel ?? "Never saved"}
+                    </span>
+                    {draft.error ? (
+                      <span role="alert" className="mt-1 block text-caption text-status-danger-fg">
+                        {draft.error}
+                      </span>
+                    ) : null}
                   </TableCell>
                 </TableRow>
               );
             })}
           </TableBody>
         </Table>
-      )}
+      </section>
     </div>
   );
 }

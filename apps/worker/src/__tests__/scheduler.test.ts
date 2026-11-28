@@ -56,6 +56,37 @@ describe("startScheduler", () => {
     expect(maxActive).toBe(1);
   });
 
+  it("with runImmediately false, waits one full interval before the first run", async () => {
+    vi.useFakeTimers();
+    const run = vi.fn(async () => undefined);
+    const scheduler = startScheduler({
+      intervalMs: 1000,
+      run,
+      logger: silentLogger,
+      runImmediately: false,
+    });
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(run).toHaveBeenCalledTimes(2);
+
+    // Stopping before the first run means it never runs.
+    const idle = vi.fn(async () => undefined);
+    const stopped = startScheduler({
+      intervalMs: 1000,
+      run: idle,
+      logger: silentLogger,
+      runImmediately: false,
+    });
+    await stopped.stop();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(idle).not.toHaveBeenCalled();
+    await scheduler.stop();
+  });
+
   it("keeps scheduling after a run throws", async () => {
     vi.useFakeTimers();
     const run = vi.fn().mockRejectedValueOnce(new Error("boom")).mockResolvedValue(undefined);

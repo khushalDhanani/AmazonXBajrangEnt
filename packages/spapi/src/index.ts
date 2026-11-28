@@ -1,4 +1,5 @@
 export { loadSpApiConfig, SPAPI_MODES, type SpApiConfig, type SpApiMode } from "./config.js";
+export { type CatalogItem, type ListingItem } from "./listings.js";
 export {
   SpApiAuthError,
   SpApiError,

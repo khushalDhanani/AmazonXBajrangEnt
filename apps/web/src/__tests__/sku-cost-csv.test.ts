@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { parseSkuCostCsv } from "../lib/sku-cost-csv";
+
+describe("parseSkuCostCsv", () => {
+  it("parses quoted cells, CRLF and a BOM; blank cells are left out (unchanged)", () => {
+    const csv =
+      '﻿sku,cogs,packing,gst_percent,gst_mode\r\n"PILLOW, BLUE",250.50,,18,Exclusive\r\nSKU-B,,5,,\r\n';
+    expect(parseSkuCostCsv(csv)).toEqual({
+      ok: true,
+      rows: [
+        { sku: "PILLOW, BLUE", cogs: "250.50", gstRate: "18", gstMode: "exclusive" },
+        { sku: "SKU-B", packing: "5" },
+      ],
+    });
+  });
+
+  it("accepts a subset of columns", () => {
+    expect(parseSkuCostCsv("sku,gst_mode\nSKU-A,inclusive")).toEqual({
+      ok: true,
+      rows: [{ sku: "SKU-A", gstMode: "inclusive" }],
+    });
+  });
+
+  it("rejects the whole file on any invalid row, listing each problem with its line", () => {
+    const result = parseSkuCostCsv(
+      [
+        "sku,cogs,packing,gst_percent,gst_mode",
+        "SKU-A,1.234,,,",
+        "SKU-B,,,101,",
+        "SKU-C,,,,both",
+        "SKU-D,,,,",
+        "SKU-E,1",
+        "SKU-F,1,,,",
+        "SKU-F,2,,,",
+      ].join("\n"),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors).toEqual([
+      "Line 2: COGS must be a non-negative INR amount with at most 2 decimal places",
+      "Line 3: GST % must be between 0 and 100",
+      "Line 4: GST mode must be inclusive or exclusive",
+      "Line 5: No values to save (all cells blank)",
+      "Line 6: expected 5 cells, found 2",
+      "Line 8: SKU SKU-F appears more than once",
+    ]);
+  });
+
+  it("rejects bad headers and empty files", () => {
+    expect(parseSkuCostCsv("")).toEqual({ ok: false, errors: ["The file is empty"] });
+    expect(parseSkuCostCsv("cogs,price\n1,2")).toEqual({
+      ok: false,
+      errors: ["Unknown column(s): price", "Missing required column: sku"],
+    });
+    expect(parseSkuCostCsv("sku,cogs")).toEqual({ ok: false, errors: ["No data rows"] });
+  });
+});

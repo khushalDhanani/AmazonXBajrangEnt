@@ -14,7 +14,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
-export type SyncStream = "orders" | "finances" | "reports" | "returns";
+export type SyncStream = "orders" | "finances" | "reports" | "returns" | "listings";
 export type ReturnFulfillmentType = "MFN" | "FBA";
 export type TaxReportType = "B2B" | "B2C";
 
@@ -377,4 +377,55 @@ export const orderCostTreatments = pgTable(
     unique("order_cost_treatments_seller_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
     check("order_cost_treatments_treatment_check", sql`${t.treatment} IN ('recovered', 'lost')`),
   ],
+);
+
+/**
+ * Seller listings from Listings Items API v2021-08-01 searchListingsItems (`summaries`), one row
+ * per SKU and marketplace. Nullable fields are null when Amazon returned no value. `lastSeenAt`
+ * is the start of the latest sync run that returned this SKU; a row whose `lastSeenAt` is older
+ * than the stream's `sync_state.cursor_time` was not in the latest full listing results.
+ */
+export const listingItems = pgTable(
+  "listing_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    sku: text("sku").notNull(),
+    asin: text("asin"),
+    itemName: text("item_name"),
+    statuses: jsonb("statuses").$type<string[]>(),
+    productType: text("product_type"),
+    conditionType: text("condition_type"),
+    listingCreatedAt: timestamp("listing_created_at", { withTimezone: true, mode: "date" }),
+    listingUpdatedAt: timestamp("listing_updated_at", { withTimezone: true, mode: "date" }),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "date" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("listing_items_seller_marketplace_sku_uidx").on(
+      t.sellerAccountId,
+      t.marketplaceId,
+      t.sku,
+    ),
+  ],
+);
+
+/** Catalog Items API v2022-04-01 getCatalogItem (`summaries`) per ASIN and marketplace. */
+export const catalogItems = pgTable(
+  "catalog_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    marketplaceId: text("marketplace_id").notNull(),
+    asin: text("asin").notNull(),
+    /** summaries[].itemName for the marketplace; null when Amazon returned none. */
+    itemName: text("item_name"),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [unique("catalog_items_marketplace_asin_uidx").on(t.marketplaceId, t.asin)],
 );

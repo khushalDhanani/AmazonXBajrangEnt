@@ -4,6 +4,12 @@ import { loadSpApiConfig, type SpApiConfig } from "./config.js";
 import { SpApiError, SpApiReportError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
 import { listTransactionsResponseSchema, type FinanceTransaction } from "./finances.js";
 import { SpApiHttpClient } from "./http-client.js";
+import {
+  catalogItemSchema,
+  searchListingsItemsResponseSchema,
+  type CatalogItem,
+  type ListingItem,
+} from "./listings.js";
 import { createSpApiLogger } from "./logger.js";
 import { TokenBucketRateLimiter, type RateLimiter } from "./rate-limiter.js";
 import {
@@ -327,6 +333,69 @@ export class SpApiClient {
     throw new SpApiValidationError(
       `listTransactions for ${amazonOrderId} exceeded ${DEFAULT_MAX_PAGES} pages`,
     );
+  }
+
+  /**
+   * GET /listings/2021-08-01/items/{sellerId} with `includedData=summaries` and the maximum
+   * `pageSize` (20) for the configured marketplace, following `pagination.nextToken` (all other
+   * parameters unchanged) until it is absent. Throws instead of returning a partial list. Not
+   * available in mock mode (an empty list would wrongly mark every SKU as unlisted).
+   */
+  async searchAllListingsItems(): Promise<ListingItem[]> {
+    const httpClient = this.requireHttpClient("searchListingsItems");
+    const sellerId = this.config.sellerId;
+    if (!sellerId) {
+      throw new SpApiValidationError("SPAPI_SELLER_ID is required for searchListingsItems");
+    }
+    const items: ListingItem[] = [];
+    let pageToken: string | undefined;
+    for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
+      await this.rateLimiter.acquire("searchListingsItems");
+      const { data } = await httpClient.requestWithMeta<unknown>(
+        `/listings/2021-08-01/items/${encodeURIComponent(sellerId)}`,
+        {
+          operation: "searchListingsItems",
+          query: {
+            marketplaceIds: this.config.marketplaceId,
+            includedData: "summaries",
+            pageSize: "20",
+            pageToken,
+          },
+        },
+      );
+      const parsed = searchListingsItemsResponseSchema.parse(data);
+      items.push(...parsed.items);
+      pageToken = parsed.pagination?.nextToken ?? undefined;
+      if (!pageToken) return items;
+    }
+    throw new SpApiValidationError(
+      `searchListingsItems exceeded ${DEFAULT_MAX_PAGES} pages; the listing set is incomplete`,
+    );
+  }
+
+  /**
+   * GET /catalog/2022-04-01/items/{asin} with `includedData=summaries` for the configured
+   * marketplace. Returns null when Amazon answers 404 (no catalog item for that ASIN).
+   */
+  async getCatalogItem(asin: string): Promise<CatalogItem | null> {
+    if (!asin.trim()) {
+      throw new SpApiValidationError("asin must be a non-empty string");
+    }
+    const httpClient = this.requireHttpClient("getCatalogItem");
+    await this.rateLimiter.acquire("getCatalogItem");
+    try {
+      const { data } = await httpClient.requestWithMeta<unknown>(
+        `/catalog/2022-04-01/items/${encodeURIComponent(asin)}`,
+        {
+          operation: "getCatalogItem",
+          query: { marketplaceIds: this.config.marketplaceId, includedData: "summaries" },
+        },
+      );
+      return catalogItemSchema.parse(data);
+    } catch (error: unknown) {
+      if (error instanceof SpApiError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   /** POST /reports/2021-06-30/reports. Returns the new reportId. */

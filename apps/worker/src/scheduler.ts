@@ -11,12 +11,20 @@ export interface SchedulerOptions {
   intervalMs: number;
   run: (signal: AbortSignal) => Promise<void>;
   logger: WorkerLogger;
+  /** False waits one interval before the first run (default true: run at start). */
+  runImmediately?: boolean;
 }
 
 /**
- * Runs immediately, then again intervalMs after each run completes, so runs never overlap.
+ * Runs immediately (or after intervalMs when runImmediately is false), then again intervalMs
+ * after each run completes, so runs never overlap.
  */
-export function startScheduler({ intervalMs, run, logger }: SchedulerOptions): Scheduler {
+export function startScheduler({
+  intervalMs,
+  run,
+  logger,
+  runImmediately = true,
+}: SchedulerOptions): Scheduler {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   let current: Promise<void> = Promise.resolve();
@@ -36,7 +44,11 @@ export function startScheduler({ intervalMs, run, logger }: SchedulerOptions): S
       });
   };
 
-  tick();
+  if (runImmediately) {
+    tick();
+  } else {
+    timer = setTimeout(tick, intervalMs);
+  }
 
   return {
     async stop() {

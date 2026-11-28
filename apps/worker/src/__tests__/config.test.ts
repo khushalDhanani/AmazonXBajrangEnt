@@ -10,6 +10,8 @@ describe("loadWorkerConfig", () => {
       returnsLookbackDays: 60,
       financesSyncIntervalMinutes: 60,
       financesLookbackDays: 30,
+      syncScheduleEnabled: false,
+      listingsSyncOnStart: false,
     });
     expect(loadWorkerConfig({ SYNC_INTERVAL_MINUTES: " " }).syncIntervalMinutes).toBe(15);
   });
@@ -31,7 +33,26 @@ describe("loadWorkerConfig", () => {
       returnsLookbackDays: 90,
       financesSyncIntervalMinutes: 120,
       financesLookbackDays: 45,
+      syncScheduleEnabled: false,
+      listingsSyncOnStart: false,
     });
+  });
+
+  it("reads the listings schedule flags as strict true/false, defaulting to false", () => {
+    expect(
+      loadWorkerConfig({ SYNC_SCHEDULE_ENABLED: "true", LISTINGS_SYNC_ON_START: " TRUE " }),
+    ).toMatchObject({ syncScheduleEnabled: true, listingsSyncOnStart: true });
+    expect(
+      loadWorkerConfig({ SYNC_SCHEDULE_ENABLED: "false", LISTINGS_SYNC_ON_START: "" }),
+    ).toMatchObject({ syncScheduleEnabled: false, listingsSyncOnStart: false });
+    for (const value of ["1", "yes", "on"]) {
+      expect(() => loadWorkerConfig({ SYNC_SCHEDULE_ENABLED: value })).toThrow(
+        "SYNC_SCHEDULE_ENABLED must be true or false",
+      );
+      expect(() => loadWorkerConfig({ LISTINGS_SYNC_ON_START: value })).toThrow(
+        "LISTINGS_SYNC_ON_START must be true or false",
+      );
+    }
   });
 
   it("rejects non-integer, negative or zero values where not allowed", () => {

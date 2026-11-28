@@ -9,7 +9,7 @@ import {
   listFinanceOrders,
   listFinancesSyncStatus,
   listOrderFinTransactions,
-  listSkuCostsCatalog,
+  listSkuCatalog,
   saveFinTransactions,
   saveOrder,
   saveRawPayload,
@@ -622,7 +622,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     ]);
 
     // Catalog lists synced SKUs with null costs initially.
-    const catalogBefore = await listSkuCostsCatalog(db);
+    const catalogBefore = await listSkuCatalog(db);
     expect(catalogBefore.rows.some((r) => r.sku === "KURTI-RD-L" && r.cogsMinor === null)).toBe(
       true,
     );
@@ -854,9 +854,9 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(await db.select().from(rawPayloads)).toEqual(rawBefore);
 
     // Re-running the finances save (as the sync does) leaves SKU costs untouched.
-    const costsBefore = (await listSkuCostsCatalog(db)).rows;
+    const costsBefore = (await listSkuCatalog(db)).rows;
     await syncFinances();
-    expect((await listSkuCostsCatalog(db)).rows).toEqual(costsBefore);
+    expect((await listSkuCatalog(db)).rows).toEqual(costsBefore);
     expect(await totalProfit()).toBe(-46340n);
 
     // Marking order 0003 recovered drops its 85000 cost; clearing the mark withholds profit.
@@ -871,7 +871,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
     // Partial SKU cost saves (the SKU costs tab omits GST) keep the saved GST inputs.
     await upsertSkuCost(db, { sku: "KURTI-RD-L", cogsMinor: 30000n, packagingMinor: 2500n });
-    const kurti = (await listSkuCostsCatalog(db)).rows.find((r) => r.sku === "KURTI-RD-L");
+    const kurti = (await listSkuCatalog(db)).rows.find((r) => r.sku === "KURTI-RD-L");
     expect(kurti).toMatchObject({ gstRateBp: 0, gstMode: "exclusive" });
     await expect(
       upsertSkuCost(db, { sku: "KURTI-RD-L", cogsMinor: 1n, packagingMinor: 1n, gstRateBp: 10001 }),

@@ -1,27 +1,202 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, eq, isNotNull } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import type { GstMode } from "./finance-summary.ts";
-import { orderItems, sellerAccounts, skuCosts } from "./schema.ts";
+import {
+  catalogItems,
+  finBreakdownLines,
+  listingItems,
+  orderItems,
+  sellerAccounts,
+  skuCosts,
+  syncState,
+} from "./schema.ts";
 
-export interface SkuCostCatalogRow {
-  sellerAccountId: string;
-  sellerAccountName: string;
-  sku: string;
+/** Listing state from the latest successful listings sync (Listings Items API). */
+export interface SkuListing {
   asin: string | null;
+  /** summaries[].status exactly as returned (BUYABLE / DISCOVERABLE; may be empty). */
+  statuses: string[] | null;
+  /** False when the SKU was not returned by the latest successful listings sync. */
+  inLatestResults: boolean;
+  lastSeenAt: Date;
+}
+
+export interface SkuCatalogRow {
+  sellerAccountId: string;
+  sku: string;
+  listing: SkuListing | null;
+  inOrders: boolean;
+  inFinances: boolean;
+  /** The ASIN when every Amazon source that returned one agrees; null otherwise. */
+  asin: string | null;
+  /** Every distinct ASIN Amazon returned for this SKU (listing, Orders, Finances). */
+  asins: string[];
+  /** Catalog Items API summaries[].itemName for `asin`; null when not available. */
   title: string | null;
+  /** Integrity flags to show in red; empty when nothing is wrong. */
+  flags: string[];
   cogsMinor: bigint | null;
   packagingMinor: bigint | null;
   gstRateBp: number | null;
   gstMode: string | null;
-  currency: string;
   updatedAt: Date | null;
+}
+
+export interface ListingsSyncInfo {
+  sellerAccountId: string;
+  sellerAccountName: string;
+  /** Start of the latest successful listings sync; null when it never succeeded. */
+  syncedFrom: Date | null;
+  lastSuccessAt: Date | null;
+  lastError: string | null;
+}
+
+/**
+ * Every SKU from the latest listings sync, Orders API items and Finances ProductContext, plus any
+ * SKU that only has a saved cost record. The worker stores listings, catalog titles and orders
+ * for the configured MARKETPLACE_ID only, so no marketplace filter is applied here. Amazon values
+ * that were not returned stay null (shown as "Not available"); seller inputs that were not
+ * entered stay null.
+ */
+export async function listSkuCatalog(
+  db: Database,
+): Promise<{ syncs: ListingsSyncInfo[]; rows: SkuCatalogRow[] }> {
+  const [accounts, listings, ordered, financed, costs, catalog] = await Promise.all([
+    db
+      .select({
+        id: sellerAccounts.id,
+        name: sellerAccounts.name,
+        cursorTime: syncState.cursorTime,
+        lastSuccessAt: syncState.lastSuccessAt,
+        lastError: syncState.lastError,
+      })
+      .from(sellerAccounts)
+      .leftJoin(
+        syncState,
+        and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "listings")),
+      )
+      .orderBy(asc(sellerAccounts.createdAt)),
+    db.select().from(listingItems),
+    db
+      .selectDistinct({
+        sellerAccountId: orderItems.sellerAccountId,
+        sku: orderItems.sku,
+        asin: orderItems.asin,
+      })
+      .from(orderItems)
+      .where(isNotNull(orderItems.sku)),
+    db
+      .selectDistinct({
+        sellerAccountId: finBreakdownLines.sellerAccountId,
+        sku: finBreakdownLines.sku,
+        asin: finBreakdownLines.asin,
+      })
+      .from(finBreakdownLines)
+      .where(isNotNull(finBreakdownLines.sku)),
+    db.select().from(skuCosts),
+    db.select().from(catalogItems),
+  ]);
+
+  const syncedFrom = new Map(
+    accounts.map((a) => [a.id, a.lastSuccessAt !== null ? a.cursorTime : null]),
+  );
+  const titles = new Map(catalog.map((c) => [c.asin, c.itemName]));
+  const rows = new Map<string, SkuCatalogRow>();
+  const rowFor = (sellerAccountId: string, sku: string): SkuCatalogRow => {
+    const key = `${sellerAccountId}\0${sku}`;
+    let row = rows.get(key);
+    if (!row) {
+      row = {
+        sellerAccountId,
+        sku,
+        listing: null,
+        inOrders: false,
+        inFinances: false,
+        asin: null,
+        asins: [],
+        title: null,
+        flags: [],
+        cogsMinor: null,
+        packagingMinor: null,
+        gstRateBp: null,
+        gstMode: null,
+        updatedAt: null,
+      };
+      rows.set(key, row);
+    }
+    return row;
+  };
+  const addAsin = (row: SkuCatalogRow, asin: string | null) => {
+    if (asin && !row.asins.includes(asin)) row.asins.push(asin);
+  };
+
+  for (const listing of listings) {
+    const row = rowFor(listing.sellerAccountId, listing.sku);
+    const from = syncedFrom.get(listing.sellerAccountId) ?? null;
+    row.listing = {
+      asin: listing.asin,
+      statuses: listing.statuses,
+      inLatestResults: from !== null && listing.lastSeenAt >= from,
+      lastSeenAt: listing.lastSeenAt,
+    };
+    addAsin(row, listing.asin);
+  }
+  for (const item of ordered) {
+    if (!item.sku) continue;
+    const row = rowFor(item.sellerAccountId, item.sku);
+    row.inOrders = true;
+    addAsin(row, item.asin);
+  }
+  for (const line of financed) {
+    if (!line.sku) continue;
+    const row = rowFor(line.sellerAccountId, line.sku);
+    row.inFinances = true;
+    addAsin(row, line.asin);
+  }
+  for (const cost of costs) {
+    const row = rowFor(cost.sellerAccountId, cost.sku);
+    row.cogsMinor = cost.cogsMinor;
+    row.packagingMinor = cost.packagingMinor;
+    row.gstRateBp = cost.gstRateBp;
+    row.gstMode = cost.gstMode;
+    row.updatedAt = cost.updatedAt;
+  }
+
+  for (const row of rows.values()) {
+    const synced = syncedFrom.get(row.sellerAccountId) ?? null;
+    row.asin = row.asins.length === 1 ? (row.asins[0] ?? null) : null;
+    row.title = row.asin ? (titles.get(row.asin) ?? null) : null;
+    if (row.asins.length > 1) {
+      row.flags.push(`ASIN differs between Amazon sources: ${row.asins.join(", ")}`);
+    }
+    if (!row.listing && !row.inOrders && !row.inFinances) {
+      row.flags.push("Not found in any Amazon data (cost record only)");
+    } else if (synced === null) {
+      row.flags.push("Listings not synced yet");
+    } else if (!row.listing?.inLatestResults) {
+      row.flags.push("Not in latest listing results");
+    }
+  }
+
+  return {
+    syncs: accounts.map((a) => ({
+      sellerAccountId: a.id,
+      sellerAccountName: a.name,
+      syncedFrom: syncedFrom.get(a.id) ?? null,
+      lastSuccessAt: a.lastSuccessAt,
+      lastError: a.lastError,
+    })),
+    rows: [...rows.values()].sort((a, b) => a.sku.localeCompare(b.sku)),
+  };
 }
 
 export interface UpsertSkuCostInput {
   sellerAccountId?: string;
   sku: string;
-  cogsMinor: bigint | null;
-  packagingMinor: bigint | null;
+  /** Undefined keeps the saved value; null clears it. */
+  cogsMinor?: bigint | null;
+  /** Undefined keeps the saved value; null clears it. */
+  packagingMinor?: bigint | null;
   /** GST in basis points (1800 = 18%). Undefined keeps the saved value; null clears it. */
   gstRateBp?: number | null;
   /** Undefined keeps the saved value; null clears it. */
@@ -32,95 +207,20 @@ export interface UpsertSkuCostInput {
 const SUPPORTED_COST_CURRENCIES = new Set(["INR"]);
 
 /**
- * Lists every SKU seen in synced orders or stored in `sku_costs`, paired with any saved COGS and
- * packaging costs. Null means "not entered", which is distinct from zero.
- */
-export async function listSkuCostsCatalog(db: Database): Promise<{
-  accounts: { id: string; name: string }[];
-  rows: SkuCostCatalogRow[];
-}> {
-  const accounts = await db
-    .select({ id: sellerAccounts.id, name: sellerAccounts.name })
-    .from(sellerAccounts)
-    .orderBy(asc(sellerAccounts.createdAt));
-
-  const accountNames = new Map(accounts.map((a) => [a.id, a.name]));
-
-  const [itemRows, costRows] = await Promise.all([
-    db
-      .select({
-        sellerAccountId: orderItems.sellerAccountId,
-        sku: orderItems.sku,
-        asin: orderItems.asin,
-        title: orderItems.title,
-      })
-      .from(orderItems)
-      .orderBy(desc(orderItems.updatedAt)),
-    db.select().from(skuCosts).orderBy(asc(skuCosts.sku)),
-  ]);
-
-  const merged = new Map<string, SkuCostCatalogRow>();
-  const keyFor = (sellerAccountId: string, sku: string) => `${sellerAccountId}\0${sku}`;
-
-  for (const item of itemRows) {
-    const sku = item.sku?.trim();
-    if (!sku) continue;
-    const key = keyFor(item.sellerAccountId, sku);
-    if (merged.has(key)) continue;
-    merged.set(key, {
-      sellerAccountId: item.sellerAccountId,
-      sellerAccountName: accountNames.get(item.sellerAccountId) ?? "Seller account",
-      sku,
-      asin: item.asin ?? null,
-      title: item.title ?? null,
-      cogsMinor: null,
-      packagingMinor: null,
-      gstRateBp: null,
-      gstMode: null,
-      currency: "INR",
-      updatedAt: null,
-    });
-  }
-
-  for (const cost of costRows) {
-    const key = keyFor(cost.sellerAccountId, cost.sku);
-    const existing = merged.get(key);
-    merged.set(key, {
-      sellerAccountId: cost.sellerAccountId,
-      sellerAccountName: accountNames.get(cost.sellerAccountId) ?? "Seller account",
-      sku: cost.sku,
-      asin: existing?.asin ?? null,
-      title: existing?.title ?? null,
-      cogsMinor: cost.cogsMinor,
-      packagingMinor: cost.packagingMinor,
-      gstRateBp: cost.gstRateBp,
-      gstMode: cost.gstMode,
-      currency: cost.currency,
-      updatedAt: cost.updatedAt,
-    });
-  }
-
-  const rows = [...merged.values()].sort(
-    (a, b) => a.sku.localeCompare(b.sku) || a.sellerAccountName.localeCompare(b.sellerAccountName),
-  );
-  return { accounts, rows };
-}
-
-/**
  * Validates and upserts the seller's COGS and packaging cost for a SKU.
  */
 export async function upsertSkuCost(
-  db: Database,
+  db: Pick<Database, "select" | "insert">,
   input: UpsertSkuCostInput,
 ): Promise<typeof skuCosts.$inferSelect> {
   const sku = input.sku.trim();
   if (!sku) {
     throw new Error("SKU must not be empty");
   }
-  if (input.cogsMinor !== null && input.cogsMinor < 0n) {
+  if (input.cogsMinor != null && input.cogsMinor < 0n) {
     throw new Error("COGS must be zero or positive");
   }
-  if (input.packagingMinor !== null && input.packagingMinor < 0n) {
+  if (input.packagingMinor != null && input.packagingMinor < 0n) {
     throw new Error("Packaging cost must be zero or positive");
   }
   if (
@@ -138,7 +238,10 @@ export async function upsertSkuCost(
   ) {
     throw new Error("GST mode must be inclusive or exclusive");
   }
-  const gstFields = {
+  // Only fields that were given are written, so a partial save never clears other inputs.
+  const fields = {
+    ...(input.cogsMinor !== undefined ? { cogsMinor: input.cogsMinor } : {}),
+    ...(input.packagingMinor !== undefined ? { packagingMinor: input.packagingMinor } : {}),
     ...(input.gstRateBp !== undefined ? { gstRateBp: input.gstRateBp } : {}),
     ...(input.gstMode !== undefined ? { gstMode: input.gstMode } : {}),
   };
@@ -176,17 +279,13 @@ export async function upsertSkuCost(
     .values({
       sellerAccountId,
       sku,
-      cogsMinor: input.cogsMinor,
-      packagingMinor: input.packagingMinor,
-      ...gstFields,
+      ...fields,
       currency,
     })
     .onConflictDoUpdate({
       target: [skuCosts.sellerAccountId, skuCosts.sku],
       set: {
-        cogsMinor: input.cogsMinor,
-        packagingMinor: input.packagingMinor,
-        ...gstFields,
+        ...fields,
         currency,
         updatedAt: now,
       },
@@ -197,6 +296,56 @@ export async function upsertSkuCost(
     throw new Error(`Failed to save cost for SKU ${sku}`);
   }
   return saved;
+}
+
+/** SKUs Amazon returned for an account: listings, Orders API items and Finances ProductContext. */
+async function listKnownSkus(db: Pick<Database, "selectDistinct">, sellerAccountId: string) {
+  const [listed, ordered, financed] = await Promise.all([
+    db
+      .selectDistinct({ sku: listingItems.sku })
+      .from(listingItems)
+      .where(eq(listingItems.sellerAccountId, sellerAccountId)),
+    db
+      .selectDistinct({ sku: orderItems.sku })
+      .from(orderItems)
+      .where(eq(orderItems.sellerAccountId, sellerAccountId)),
+    db
+      .selectDistinct({ sku: finBreakdownLines.sku })
+      .from(finBreakdownLines)
+      .where(eq(finBreakdownLines.sellerAccountId, sellerAccountId)),
+  ]);
+  return new Set(
+    [...listed, ...ordered, ...financed].map((r) => r.sku).filter((s): s is string => !!s),
+  );
+}
+
+/**
+ * Saves several SKUs' inputs in one transaction (bulk edit and CSV import). Undefined fields are
+ * left unchanged. Every SKU must be one Amazon returned for the account; otherwise nothing is
+ * saved and the error lists the unknown SKUs.
+ */
+export async function bulkUpsertSkuCosts(
+  db: Database,
+  sellerAccountId: string,
+  rows: readonly Omit<UpsertSkuCostInput, "sellerAccountId">[],
+): Promise<number> {
+  if (rows.length === 0) throw new Error("No rows to save");
+  const skus = rows.map((row) => row.sku.trim());
+  const duplicates = [...new Set(skus.filter((sku, i) => skus.indexOf(sku) !== i))];
+  if (duplicates.length > 0) {
+    throw new Error(`Duplicate SKUs in one save: ${duplicates.join(", ")}`);
+  }
+  await db.transaction(async (tx) => {
+    const known = await listKnownSkus(tx, sellerAccountId);
+    const unknown = skus.filter((sku) => !known.has(sku));
+    if (unknown.length > 0) {
+      throw new Error(`SKUs not found in Amazon data: ${unknown.join(", ")}`);
+    }
+    for (const row of rows) {
+      await upsertSkuCost(tx, { ...row, sellerAccountId });
+    }
+  });
+  return rows.length;
 }
 
 /** Looks up saved SKU costs for one seller account, keyed by trimmed SKU. */

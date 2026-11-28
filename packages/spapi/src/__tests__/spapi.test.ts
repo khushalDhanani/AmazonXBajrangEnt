@@ -1382,3 +1382,98 @@ describe("Finances API v2024-06-19 listTransactions (mocked fetch, synthetic tra
     await expect(client.listOrderTransactions(" ")).rejects.toBeInstanceOf(SpApiValidationError);
   });
 });
+
+describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch, synthetic data)", () => {
+  const SELLER_ID = "SYNTHETICSELLER1";
+  const summary = (asin: string) => ({
+    marketplaceId: "A21TJRUUN4KGV",
+    asin,
+    productType: "PILLOW",
+    status: ["BUYABLE", "DISCOVERABLE"],
+    itemName: "Synthetic listing title",
+    createdDate: "2026-01-01T00:00:00Z",
+    lastUpdatedDate: "2026-02-01T00:00:00Z",
+  });
+
+  function liveFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|listings", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+
+  it("pages searchListingsItems to the end with the same parameters plus pageToken", async () => {
+    const { calls, fetchFn } = liveFetch((url) =>
+      url.searchParams.get("pageToken")
+        ? jsonResponse({
+            numberOfResults: 2,
+            items: [{ sku: "SKU-B", summaries: [summary("B0TESTB0001")] }],
+          })
+        : jsonResponse({
+            numberOfResults: 2,
+            pagination: { nextToken: "page-2" },
+            items: [{ sku: "SKU-A", summaries: [summary("B0TESTA0001")] }],
+          }),
+    );
+    const client = createSpApiClient({
+      config: createLiveConfig({ sellerId: SELLER_ID }),
+      fetchFn,
+    });
+
+    const items = await client.searchAllListingsItems();
+
+    expect(items.map((i) => i.sku)).toEqual(["SKU-A", "SKU-B"]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe(`/listings/2021-08-01/items/${SELLER_ID}`);
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.get("includedData")).toBe("summaries");
+      expect(url.searchParams.get("pageSize")).toBe("20");
+    }
+    expect(calls[0]?.searchParams.has("pageToken")).toBe(false);
+    expect(calls[1]?.searchParams.get("pageToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.searchListingsItems).toEqual({ ratePerSecond: 5, burst: 5 });
+  });
+
+  it("refuses to run without SPAPI_SELLER_ID or in mock mode, so no empty list is returned", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    await expect(
+      createSpApiClient({ config: createLiveConfig(), fetchFn }).searchAllListingsItems(),
+    ).rejects.toThrow("SPAPI_SELLER_ID");
+    await expect(
+      createSpApiClient({
+        config: createLiveConfig({ mode: "mock", sellerId: SELLER_ID }),
+        fetchFn,
+      }).searchAllListingsItems(),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(loadSpApiConfig({ SPAPI_SELLER_ID: SELLER_ID }).sellerId).toBe(SELLER_ID);
+    expect(loadSpApiConfig({}).sellerId).toBeUndefined();
+  });
+
+  it("getCatalogItem requests summaries for the marketplace and returns null on 404", async () => {
+    const { calls, fetchFn } = liveFetch((url) =>
+      url.pathname.endsWith("B0MISSING01")
+        ? jsonResponse({ errors: [{ code: "NOT_FOUND", message: "Not found" }] }, { status: 404 })
+        : jsonResponse({
+            asin: "B0TESTA0001",
+            summaries: [{ marketplaceId: "A21TJRUUN4KGV", itemName: "Synthetic catalog title" }],
+          }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const item = await client.getCatalogItem("B0TESTA0001");
+    expect(item?.summaries?.[0]?.itemName).toBe("Synthetic catalog title");
+    expect(calls[0]?.pathname).toBe("/catalog/2022-04-01/items/B0TESTA0001");
+    expect(calls[0]?.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+    expect(calls[0]?.searchParams.get("includedData")).toBe("summaries");
+    expect(await client.getCatalogItem("B0MISSING01")).toBeNull();
+    expect(OPERATION_RATE_LIMITS.getCatalogItem).toEqual({ ratePerSecond: 2, burst: 2 });
+  });
+});

@@ -18,6 +18,10 @@ export const OPERATION_RATE_LIMITS: Record<string, RateLimitRule> = {
   getReportDocument: { ratePerSecond: 0.0167, burst: 15 },
   // Finances API v2024-06-19 listTransactions reference.
   listTransactions: { ratePerSecond: 0.5, burst: 10 },
+  // Listings Items API v2021-08-01 searchListingsItems reference (usage plan).
+  searchListingsItems: { ratePerSecond: 5, burst: 5 },
+  // Catalog Items API v2022-04-01 getCatalogItem reference (usage plan).
+  getCatalogItem: { ratePerSecond: 2, burst: 2 },
 };
 
 // Default rate limit for operations without verified SP-API limits (unverified).

@@ -45,6 +45,7 @@ const spApiEnvSchema = z
     ),
     SPAPI_STRICT_SCHEMA: z.preprocess(parseOptionalBoolean, z.boolean().optional()),
     SPAPI_SELLER_ACCOUNT_ID: optionalNonEmptyString,
+    SPAPI_SELLER_ID: optionalNonEmptyString,
     REDIS_URL: optionalNonEmptyString,
     LWA_CLIENT_ID: optionalNonEmptyString,
     LWA_CLIENT_SECRET: optionalNonEmptyString,
@@ -84,6 +85,8 @@ export interface SpApiConfig {
   timeoutMs: number;
   strictSchema: boolean;
   sellerAccountId: string;
+  /** Amazon seller ID (merchant token) for the Listings Items API path; never returned by SP-API. */
+  sellerId?: string;
   redisUrl?: string;
   lwaClientId?: string;
   lwaClientSecret?: string;
@@ -107,6 +110,7 @@ export function loadSpApiConfig(
     timeoutMs: parsed.SPAPI_TIMEOUT_MS,
     strictSchema: parsed.SPAPI_STRICT_SCHEMA ?? defaultStrictSchema,
     sellerAccountId: parsed.SPAPI_SELLER_ACCOUNT_ID ?? parsed.MARKETPLACE_ID,
+    sellerId: parsed.SPAPI_SELLER_ID,
     redisUrl: parsed.REDIS_URL,
     lwaClientId: parsed.LWA_CLIENT_ID,
     lwaClientSecret: parsed.LWA_CLIENT_SECRET,
