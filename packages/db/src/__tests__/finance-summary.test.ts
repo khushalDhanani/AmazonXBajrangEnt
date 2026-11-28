@@ -580,6 +580,20 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     );
   });
 
+  it("keeps a DEFERRED_RELEASED sale in profit when no linked release is present", () => {
+    // The refund is RELEASED but is not the sale's release: the sale must still count.
+    const refund = tx("refund", "Refund", "RELEASED", -60000n, [
+      line("refund", "items/0/ProductCharges", -60000n, A),
+    ]);
+    const unlinked = profitFor([sale("DEFERRED_RELEASED"), refund], costs(), "lost");
+    expect(unlinked.netByTransactionType).toEqual([
+      { breakdownType: "Refund", amountMinor: -60000n, currency: "INR" },
+      { breakdownType: "Shipment", amountMinor: 100000n, currency: "INR" },
+    ]);
+    expect(unlinked.amazonNetMinor).toBe(40000n);
+    expect(unlinked.totalProfitMinor).toBe(40000n - 52555n - 495n - 6313n);
+  });
+
   it("labels a saved cost in another currency as a currency mismatch", () => {
     const usdCosts = costs();
     const skuA = usdCosts.get("SKU-A");

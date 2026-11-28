@@ -78,6 +78,7 @@ export function ItemCostForm({
     });
     if (!result.ok) {
       setDraft((d) => ({ ...d, saving: false, error: result.error }));
+      toast.error(result.error);
       return;
     }
     setDraft((d) => ({ ...d, saving: false }));
