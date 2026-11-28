@@ -8,6 +8,20 @@ import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.
 
 const BATCH_CHUNK_SIZE = 500;
 
+/**
+ * The order's own data is invalid (missing or malformed fields, timestamps or amounts). Retrying
+ * the same payload cannot succeed, unlike a database error.
+ */
+export class OrderValidationError extends Error {
+  readonly orderId: string | null;
+
+  constructor(orderId: string | null, message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "OrderValidationError";
+    this.orderId = orderId;
+  }
+}
+
 export interface SaveOrderResult {
   saved: boolean;
   created: boolean;
@@ -592,7 +606,18 @@ export async function saveOrders(
 ): Promise<SaveOrdersItemResult[]> {
   if (items.length === 0) return [];
 
-  const preparedByInput = items.map((item) => prepareOrderWrite(item.order));
+  const preparedByInput = items.map((item) => {
+    try {
+      return prepareOrderWrite(item.order);
+    } catch (error: unknown) {
+      const orderId = typeof item.order?.orderId === "string" ? item.order.orderId : null;
+      throw new OrderValidationError(
+        orderId,
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
+  });
 
   // Collapse duplicate amazonOrderIds within one batch so multi-row INSERT ... ON CONFLICT never
   // affects the same row twice; keep newest lastUpdatedTime (ties: last occurrence).

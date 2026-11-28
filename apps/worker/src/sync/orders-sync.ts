@@ -1,4 +1,5 @@
 import {
+  OrderValidationError,
   acquireLease,
   advanceSyncCursor,
   listUnresolvedOrderSyncFailures,
@@ -198,6 +199,29 @@ async function persistOrder(
   return saved.saved;
 }
 
+/** Postgres error code (SQLSTATE) on the error or anywhere in its cause chain. */
+function postgresCode(error: unknown): string | null {
+  for (let current = error, depth = 0; current && depth < 5; depth += 1) {
+    if (typeof current !== "object") return null;
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
+/**
+ * True when the order itself is at fault, so retrying the same payload cannot succeed: its data
+ * failed validation, or Postgres rejected its values (SQLSTATE class 22 data exception or 23
+ * integrity constraint). Anything else (deadlock, serialization failure, lost connection) is
+ * temporary and must not count toward quarantine.
+ */
+export function isOrderDataError(error: unknown): boolean {
+  if (error instanceof OrderValidationError) return true;
+  const code = postgresCode(error);
+  return code !== null && (code.startsWith("22") || code.startsWith("23"));
+}
+
 /** Schema problems as "path: message" only; field values never go into the error text. */
 export function schemaFailureMessage(
   issues: readonly { path: PropertyKey[]; message: string }[],
@@ -237,7 +261,10 @@ async function retryPendingOrderFailures(
       // A payload dead-lettered for its schema is checked again before it can be saved.
       const parsed = orderSchema.safeParse(row.payload);
       if (!parsed.success) {
-        throw new Error(schemaFailureMessage(parsed.error.issues));
+        throw new OrderValidationError(
+          row.amazonOrderId,
+          schemaFailureMessage(parsed.error.issues),
+        );
       }
       const saved = await persistOrder(db, accountId, parsed.data);
       if (saved) {
@@ -247,6 +274,14 @@ async function retryPendingOrderFailures(
       unresolvedByOrderId.delete(row.amazonOrderId);
     } catch (error: unknown) {
       const msg = errorMessage(error);
+      if (!isOrderDataError(error)) {
+        // A temporary failure is not the order's fault: fail the run, leave the row as it is.
+        logger.error(
+          { accountId, orderId: row.amazonOrderId, error: msg },
+          "Dead-letter retry hit a temporary error; not counted toward quarantine",
+        );
+        throw error;
+      }
       const updated = await recordOrderSyncFailure(db, {
         sellerAccountId: accountId,
         amazonOrderId: row.amazonOrderId,
@@ -446,8 +481,17 @@ export async function syncAccountOrders(
                 unresolvedByOrderId.delete(entry.order.orderId);
               }
             } catch (error: unknown) {
-              result.failures += 1;
               const msg = errorMessage(error);
+              if (!isOrderDataError(error)) {
+                // Temporary (deadlock, lost connection): fail the run so the window's cursor
+                // holds and the next run retries it, instead of blaming this order.
+                logger.error(
+                  { accountId, orderId: entry.order.orderId, error: msg },
+                  "Temporary error saving order; not counted toward quarantine",
+                );
+                throw error;
+              }
+              result.failures += 1;
               logger.error(
                 { accountId, orderId: entry.order.orderId, error: msg },
                 "Failed to save order",
@@ -493,7 +537,11 @@ export async function syncAccountOrders(
                 unresolvedByOrderId.delete(entry.order.orderId);
               }
             }
-          } catch {
+          } catch (error: unknown) {
+            logger.warn(
+              { accountId, orders: pageEntries.length, error: errorMessage(error) },
+              "Batch save failed; retrying the page's orders one by one",
+            );
             // Fall back per order so one malformed order never drops valid orders on the page.
             for (const entry of pageEntries) {
               await saveSingleEntry(entry);

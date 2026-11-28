@@ -267,7 +267,11 @@ export async function runBackfill(
         recordSavedOutcome(order, saved);
       }
       return;
-    } catch {
+    } catch (error: unknown) {
+      logger.warn(
+        { accountId, orders: batch.length, error: errorMessage(error) },
+        "Batch save failed; retrying the orders one by one",
+      );
       // Fall back per order so one bad payload does not drop valid orders on the same page.
     }
     for (const order of batch) {

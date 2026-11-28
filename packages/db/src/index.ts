@@ -36,6 +36,7 @@ export {
   type SaveRawPayloadResult,
 } from "./redact.ts";
 export {
+  OrderValidationError,
   saveOrder,
   saveOrders,
   type SaveOrderOptions,

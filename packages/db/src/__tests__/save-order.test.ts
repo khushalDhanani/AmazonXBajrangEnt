@@ -7,6 +7,7 @@ import {
   orderPackages,
   orderProceedsLines,
   orders,
+  OrderValidationError,
   saveOrder,
 } from "../index.ts";
 import { createTestDatabase, type TestDatabase } from "../testing.ts";
@@ -255,6 +256,14 @@ describe("saveOrder", () => {
     }
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "Timestamp validation store");
+
+    // Invalid order data is a typed error, so the worker can tell it from a database blip.
+    await expect(
+      saveOrder(db, account.id, makeOrder({ orderId: "408-TS-1", createdTime: "not-a-date" })),
+    ).rejects.toMatchObject({ name: "OrderValidationError", orderId: "408-TS-1" });
+    await expect(
+      saveOrder(db, account.id, makeOrder({ orderId: "408-TS-1", createdTime: "not-a-date" })),
+    ).rejects.toBeInstanceOf(OrderValidationError);
 
     await expect(
       saveOrder(db, account.id, makeOrder({ orderId: "408-TS-1", createdTime: "not-a-date" })),
