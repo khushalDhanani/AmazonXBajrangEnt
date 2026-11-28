@@ -362,6 +362,7 @@ export default async function OrderDetailPage({
     order.sellerAccountId,
     order.amazonOrderId,
     order.items,
+    order.fulfillmentStatus,
   );
   const programs = order.programs ?? [];
 

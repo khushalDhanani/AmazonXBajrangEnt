@@ -328,6 +328,20 @@ export function summarizeTransactionBreakdowns(
   };
 }
 
+/**
+ * Order-level finance summary. A cancelled order with no Finances transactions is
+ * "not_applicable" (no settlement is expected), never "pending".
+ */
+export function summarizeOrderFinances(
+  transactions: readonly FinTransactionWithBreakdowns[],
+  fulfillmentStatus: string | null,
+): OrderFinanceSummary {
+  const summary = summarizeTransactionBreakdowns(transactions);
+  return transactions.length === 0 && fulfillmentStatus === "CANCELLED"
+    ? { ...summary, status: "not_applicable" }
+    : summary;
+}
+
 /** Rounds a non-negative ratio to the nearest paise, halves up. */
 function roundHalfUp(numerator: bigint, denominator: bigint): bigint {
   return (numerator * 2n + denominator) / (denominator * 2n);
@@ -349,6 +363,7 @@ const COST_REASONS: readonly ProfitUnavailableReason[] = [
 function compareProducts(
   items: readonly OrderCostItemInput[],
   active: readonly FinTransactionWithBreakdowns[],
+  financeStatus: OrderFinanceStatus,
 ): ProductCheck[] {
   const pairs = new Map<string, { sku: string | null; asin: string | null }>();
   for (const tx of active) {
@@ -368,7 +383,10 @@ function compareProducts(
         orderAsin,
         financeSku: null,
         financeAsin: null,
-        issue: "No Finances transactions synced yet",
+        issue:
+          financeStatus === "not_applicable"
+            ? "No Finances transactions (order cancelled)"
+            : "No Finances transactions synced yet",
       };
     }
     const match =
@@ -436,7 +454,8 @@ export function computeOrderProfit(input: {
   const active = activeFinTransactions(input.transactions);
   const currency = finance.currency;
   const isReturned = active.some((tx) => tx.transactionType === "Refund");
-  const productChecks = compareProducts(items, active);
+  const productChecks = compareProducts(items, active, finance.status);
+  const notApplicable = finance.status === "not_applicable";
   const flagged = new Set(
     productChecks.filter((c) => c.issue !== null).flatMap((c) => [c.orderSku, c.financeSku]),
   );
@@ -516,8 +535,9 @@ export function computeOrderProfit(input: {
     }
 
     const amazonNetMinor = sku === null ? null : (netBySku.get(sku) ?? null);
-    const reason: ProfitUnavailableReason | null =
-      sku === null || quantity === null
+    const reason: ProfitUnavailableReason | null = notApplicable
+      ? "not_applicable"
+      : sku === null || quantity === null
         ? "missing_item_data"
         : cost && !usableCost
           ? "finance_unavailable"
@@ -568,8 +588,9 @@ export function computeOrderProfit(input: {
   const totalGstMinor = sumOf((r) => r.gstMinor);
 
   const costReason = COST_REASONS.find((r) => skus.some((row) => row.reason === r)) ?? null;
-  const reason: ProfitUnavailableReason | null =
-    skus.length === 0
+  const reason: ProfitUnavailableReason | null = notApplicable
+    ? "not_applicable"
+    : skus.length === 0
       ? "missing_item_data"
       : (costReason ??
         (anyFlag
@@ -735,6 +756,7 @@ export async function getOrderFinanceDetail(
   sellerAccountId: string,
   amazonOrderId: string,
   items: readonly OrderCostItemInput[],
+  fulfillmentStatus: string | null,
 ): Promise<OrderFinanceDetail> {
   const transactions = await listOrderFinTransactions(db, sellerAccountId, amazonOrderId);
   const skus = [...new Set(items.map((item) => item.sku?.trim()).filter((s): s is string => !!s))];
@@ -748,7 +770,7 @@ export async function getOrderFinanceDetail(
     getOrderCostTreatment(db, sellerAccountId, amazonOrderId),
   ]);
 
-  const summary = summarizeTransactionBreakdowns(transactions);
+  const summary = summarizeOrderFinances(transactions, fulfillmentStatus);
   const costMap = new Map<string, SkuCostLookup>(costRows.map((row) => [row.sku, row]));
   const profit = computeOrderProfit({
     items,
@@ -959,10 +981,7 @@ export async function listFinanceOrders(
   const allRows: FinanceOrderRow[] = orderRows.map((order) => {
     const items = itemsByOrderId.get(order.id) ?? [];
     const txs = txsByOrderKey.get(`${order.sellerAccountId}\0${order.amazonOrderId}`) ?? [];
-    const finance: OrderFinanceSummary =
-      txs.length === 0 && order.fulfillmentStatus === "CANCELLED"
-        ? { ...summarizeTransactionBreakdowns(txs), status: "not_applicable" }
-        : summarizeTransactionBreakdowns(txs);
+    const finance = summarizeOrderFinances(txs, order.fulfillmentStatus);
     const skus = [...new Set(items.map((i) => i.sku?.trim()).filter((s): s is string => !!s))];
     return {
       ...order,

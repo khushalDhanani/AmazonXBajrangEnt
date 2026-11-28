@@ -528,6 +528,51 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(pending.reason).toBe("pending");
   });
 
+  it("links costs by exact SKU only: never by case, whitespace variant or shared ASIN", () => {
+    // Two distinct SKUs on one ASIN (e.g. a pack-of-2 listing and a re-listed SKU) stay separate.
+    const sameAsin = { sku: "SF-1-SKY", asin: A.asin };
+    const map = costs();
+    map.set("sku-a", { ...(map.get("SKU-A") as SkuCostLookup), sku: "sku-a", cogsMinor: 1n });
+    const profit = profitFor(
+      [
+        tx("sale", "Shipment", "RELEASED", 100000n, [
+          line("sale", "items/0/ProductCharges", 70000n, A),
+          line("sale", "items/1/ProductCharges", 30000n, sameAsin),
+        ]),
+      ],
+      map,
+      null,
+      [
+        { ...A, quantityOrdered: 1 },
+        { ...sameAsin, quantityOrdered: 1 },
+      ],
+    );
+    // SKU-A uses its own record (10001), not the lower-case "sku-a" record (1).
+    expect(profit.skus[0]).toMatchObject({ sku: "SKU-A", cogsMinor: 10001n });
+    // SF-1-SKY shares SKU-A's ASIN but has no cost record of its own: missing, not borrowed.
+    expect(profit.skus[1]).toMatchObject({
+      sku: "SF-1-SKY",
+      cogsMinor: null,
+      reason: "cogs_not_set",
+    });
+    expect(profit.skus[1]?.amazonNetMinor).toBe(30000n);
+    expect(profit.productChecks.every((c) => c.issue === null)).toBe(true);
+  });
+
+  it("gives cancelled orders without transactions no profit and no pending state", () => {
+    const finance = { ...summarizeTransactionBreakdowns([]), status: "not_applicable" as const };
+    const profit = computeOrderProfit({
+      items: [{ ...A, quantityOrdered: 0 }],
+      transactions: [],
+      finance,
+      skuCosts: costs(),
+      returnTreatment: null,
+    });
+    expect(profit.reason).toBe("not_applicable");
+    expect(profit.skus[0]).toMatchObject({ reason: "not_applicable", profitMinor: null });
+    expect(profit.productChecks[0]?.issue).toBe("No Finances transactions (order cancelled)");
+  });
+
   it("reconciles Amazon lines against the transaction total", () => {
     const balanced = reconcileTransaction(sale());
     expect(balanced).toMatchObject({
@@ -629,6 +674,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       detailOrder.sellerAccountId,
       detailOrder.amazonOrderId,
       detailOrder.items,
+      detailOrder.fulfillmentStatus,
     );
     expect(detailFin.profit.totalCogsMinor).toBe(60000n);
     expect(detailFin.profit.totalPackingMinor).toBe(5000n);
@@ -639,10 +685,38 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(detailFin.reconciliations.every((r) => r.itemDifferenceMinor === 0n)).toBe(true);
     expect(await listFinancesSyncStatus(db)).toHaveLength(1);
 
-    // Cancelled orders with no transactions show not_applicable.
+    // Cancelled orders with no transactions are not_applicable on the Finance list AND the order
+    // page (never "pending"), even when a SKU cost exists for their items.
     const allOrders = await listFinanceOrders(db, { limit: 50 });
     const cancelledRow = allOrders.rows.find((r) => r.amazonOrderId === "408-1000004-4444444");
     expect(cancelledRow?.finance.status).toBe("not_applicable");
+    const cancelledOrder = await getOrderDetail(db, cancelledRow?.id ?? "");
+    if (!cancelledOrder) throw new Error("expected cancelled order");
+    for (const item of cancelledOrder.items) {
+      if (item.sku) {
+        await upsertSkuCost(db, {
+          sku: item.sku,
+          cogsMinor: 10000n,
+          packagingMinor: 1000n,
+          gstRateBp: 0,
+          gstMode: "exclusive",
+        });
+      }
+    }
+    const cancelledDetail = await getOrderFinanceDetail(
+      db,
+      cancelledOrder.sellerAccountId,
+      cancelledOrder.amazonOrderId,
+      cancelledOrder.items,
+      cancelledOrder.fulfillmentStatus,
+    );
+    expect(cancelledDetail.summary.status).toBe("not_applicable");
+    expect(cancelledDetail.profit.reason).toBe("not_applicable");
+    expect(cancelledDetail.profit.totalProfitMinor).toBeNull();
+    expect(cancelledDetail.profit.skus.every((r) => r.reason === "not_applicable")).toBe(true);
+    expect(cancelledDetail.profit.productChecks[0]?.issue).toBe(
+      "No Finances transactions (order cancelled)",
+    );
   });
 
   it("derives posted profit, keeps SKU costs and Amazon transactions independent", async () => {
@@ -700,7 +774,15 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const profitOf = async (amazonOrderId: string) => {
       const detail = await getOrderDetail(db, orderIds.get(amazonOrderId) ?? "");
       if (!detail) throw new Error(`expected order ${amazonOrderId}`);
-      return (await getOrderFinanceDetail(db, account.id, amazonOrderId, detail.items)).profit;
+      return (
+        await getOrderFinanceDetail(
+          db,
+          account.id,
+          amazonOrderId,
+          detail.items,
+          detail.fulfillmentStatus,
+        )
+      ).profit;
     };
     const totalProfit = async () => {
       let total = 0n;
