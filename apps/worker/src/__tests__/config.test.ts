@@ -11,6 +11,7 @@ describe("loadWorkerConfig", () => {
       financesSyncIntervalMinutes: 60,
       financesLookbackDays: 30,
       rawPayloadRetentionDays: 90,
+      orderSyncFailureRetentionDays: 30,
       syncScheduleEnabled: false,
       listingsSyncOnStart: false,
     });
@@ -27,6 +28,7 @@ describe("loadWorkerConfig", () => {
         FINANCES_SYNC_INTERVAL_MINUTES: "120",
         FINANCES_LOOKBACK_DAYS: "45",
         RAW_PAYLOAD_RETENTION_DAYS: "30",
+        ORDER_SYNC_FAILURE_RETENTION_DAYS: "14",
       }),
     ).toEqual({
       syncIntervalMinutes: 10,
@@ -36,6 +38,7 @@ describe("loadWorkerConfig", () => {
       financesSyncIntervalMinutes: 120,
       financesLookbackDays: 45,
       rawPayloadRetentionDays: 30,
+      orderSyncFailureRetentionDays: 14,
       syncScheduleEnabled: false,
       listingsSyncOnStart: false,
     });

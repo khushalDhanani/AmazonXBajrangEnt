@@ -1,8 +1,10 @@
 import {
+  countOrderSyncFailures,
   InvalidOrderCursorError,
   listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
+  type OrderSyncFailureCounts,
 } from "@amazonxbaj/db";
 import { Search } from "lucide-react";
 import type { Metadata } from "next";
@@ -311,6 +313,19 @@ async function loadOrdersListSafe(
   }
 }
 
+/** Dead-letter orders in words, e.g. "2 orders quarantined (skipped until Amazon updates them)". */
+function syncFailureText({ quarantined, retrying }: OrderSyncFailureCounts): string {
+  const orders = (n: number) => `${n} ${n === 1 ? "order" : "orders"}`;
+  return [
+    quarantined > 0
+      ? `${orders(quarantined)} quarantined (skipped until Amazon updates ${quarantined === 1 ? "it" : "them"})`
+      : null,
+    retrying > 0 ? `${orders(retrying)} failed to sync and will be retried` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
+
 export default async function OrdersPage({
   searchParams,
 }: {
@@ -322,13 +337,14 @@ export default async function OrdersPage({
   const state = parseOrdersPageState(await searchParams);
   const db = getDb();
   const { activeAccount } = await resolveActiveSellerAccount(db, session);
-  const [list, syncStatus, marketplaces] = activeAccount
+  const [list, syncStatus, marketplaces, syncFailures] = activeAccount
     ? await Promise.all([
         loadOrdersListSafe(db, state, activeAccount.id),
         listOrdersSyncStatus(db, activeAccount.id),
         listOrderMarketplaces(db, activeAccount.id),
+        countOrderSyncFailures(db, activeAccount.id),
       ])
-    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, [], []];
+    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, [], [], null];
   const filtered = hasActiveFilters(state);
 
   return (
@@ -355,6 +371,9 @@ export default async function OrdersPage({
                 </li>
               ))
             )}
+            {syncFailures && (syncFailures.quarantined > 0 || syncFailures.retrying > 0) ? (
+              <li className="text-status-warning-fg">{syncFailureText(syncFailures)}</li>
+            ) : null}
           </ul>
         }
         actions={

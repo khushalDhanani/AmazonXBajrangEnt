@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   ensureSellerAccount,
+  recordOrderSyncFailure,
   saveFinTransactions,
   saveOrder,
   saveOrderReturns,
@@ -131,6 +132,20 @@ async function main(): Promise<void> {
           await saveOrder(database.db, account.id, order);
         }
         await saveOrderReturns(database.db, account.id, RETURN_FIXTURES);
+        // Synthetic dead-letter rows: one quarantined order, one waiting for a retry.
+        for (const [amazonOrderId, quarantineAfter] of [
+          ["408-SYNTH-QUARANTINED", 1],
+          ["408-SYNTH-RETRYING", 3],
+        ] as const) {
+          await recordOrderSyncFailure(database.db, {
+            sellerAccountId: account.id,
+            amazonOrderId,
+            orderLastUpdatedTime: null,
+            errorMessage: "Order failed schema validation: orderItems: Expected array",
+            payload: { orderId: amazonOrderId },
+            quarantineAfter,
+          });
+        }
         for (const [orderId, rawTxs] of Object.entries(FINANCE_TRANSACTION_FIXTURES)) {
           const txs = rawTxs as unknown as FinanceTransactionInput[];
           for (const tx of txs) {

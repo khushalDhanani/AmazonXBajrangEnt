@@ -1,4 +1,9 @@
-import { assertNoPendingMigrations, createDb, pruneSupersededRawPayloads } from "@amazonxbaj/db";
+import {
+  assertNoPendingMigrations,
+  createDb,
+  pruneResolvedOrderSyncFailures,
+  pruneSupersededRawPayloads,
+} from "@amazonxbaj/db";
 import {
   createSpApiClient,
   createSpApiLogger,
@@ -120,6 +125,22 @@ export function createWorkerRuntime(): WorkerRuntime {
           logger.error(
             { error: error instanceof Error ? error.message : String(error) },
             "Failed to prune superseded raw_payloads rows",
+          );
+        }
+        try {
+          const deleted = await pruneResolvedOrderSyncFailures(db, {
+            retentionDays: config.orderSyncFailureRetentionDays,
+          });
+          if (deleted > 0) {
+            logger.info(
+              { deleted, retentionDays: config.orderSyncFailureRetentionDays },
+              "Pruned resolved order_sync_failures rows",
+            );
+          }
+        } catch (error: unknown) {
+          logger.error(
+            { error: error instanceof Error ? error.message : String(error) },
+            "Failed to prune resolved order_sync_failures rows",
           );
         }
       }

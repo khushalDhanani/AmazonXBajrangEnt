@@ -136,7 +136,10 @@ export {
   type SyncLease,
 } from "./sync-state.ts";
 export {
+  countOrderSyncFailures,
   listUnresolvedOrderSyncFailures,
+  pruneResolvedOrderSyncFailures,
+  type OrderSyncFailureCounts,
   recordOrderSyncFailure,
   resolveOrderSyncFailure,
   type OrderSyncFailureRecord,

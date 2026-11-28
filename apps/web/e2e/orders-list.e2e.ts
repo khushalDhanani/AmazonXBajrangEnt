@@ -26,6 +26,17 @@ test.describe("orders list (synthetic test fixtures)", () => {
   test.beforeEach(async ({ page }) => {
     await signIn(page);
   });
+  test("shows how many orders the sync quarantined or will retry, as text", async ({ page }) => {
+    await page.goto("/orders");
+    await expect(
+      page
+        .getByRole("main")
+        .getByText(
+          "1 order quarantined (skipped until Amazon updates it) · 1 order failed to sync and will be retried",
+        ),
+    ).toBeVisible();
+  });
+
   test("filters by status and fulfillment channel, and clears back to every order", async ({
     page,
   }) => {

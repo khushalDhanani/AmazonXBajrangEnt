@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { redactPii } from "./redact.ts";
 import { orderSyncFailures } from "./schema.ts";
@@ -120,4 +120,53 @@ export async function resolveOrderSyncFailure(
         isNull(orderSyncFailures.resolvedAt),
       ),
     );
+}
+
+/** Unresolved dead-letter orders for one seller account. */
+export interface OrderSyncFailureCounts {
+  /** Skipped by the sync until Amazon sends a newer update of the order. */
+  quarantined: number;
+  /** Failed, and retried at the start of each sync run. */
+  retrying: number;
+}
+
+export async function countOrderSyncFailures(
+  db: Database,
+  sellerAccountId: string,
+): Promise<OrderSyncFailureCounts> {
+  const [row] = await db
+    .select({
+      quarantined: sql<number>`count(*) filter (where ${orderSyncFailures.quarantinedAt} is not null)::int`,
+      retrying: sql<number>`count(*) filter (where ${orderSyncFailures.quarantinedAt} is null)::int`,
+    })
+    .from(orderSyncFailures)
+    .where(
+      and(
+        eq(orderSyncFailures.sellerAccountId, sellerAccountId),
+        isNull(orderSyncFailures.resolvedAt),
+      ),
+    );
+  return { quarantined: row?.quarantined ?? 0, retrying: row?.retrying ?? 0 };
+}
+
+/**
+ * Deletes dead-letter rows (and their stored payloads) that were resolved more than
+ * `retentionDays` ago. Unresolved rows are never deleted: the sync still needs them. A pruned
+ * order that fails again starts a new row, exactly as a resolved row would be reset.
+ */
+export async function pruneResolvedOrderSyncFailures(
+  db: Database,
+  options: { retentionDays: number; now?: Date },
+): Promise<number> {
+  if (!Number.isInteger(options.retentionDays) || options.retentionDays < 1) {
+    throw new Error("retentionDays must be a positive integer");
+  }
+  const cutoff = new Date(
+    (options.now ?? new Date()).getTime() - options.retentionDays * 24 * 60 * 60 * 1000,
+  );
+  const deleted = await db
+    .delete(orderSyncFailures)
+    .where(and(isNotNull(orderSyncFailures.resolvedAt), lt(orderSyncFailures.resolvedAt, cutoff)))
+    .returning({ id: orderSyncFailures.id });
+  return deleted.length;
 }
