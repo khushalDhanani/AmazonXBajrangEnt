@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let testDb: TestDatabase | null = null;
 let mockAuthenticated = true;
+let mockSessionAccountId: string | undefined;
 
 vi.mock("@/server/db", () => ({
   getDb: () => {
@@ -19,7 +20,11 @@ vi.mock("@/server/session", async (importOriginal) => {
     ...actual,
     requireApiSession: async () =>
       mockAuthenticated
-        ? { username: "operator", exp: Math.floor(Date.now() / 1000) + 3600 }
+        ? {
+            username: "operator",
+            ...(mockSessionAccountId ? { sellerAccountId: mockSessionAccountId } : {}),
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          }
         : null,
   };
 });
@@ -37,6 +42,7 @@ function jsonRequest(body: unknown): Request {
 describe("POST /api/order-cost-treatment (synthetic test fixtures)", () => {
   beforeEach(async (ctx) => {
     mockAuthenticated = true;
+    mockSessionAccountId = undefined;
     try {
       testDb = await createTestDatabase();
     } catch (error: unknown) {
@@ -51,12 +57,28 @@ describe("POST /api/order-cost-treatment (synthetic test fixtures)", () => {
     testDb = null;
   });
 
-  it("rejects unauthenticated requests with 401", async () => {
+  it("rejects unauthenticated requests with 401 without modifying stored data", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const fixture = ORDER_FIXTURES[0];
+    if (!fixture) throw new Error("expected a fixture order");
+    await saveOrder(testDb.db, account.id, fixture);
+
     mockAuthenticated = false;
-    const res = await POST(
-      jsonRequest({ amazonOrderId: "408-0000000-0000000", treatment: "lost" }),
+    const anonymousRes = await POST(
+      jsonRequest({ amazonOrderId: fixture.orderId, treatment: "lost" }),
     );
-    expect(res.status).toBe(401);
+    expect(anonymousRes.status).toBe(401);
+
+    const scopedRes = await POST(
+      jsonRequest({
+        sellerAccountId: account.id,
+        amazonOrderId: fixture.orderId,
+        treatment: "lost",
+      }),
+    );
+    expect(scopedRes.status).toBe(401);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
   });
 
   it("derives sellerAccountId from the session and saves, replaces and clears the mark", async () => {
@@ -79,24 +101,52 @@ describe("POST /api/order-cost-treatment (synthetic test fixtures)", () => {
     expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
   });
 
-  it("rejects mismatched sellerAccountId with 403 and invalid input or unknown orders", async () => {
+  it("rejects unauthorized cross-account writes with 403 and invalid input or unknown orders", async () => {
     if (!testDb) throw new Error("missing testDb");
     const account = await ensureSellerAccount(testDb.db, "My store");
     const other = await ensureSellerAccount(testDb.db, "Other store");
-    const valid = { sellerAccountId: account.id, amazonOrderId: "408-0000000-0000000" };
+    const fixture = ORDER_FIXTURES[0];
+    if (!fixture) throw new Error("expected a fixture order");
+    await saveOrder(testDb.db, account.id, fixture);
+    await saveOrder(testDb.db, other.id, fixture);
+    const valid = { sellerAccountId: account.id, amazonOrderId: fixture.orderId };
 
     expect(
       (
         await POST(
           jsonRequest({
             sellerAccountId: other.id,
-            amazonOrderId: "408-0000000-0000000",
+            amazonOrderId: fixture.orderId,
             treatment: "lost",
           }),
         )
       ).status,
     ).toBe(403);
-    expect((await POST(jsonRequest({ ...valid, treatment: "lost" }))).status).toBe(404);
+    expect(await getOrderCostTreatment(testDb.db, other.id, fixture.orderId)).toBeNull();
+
+    // When session is pinned to another account, targeting the first account fails with 403.
+    mockSessionAccountId = other.id;
+    expect(
+      (
+        await POST(
+          jsonRequest({
+            sellerAccountId: account.id,
+            amazonOrderId: fixture.orderId,
+            treatment: "recovered",
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
+
+    mockSessionAccountId = account.id;
+    expect(
+      (
+        await POST(
+          jsonRequest({ ...valid, amazonOrderId: "408-0000000-0000000", treatment: "lost" }),
+        )
+      ).status,
+    ).toBe(404);
     expect((await POST(jsonRequest({ ...valid, treatment: "maybe" }))).status).toBe(400);
     expect(
       (await POST(jsonRequest({ ...valid, sellerAccountId: "x", treatment: "lost" }))).status,

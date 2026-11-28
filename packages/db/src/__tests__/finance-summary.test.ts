@@ -21,7 +21,7 @@ import {
   type OrderCostItemInput,
   type SkuCostLookup,
 } from "../index.ts";
-import { reconcileTransaction } from "../finance-summary.ts";
+import { OrderNotFoundError, reconcileTransaction } from "../finance-summary.ts";
 import { rawPayloads } from "../schema.ts";
 import { createTestDatabase, type TestDatabase } from "../testing.ts";
 
@@ -867,7 +867,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(await totalProfit()).toBeNull();
     await expect(
       setOrderCostTreatment(db, account.id, "408-0000000-0000000", "lost"),
-    ).rejects.toThrow("Order not found");
+    ).rejects.toBeInstanceOf(OrderNotFoundError);
 
     // Partial SKU cost saves (the SKU costs tab omits GST) keep the saved GST inputs.
     await upsertSkuCost(db, { sku: "KURTI-RD-L", cogsMinor: 30000n, packagingMinor: 2500n });

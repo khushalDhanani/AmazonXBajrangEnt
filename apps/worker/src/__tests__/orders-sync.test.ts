@@ -614,4 +614,158 @@ describe("orders sync", () => {
     );
     expect(stored.rows[0]?.request_id).toBe("amzn-req-page-42");
   });
+
+  it("tracks a poison order across multiple runs until quarantine, skips repeats, and recovers on newer update", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const template = ORDER_FIXTURES[0];
+    if (!template) throw new Error("Expected ORDER_FIXTURES[0]");
+    const poisonOrderId = template.orderId;
+    const staleTimestamp = "2026-11-20T09:00:00.000Z";
+
+    // Run 1: poison order arrives alongside healthy orders -> failureCount=1, cursor moves.
+    const run1Poison = {
+      ...structuredClone(template),
+      lastUpdatedTime: staleTimestamp,
+      salesChannel: undefined,
+    } as unknown as Order;
+    let serveRun1 = true;
+    let redeliverQuarantined = false;
+    let sendFixedUpdate = false;
+    const lifecycleClient: OrdersClient = {
+      async *searchAllOrderPages() {
+        if (serveRun1) {
+          serveRun1 = false;
+          yield { orders: [run1Poison, ...structuredClone(ORDER_FIXTURES.slice(1, 4))] };
+          return;
+        }
+        if (redeliverQuarantined) {
+          yield {
+            orders: [
+              {
+                ...structuredClone(template),
+                lastUpdatedTime: "not-a-timestamp",
+                salesChannel: undefined,
+              } as unknown as Order,
+            ],
+          };
+          return;
+        }
+        if (sendFixedUpdate) {
+          // Amazon delivers the fix once, though a long catch-up is split into several windows.
+          sendFixedUpdate = false;
+          yield {
+            orders: [
+              {
+                ...structuredClone(template),
+                lastUpdatedTime: "2026-11-21T10:00:00.000Z",
+              },
+            ],
+          };
+          return;
+        }
+        yield { orders: [] };
+      },
+    };
+
+    const r1 = await syncAllAccountsOrders(
+      makeDeps(db, lifecycleClient, new Date("2026-11-20T10:00:00.000Z")),
+    );
+    expect(r1[0]).toMatchObject({ status: "failed", ordersSaved: 3, failures: 1, quarantined: 0 });
+    expect((await readDeadLetters(account.id))[0]?.failure_count).toBe(1);
+
+    // Run 2: retried on startup, fails again -> failureCount=2, still below default quarantine limit 3.
+    const r2 = await syncAllAccountsOrders(
+      makeDeps(db, lifecycleClient, new Date("2026-11-20T10:15:00.000Z")),
+    );
+    expect(r2[0]).toMatchObject({ status: "success", ordersSaved: 0, failures: 0, quarantined: 0 });
+    let dl = await readDeadLetters(account.id);
+    expect(dl[0]?.failure_count).toBe(2);
+    expect(dl[0]?.quarantined_at).toBeNull();
+
+    // Run 3: retried again -> hits default limit 3 and is quarantined.
+    const r3 = await syncAllAccountsOrders(
+      makeDeps(db, lifecycleClient, new Date("2026-11-20T10:30:00.000Z")),
+    );
+    expect(r3[0]).toMatchObject({ status: "success", quarantined: 1 });
+    dl = await readDeadLetters(account.id);
+    expect(dl[0]?.failure_count).toBe(3);
+    expect(dl[0]?.quarantined_at).toBeInstanceOf(Date);
+    expect(dl[0]?.resolved_at).toBeNull();
+
+    // Run 4: quarantined poison order is redelivered by Amazon -> skipped cleanly without incrementing failure_count.
+    redeliverQuarantined = true;
+    const r4 = await syncAllAccountsOrders(
+      makeDeps(db, lifecycleClient, new Date("2026-11-20T10:45:00.000Z")),
+    );
+    expect(r4[0]).toMatchObject({ status: "success", ordersSeen: 1, ordersSaved: 0, failures: 0 });
+    dl = await readDeadLetters(account.id);
+    expect(dl[0]?.failure_count).toBe(3);
+    expect(dl[0]?.resolved_at).toBeNull();
+
+    // Run 5: fixed payload arrives with a newer valid lastUpdatedTime -> saved & dead-letter resolved.
+    redeliverQuarantined = false;
+    sendFixedUpdate = true;
+    const r5 = await syncAllAccountsOrders(
+      makeDeps(db, lifecycleClient, new Date("2026-11-21T11:00:00.000Z")),
+    );
+    expect(r5[0]).toMatchObject({ status: "success", ordersSeen: 1, ordersSaved: 1, failures: 0 });
+    dl = await readDeadLetters(account.id);
+    expect(dl[0]?.amazon_order_id).toBe(poisonOrderId);
+    expect(dl[0]?.resolved_at).toBeInstanceOf(Date);
+    const saved = await pool.query<{ c: number }>(
+      "SELECT count(*)::int AS c FROM orders WHERE seller_account_id = $1 AND amazon_order_id = $2",
+      [account.id, poisonOrderId],
+    );
+    expect(saved.rows[0]?.c).toBe(1);
+  });
+
+  it("isolates orders, raw payloads, and sync cursors across seller accounts even on shared orderIds", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const storeA = await ensureSellerAccount(db, "Sync Store A");
+    const storeB = await ensureSellerAccount(db, "Sync Store B");
+    const baseOrder = ORDER_FIXTURES[0];
+    if (!baseOrder) throw new Error("Expected ORDER_FIXTURES[0]");
+
+    const orderForA: Order = {
+      ...structuredClone(baseOrder),
+      orderId: "408-SHARED-SYNC-0001",
+      fulfillment: { fulfillmentStatus: "UNSHIPPED", fulfilledBy: "MERCHANT" },
+    };
+    const orderForB: Order = {
+      ...structuredClone(baseOrder),
+      orderId: "408-SHARED-SYNC-0001",
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "AMAZON" },
+    };
+
+    const results = await syncAllAccountsOrders({
+      db,
+      createClient: (accountId) => ({
+        async *searchAllOrderPages() {
+          yield {
+            orders: accountId === storeA.id ? [orderForA] : [orderForB],
+          };
+        },
+      }),
+      logger: silentLogger,
+      backfillDays: 1,
+      overlapMinutes: 5,
+      now: () => FIRST_SYNC_AT,
+    });
+
+    expect(results.map((r) => [r.accountId, r.ordersSaved])).toEqual([
+      [storeA.id, 1],
+      [storeB.id, 1],
+    ]);
+    expect((await countRows(storeA.id)).orders).toBe(1);
+    expect((await countRows(storeB.id)).orders).toBe(1);
+    expect((await readState(storeA.id))?.cursor_time?.toISOString()).toBe(
+      "2026-11-19T23:55:00.000Z",
+    );
+    expect((await readState(storeB.id))?.cursor_time?.toISOString()).toBe(
+      "2026-11-19T23:55:00.000Z",
+    );
+  });
 });

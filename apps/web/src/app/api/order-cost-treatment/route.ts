@@ -1,4 +1,4 @@
-import { setOrderCostTreatment } from "@amazonxbaj/db";
+import { OrderNotFoundError, setOrderCostTreatment } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { getDb } from "@/server/db";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     await setOrderCostTreatment(db, account.sellerAccountId, amazonOrderId, treatment);
     return NextResponse.json({ ok: true, treatment });
   } catch (error: unknown) {
-    const notFound = error instanceof Error && error.message === "Order not found";
+    const notFound = error instanceof OrderNotFoundError;
     return NextResponse.json(
       { error: notFound ? "Order not found" : "Could not save the returned-cost mark" },
       { status: notFound ? 404 : 500 },

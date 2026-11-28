@@ -6,7 +6,9 @@ import {
   acquireLease,
   ensureSellerAccount,
   getDashboardSummary,
+  getOrderCostTreatment,
   getOrderDetail,
+  getOrderFinanceDetail,
   InvalidOrderCursorError,
   listFinanceOrders,
   listOrderMarketplaces,
@@ -17,8 +19,12 @@ import {
   markSyncFailure,
   markSyncSuccess,
   orders,
+  saveFinTransactions,
   saveOrder,
+  saveOrderReturns,
   saveRawPayload,
+  setOrderCostTreatment,
+  upsertSkuCost,
 } from "../index.ts";
 import { createTestDatabase, type TestDatabase } from "../testing.ts";
 
@@ -527,5 +533,102 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
         before: first.nextCursor ?? undefined,
       }),
     ).rejects.toBeInstanceOf(InvalidOrderCursorError);
+  });
+
+  it("isolates orders, returns, SKU costs, cost treatments, and finances across accounts sharing orderIds and SKUs", async () => {
+    if (!testDb) throw new Error("test database not created");
+    const { db } = testDb;
+    const storeA = await ensureSellerAccount(db, "Isolated A");
+    const storeB = await ensureSellerAccount(db, "Isolated B");
+
+    const sharedOrderId = "408-SHARED-7777777";
+    const sharedSku = "SHARED-SKU-1";
+    const orderTemplate: Order = {
+      orderId: sharedOrderId,
+      createdTime: "2026-11-22T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-22T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
+      proceeds: { grandTotal: { amount: "500.00", currencyCode: "INR" } },
+      orderItems: [
+        {
+          orderItemId: "item-shared-1",
+          quantityOrdered: 1,
+          product: { asin: "B0SHARED01", sellerSku: sharedSku },
+        },
+      ],
+      packages: [{ packageReferenceId: "pkg-shared-1", packageStatus: { status: "DELIVERED" } }],
+    };
+
+    const savedA = await saveOrder(db, storeA.id, orderTemplate);
+    const savedB = await saveOrder(db, storeB.id, orderTemplate);
+
+    await saveOrderReturns(db, storeA.id, [
+      {
+        fulfillmentType: "MFN",
+        amazonOrderId: sharedOrderId,
+        sku: sharedSku,
+        asin: "B0SHARED01",
+        returnEventId: "ret-shared-1",
+        returnDate: new Date("2026-11-23T00:00:00.000Z"),
+        quantity: 1,
+        reason: "CR-DAMAGED",
+        status: "Approved",
+        resolution: "StandardRefund",
+        rmaId: "RMA-A",
+        refundAmountMinor: 50000n,
+        currency: "INR",
+        reportType: "GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE",
+      },
+    ]);
+    await setOrderCostTreatment(db, storeA.id, sharedOrderId, "lost");
+    await upsertSkuCost(db, { sellerAccountId: storeA.id, sku: sharedSku, cogsMinor: 12000n });
+    await saveFinTransactions(db, storeA.id, [
+      {
+        transactionId: "TX-SHARED-STORE-A",
+        transactionType: "Order",
+        transactionStatus: "RELEASED",
+        postedDate: "2026-11-23T10:00:00.000Z",
+        totalAmount: { currencyCode: "INR", currencyAmount: 500 },
+        relatedIdentifiers: [
+          { relatedIdentifierName: "ORDER_ID", relatedIdentifierValue: sharedOrderId },
+        ],
+      },
+    ]);
+
+    const listA = await listOrders(db, { limit: 10, sellerAccountId: storeA.id });
+    const listB = await listOrders(db, { limit: 10, sellerAccountId: storeB.id });
+    expect(listA.rows[0]?.displayStatus).toBe("RETURNED");
+    expect(listB.rows[0]?.displayStatus).toBe("DELIVERED");
+
+    expect(await getOrderCostTreatment(db, storeA.id, sharedOrderId)).toBe("lost");
+    expect(await getOrderCostTreatment(db, storeB.id, sharedOrderId)).toBeNull();
+
+    const catalogA = await listSkuCatalog(db, storeA.id);
+    const catalogB = await listSkuCatalog(db, storeB.id);
+    expect(catalogA.rows[0]?.cogsMinor).toBe(12000n);
+    expect(catalogB.rows[0]?.cogsMinor).toBeNull();
+
+    const detailA = await getOrderDetail(db, savedA.orderId, storeA.id);
+    const detailB = await getOrderDetail(db, savedB.orderId, storeB.id);
+    expect(detailA?.returns).toHaveLength(1);
+    expect(detailB?.returns).toHaveLength(0);
+
+    const financeDetailA = await getOrderFinanceDetail(
+      db,
+      storeA.id,
+      sharedOrderId,
+      [{ sku: sharedSku, asin: null, quantityOrdered: 1 }],
+      "SHIPPED",
+    );
+    const financeDetailB = await getOrderFinanceDetail(
+      db,
+      storeB.id,
+      sharedOrderId,
+      [{ sku: sharedSku, asin: null, quantityOrdered: 1 }],
+      "SHIPPED",
+    );
+    expect(financeDetailA.transactions).toHaveLength(1);
+    expect(financeDetailB.transactions).toHaveLength(0);
   });
 });

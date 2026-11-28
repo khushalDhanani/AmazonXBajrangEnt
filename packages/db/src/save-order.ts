@@ -47,15 +47,16 @@ interface ProceedsLineRow {
   currency: string;
 }
 
-function parseTimestamp(value: unknown): Date | null {
+/** `context` names the order and field, e.g. "Order X has invalid createdTime". */
+function parseTimestamp(value: unknown, context: string): Date | null {
   if (value === undefined) return null;
   if (typeof value !== "string") {
-    throw new Error("Invalid timestamp: expected string");
+    throw new Error(`${context} (expected string)`);
   }
   if (value.length === 0) return null;
   const ms = Date.parse(value);
   if (Number.isNaN(ms)) {
-    throw new Error(`Invalid timestamp: ${value}`);
+    throw new Error(`${context} (invalid timestamp: ${value})`);
   }
   return new Date(ms);
 }
@@ -203,13 +204,19 @@ function assertOrderBoundary(order: unknown): asserts order is Order {
       if (!isRecord(order.fulfillment.shipByWindow)) {
         throw new Error(`Order ${orderId} has invalid fulfillment.shipByWindow`);
       }
-      parseTimestamp(order.fulfillment.shipByWindow.latestDateTime);
+      parseTimestamp(
+        order.fulfillment.shipByWindow.latestDateTime,
+        `Order ${orderId} has invalid fulfillment.shipByWindow.latestDateTime`,
+      );
     }
     if (order.fulfillment.deliverByWindow !== undefined) {
       if (!isRecord(order.fulfillment.deliverByWindow)) {
         throw new Error(`Order ${orderId} has invalid fulfillment.deliverByWindow`);
       }
-      parseTimestamp(order.fulfillment.deliverByWindow.latestDateTime);
+      parseTimestamp(
+        order.fulfillment.deliverByWindow.latestDateTime,
+        `Order ${orderId} has invalid fulfillment.deliverByWindow.latestDateTime`,
+      );
     }
   }
 
@@ -322,8 +329,14 @@ function assertOrderBoundary(order: unknown): asserts order is Order {
         pkg.shippingService,
         `Order ${orderId} package ${pkg.packageReferenceId} has invalid shippingService`,
       );
-      parseTimestamp(pkg.createdTime);
-      parseTimestamp(pkg.shipTime);
+      parseTimestamp(
+        pkg.createdTime,
+        `Order ${orderId} package ${pkg.packageReferenceId} has invalid createdTime`,
+      );
+      parseTimestamp(
+        pkg.shipTime,
+        `Order ${orderId} package ${pkg.packageReferenceId} has invalid shipTime`,
+      );
       if (pkg.packageStatus !== undefined) {
         if (!isRecord(pkg.packageStatus)) {
           throw new Error(
@@ -410,8 +423,14 @@ function compareTextAsc(a: string, b: string): number {
 
 function prepareOrderWrite(order: Order): PreparedOrderWrite {
   assertOrderBoundary(order);
-  const createdTime = parseTimestamp(order.createdTime);
-  const lastUpdatedTime = parseTimestamp(order.lastUpdatedTime);
+  const createdTime = parseTimestamp(
+    order.createdTime,
+    `Order ${order.orderId} has invalid createdTime`,
+  );
+  const lastUpdatedTime = parseTimestamp(
+    order.lastUpdatedTime,
+    `Order ${order.orderId} has invalid lastUpdatedTime`,
+  );
   if (!createdTime || !lastUpdatedTime) {
     throw new Error(`Order ${order.orderId} is missing valid createdTime or lastUpdatedTime`);
   }
@@ -453,8 +472,14 @@ function prepareOrderWrite(order: Order): PreparedOrderWrite {
       shippingService: pkg.shippingService ?? null,
       status: pkg.packageStatus?.status ?? null,
       detailedStatus: pkg.packageStatus?.detailedStatus ?? null,
-      packageCreatedTime: parseTimestamp(pkg.createdTime),
-      shipTime: parseTimestamp(pkg.shipTime),
+      packageCreatedTime: parseTimestamp(
+        pkg.createdTime,
+        `Order ${order.orderId} package ${pkg.packageReferenceId} has invalid createdTime`,
+      ),
+      shipTime: parseTimestamp(
+        pkg.shipTime,
+        `Order ${order.orderId} package ${pkg.packageReferenceId} has invalid shipTime`,
+      ),
     });
   }
 
@@ -470,8 +495,14 @@ function prepareOrderWrite(order: Order): PreparedOrderWrite {
       fulfillmentStatus: order.fulfillment?.fulfillmentStatus ?? null,
       fulfilledBy: order.fulfillment?.fulfilledBy ?? null,
       serviceLevel: order.fulfillment?.fulfillmentServiceLevel ?? null,
-      shipByLatest: parseTimestamp(order.fulfillment?.shipByWindow?.latestDateTime),
-      deliverByLatest: parseTimestamp(order.fulfillment?.deliverByWindow?.latestDateTime),
+      shipByLatest: parseTimestamp(
+        order.fulfillment?.shipByWindow?.latestDateTime,
+        `Order ${order.orderId} has invalid fulfillment.shipByWindow.latestDateTime`,
+      ),
+      deliverByLatest: parseTimestamp(
+        order.fulfillment?.deliverByWindow?.latestDateTime,
+        `Order ${order.orderId} has invalid fulfillment.deliverByWindow.latestDateTime`,
+      ),
       programs: order.programs ?? null,
       grandTotalMinor,
       currency: grandTotal?.currencyCode ?? null,

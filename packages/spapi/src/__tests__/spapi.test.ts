@@ -644,6 +644,60 @@ describe("Schema validation", () => {
 
     expect(rawResult).toEqual({ ...brokenPayload, requestId: "req-schema-fail" });
     expect(getLines().some((line) => line.includes("schema validation"))).toBe(true);
+
+    // SPAPI_STRICT_SCHEMA=false parsed through loadSpApiConfig also allows raw getOrder responses.
+    const brokenOrderPayload = {
+      payload: {
+        orderId: "408-RAW-GETORDER-1",
+        orderItems: "unexpected-shape",
+      },
+    };
+    const envNonStrictConfig = loadSpApiConfig({
+      SPAPI_MODE: "live",
+      LWA_CLIENT_ID: "cid",
+      LWA_CLIENT_SECRET: "csec",
+      SP_API_REFRESH_TOKEN: "rtok",
+      SPAPI_STRICT_SCHEMA: "false",
+    });
+    const orderStrictFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResponse(brokenOrderPayload, {
+        headers: { "x-amzn-RequestId": "req-get-order-drift" },
+      }),
+    );
+    const strictOrderClient = createSpApiClient({
+      config: createLiveConfig({ strictSchema: true }),
+      tokenClient: new LwaTokenClient({
+        clientId: "cid",
+        clientSecret: "csec",
+        refreshToken: "rtok",
+        fetchFn: async () => jsonResponse({ access_token: "Atza|tok", expires_in: 3600 }),
+        logger: createSpApiLogger({ level: "silent" }),
+      }),
+      fetchFn: orderStrictFetch,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+    await expect(strictOrderClient.getOrder("408-RAW-GETORDER-1")).rejects.toMatchObject({
+      name: "SpApiSchemaError",
+      requestId: "req-get-order-drift",
+    });
+
+    const envLogs = createMemoryLogStream();
+    const envLogger = createSpApiLogger({ level: "warn", destination: envLogs.stream });
+    const envNonStrictClient = createSpApiClient({
+      config: envNonStrictConfig,
+      tokenClient: new LwaTokenClient({
+        clientId: "cid",
+        clientSecret: "csec",
+        refreshToken: "rtok",
+        fetchFn: async () => jsonResponse({ access_token: "Atza|tok", expires_in: 3600 }),
+        logger: envLogger,
+      }),
+      fetchFn: orderStrictFetch,
+      logger: envLogger,
+    });
+    const rawOrderResult = await envNonStrictClient.getOrder("408-RAW-GETORDER-1");
+    expect(rawOrderResult).toEqual(brokenOrderPayload);
+    expect(envLogs.getLines().some((line) => line.includes("schema validation"))).toBe(true);
   });
 });
 

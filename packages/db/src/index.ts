@@ -65,6 +65,7 @@ export {
 export {
   computeOrderProfit,
   getOrderCostTreatment,
+  OrderNotFoundError,
   setOrderCostTreatment,
   getOrderFinanceDetail,
   getPendingFinancesCount,

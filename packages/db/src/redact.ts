@@ -134,7 +134,10 @@ export async function saveRawPayloads(
     }
   }
 
-  const uniqueEntries = [...uniqueMap.values()];
+  // A fixed insert order keeps concurrent batches from deadlocking on the unique index.
+  const uniqueEntries = [...uniqueMap.values()].sort((x, y) =>
+    x.key < y.key ? -1 : x.key > y.key ? 1 : 0,
+  );
   const resultByKey = new Map<string, SaveRawPayloadResult>();
 
   for (let i = 0; i < uniqueEntries.length; i += RAW_PAYLOAD_BATCH_SIZE) {

@@ -16,7 +16,7 @@
     "catalog:sync": "tsx --env-file-if-exists=../../.env src/catalog-sync-once.ts",
     "seller-id:check": "tsx --env-file-if-exists=../../.env src/seller-id-check.ts",
     "returns:backfill": "tsx --env-file-if-exists=../../.env src/returns-backfill.ts",
-    "orders:backfill": "tsx --env-file-if-exists=../../.env src/orders-backfill.ts"
+    "orders:backfill": "tsx --env-file-if-exists=../../.env src/orders-backfill-cli.ts"
   },
   "dependencies": {
     "@amazonxbaj/db": "workspace:*",

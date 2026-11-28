@@ -708,6 +708,14 @@ export async function getOrderCostTreatment(
   return toTreatment(row?.treatment);
 }
 
+/** Thrown when the order does not exist for the seller account. */
+export class OrderNotFoundError extends Error {
+  constructor() {
+    super("Order not found");
+    this.name = "OrderNotFoundError";
+  }
+}
+
 /** Saves the seller's recovered/lost mark for an order; null removes the mark. */
 export async function setOrderCostTreatment(
   db: Database,
@@ -723,7 +731,7 @@ export async function setOrderCostTreatment(
     )
     .limit(1);
   if (!order) {
-    throw new Error("Order not found");
+    throw new OrderNotFoundError();
   }
   if (treatment === null) {
     await db
