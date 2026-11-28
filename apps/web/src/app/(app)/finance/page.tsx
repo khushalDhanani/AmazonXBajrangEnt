@@ -305,7 +305,7 @@ export default async function FinancePage({
                 <TableHead colSpan={7} className="border-l bg-card">
                   Amazon Finances API transactions
                 </TableHead>
-                <TableHead colSpan={4} className="border-l bg-card">
+                <TableHead colSpan={5} className="border-l bg-card">
                   Your SKU costs and derived profit (not Amazon data)
                 </TableHead>
               </TableRow>
@@ -331,6 +331,7 @@ export default async function FinancePage({
                   COGS
                 </TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Packaging</TableHead>
+                <TableHead className="sticky top-0 z-10 bg-card text-right">GST</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Total cost</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Net profit</TableHead>
               </TableRow>
@@ -392,6 +393,12 @@ export default async function FinancePage({
                   <TableCell className="text-right">
                     {formatStoredAmount(
                       row.costAndProfit.totalPackagingMinor,
+                      row.costAndProfit.currency,
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {formatStoredAmount(
+                      row.costAndProfit.totalGstMinor,
                       row.costAndProfit.currency,
                     )}
                   </TableCell>

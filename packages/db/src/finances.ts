@@ -92,6 +92,23 @@ function resolveRequiredAmount(
   };
 }
 
+interface ItemProductContext {
+  sku: string | null;
+  asin: string | null;
+}
+
+function contextText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/** SKU and ASIN from the item's ProductContext, exactly as returned (null when absent). */
+function itemProductContext(item: FinanceItemInput): ItemProductContext {
+  const context = item.contexts?.find((entry) => entry.contextType === "ProductContext");
+  return { sku: contextText(context?.sku), asin: contextText(context?.asin) };
+}
+
+const NO_PRODUCT_CONTEXT: ItemProductContext = { sku: null, asin: null };
+
 async function insertBreakdownTree(
   dbTx: DbTransaction,
   sellerAccountId: string,
@@ -99,6 +116,7 @@ async function insertBreakdownTree(
   breakdowns: readonly FinanceBreakdownInput[] | null | undefined,
   prefix: string,
   parentId: string | null,
+  product: ItemProductContext,
 ): Promise<void> {
   if (!breakdowns || breakdowns.length === 0) return;
 
@@ -118,6 +136,8 @@ async function insertBreakdownTree(
           parentId,
           breakdownType,
           path,
+          sku: product.sku,
+          asin: product.asin,
           amountMinor: toMinorUnits(rawAmount, currency),
           currency,
         })
@@ -137,6 +157,7 @@ async function insertBreakdownTree(
         node.breakdowns,
         path,
         nextParentId,
+        product,
       );
     }
   }
@@ -220,6 +241,7 @@ export async function saveFinTransactions(
         input.breakdowns,
         "breakdowns",
         null,
+        NO_PRODUCT_CONTEXT,
       );
 
       for (let index = 0; index < (input.items?.length ?? 0); index += 1) {
@@ -232,6 +254,7 @@ export async function saveFinTransactions(
           item.breakdowns,
           `items/${index}`,
           null,
+          itemProductContext(item),
         );
       }
     }

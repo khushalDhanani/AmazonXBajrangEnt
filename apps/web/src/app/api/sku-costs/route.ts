@@ -1,6 +1,6 @@
 import { upsertSkuCost } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
-import { parseInrInput } from "@/lib/finance-query";
+import { parseGstRateInput, parseInrInput } from "@/lib/finance-query";
 import { getDb } from "@/server/db";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -62,12 +62,44 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: parsedPackaging.error }, { status: 400 });
   }
 
+  // GST fields are optional: an absent key keeps the saved value (the SKU costs tab omits them).
+  let gstRateBp: number | null | undefined;
+  if ("gstRate" in record) {
+    if (record.gstRate !== null && typeof record.gstRate !== "string") {
+      return NextResponse.json(
+        { error: "GST % must be a decimal string or null" },
+        { status: 400 },
+      );
+    }
+    const parsedGst = parseGstRateInput(record.gstRate);
+    if (!parsedGst.ok) {
+      return NextResponse.json({ error: parsedGst.error }, { status: 400 });
+    }
+    gstRateBp = parsedGst.bp;
+  }
+  let gstMode: "inclusive" | "exclusive" | null | undefined;
+  if ("gstMode" in record) {
+    if (
+      record.gstMode !== null &&
+      record.gstMode !== "inclusive" &&
+      record.gstMode !== "exclusive"
+    ) {
+      return NextResponse.json(
+        { error: "GST mode must be inclusive, exclusive or null" },
+        { status: 400 },
+      );
+    }
+    gstMode = record.gstMode;
+  }
+
   try {
     const saved = await upsertSkuCost(getDb(), {
       sellerAccountId,
       sku: rawSku,
       cogsMinor: parsedCogs.minor,
       packagingMinor: parsedPackaging.minor,
+      gstRateBp,
+      gstMode,
       currency: "INR",
     });
     return NextResponse.json({
@@ -76,6 +108,8 @@ export async function POST(request: Request) {
       sku: saved.sku,
       cogsMinor: saved.cogsMinor === null ? null : saved.cogsMinor.toString(),
       packagingMinor: saved.packagingMinor === null ? null : saved.packagingMinor.toString(),
+      gstRateBp: saved.gstRateBp,
+      gstMode: saved.gstMode,
       currency: saved.currency,
       updatedAt: saved.updatedAt.toISOString(),
     });

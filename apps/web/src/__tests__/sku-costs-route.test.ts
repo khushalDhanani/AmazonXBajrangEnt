@@ -87,4 +87,34 @@ describe("POST /api/sku-costs", () => {
     const badType = await POST(jsonRequest({ sku: "SKU-1", cogs: 100, packaging: "5" }));
     expect(badType.status).toBe(400);
   });
+
+  it("saves GST % as basis points and GST mode, and keeps them when the keys are omitted", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const base = { sellerAccountId: account.id, sku: "SKU-GST", cogs: "100", packaging: "5" };
+
+    const saved = await POST(jsonRequest({ ...base, gstRate: "12.5", gstMode: "exclusive" }));
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ gstRateBp: 1250, gstMode: "exclusive" });
+
+    // The SKU costs tab omits the GST keys: saved GST stays as it was.
+    const kept = await POST(jsonRequest(base));
+    expect(await kept.json()).toMatchObject({ gstRateBp: 1250, gstMode: "exclusive" });
+
+    // Explicit null clears them (blank input), never zero.
+    const cleared = await POST(jsonRequest({ ...base, gstRate: null, gstMode: null }));
+    expect(await cleared.json()).toMatchObject({ gstRateBp: null, gstMode: null });
+    const stored = (await getSkuCostMapForAccount(testDb.db, account.id)).get("SKU-GST");
+    expect(stored?.gstRateBp).toBeNull();
+
+    for (const bad of [
+      { gstRate: "101" },
+      { gstRate: "18.123" },
+      { gstRate: 18 },
+      { gstMode: "both" },
+    ]) {
+      const res = await POST(jsonRequest({ ...base, ...bad }));
+      expect(res.status).toBe(400);
+    }
+  });
 });

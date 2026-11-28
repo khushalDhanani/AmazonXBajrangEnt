@@ -4,7 +4,13 @@ import type {
   ProfitUnavailableReason,
 } from "@amazonxbaj/db";
 import { DEFAULT_PAGE_SIZE, istDayStart, PAGE_SIZES } from "@/lib/orders-query";
-export { formatPaiseInput, parseInrInput, type ParsedInrInput } from "@/lib/inr-input";
+export {
+  formatGstRateInput,
+  formatPaiseInput,
+  parseGstRateInput,
+  parseInrInput,
+  type ParsedInrInput,
+} from "@/lib/inr-input";
 
 export const FINANCE_TABS = ["orders", "costs"] as const;
 export type FinanceTab = (typeof FINANCE_TABS)[number];
@@ -18,8 +24,13 @@ export const FINANCE_FILTER_STATUSES: readonly FinanceFilterStatus[] = [
 
 /** Shown instead of a net profit amount, so missing or unreleased data never reads as zero. */
 export const PROFIT_UNAVAILABLE_LABELS: Record<ProfitUnavailableReason, string> = {
-  missing_costs: "Missing SKU cost",
+  cogs_not_set: "COGS not set",
+  packing_not_set: "Packing not set",
+  gst_rate_not_set: "GST % not set",
+  gst_mode_not_set: "GST mode not set",
   missing_item_data: "Missing item SKU or quantity",
+  sku_mismatch: "SKU/ASIN mismatch",
+  return_unmarked: "Mark returned costs",
   pending: "Pending finances",
   deferred: "Deferred, not yet released",
   finance_unavailable: "Not available",

@@ -1,6 +1,8 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   char,
+  check,
   index,
   integer,
   jsonb,
@@ -225,6 +227,10 @@ export const finBreakdownLines = pgTable(
     }),
     breakdownType: text("breakdown_type").notNull(),
     path: text("path").notNull(),
+    // ProductContext of the transaction item this line belongs to (items/<index>/...); null for
+    // summary lines and when Amazon returns no SKU/ASIN.
+    sku: text("sku"),
+    asin: text("asin"),
     amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
     currency: char("currency", { length: 3 }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
@@ -337,9 +343,38 @@ export const skuCosts = pgTable(
     sku: text("sku").notNull(),
     cogsMinor: bigint("cogs_minor", { mode: "bigint" }),
     packagingMinor: bigint("packaging_minor", { mode: "bigint" }),
+    // GST rate in basis points (1800 = 18%) and whether COGS/packing already include it.
+    gstRateBp: integer("gst_rate_bp"),
+    gstMode: text("gst_mode"),
     currency: char("currency", { length: 3 }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
-  (t) => [unique("sku_costs_seller_sku_uidx").on(t.sellerAccountId, t.sku)],
+  (t) => [
+    unique("sku_costs_seller_sku_uidx").on(t.sellerAccountId, t.sku),
+    check("sku_costs_gst_rate_bp_check", sql`${t.gstRateBp} >= 0 AND ${t.gstRateBp} <= 10000`),
+    check("sku_costs_gst_mode_check", sql`${t.gstMode} IN ('inclusive', 'exclusive')`),
+  ],
+);
+
+/**
+ * The seller's own mark for a returned order: whether its COGS and packing were recovered or
+ * lost. Absent means "not marked", and profit is not derived for that order.
+ */
+export const orderCostTreatments = pgTable(
+  "order_cost_treatments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    treatment: text("treatment").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("order_cost_treatments_seller_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
+    check("order_cost_treatments_treatment_check", sql`${t.treatment} IN ('recovered', 'lost')`),
+  ],
 );

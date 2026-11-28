@@ -1,0 +1,72 @@
+import { ensureSellerAccount, getOrderCostTreatment, saveOrder } from "@amazonxbaj/db";
+import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+let testDb: TestDatabase | null = null;
+
+vi.mock("@/server/db", () => ({
+  getDb: () => {
+    if (!testDb) throw new Error("test database not initialized");
+    return testDb.db;
+  },
+}));
+
+import { POST } from "../app/api/order-cost-treatment/route";
+
+function jsonRequest(body: unknown): Request {
+  return new Request("http://localhost/api/order-cost-treatment", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("POST /api/order-cost-treatment (synthetic test fixtures)", () => {
+  beforeEach(async (ctx) => {
+    try {
+      testDb = await createTestDatabase();
+    } catch (error: unknown) {
+      ctx.skip(
+        `PostgreSQL unreachable (${error instanceof Error ? error.message : String(error)})`,
+      );
+    }
+  });
+
+  afterEach(async () => {
+    await testDb?.drop();
+    testDb = null;
+  });
+
+  it("saves, replaces and clears the recovered/lost mark for an order", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const fixture = ORDER_FIXTURES[0];
+    if (!fixture) throw new Error("expected a fixture order");
+    await saveOrder(testDb.db, account.id, fixture);
+    const body = { sellerAccountId: account.id, amazonOrderId: fixture.orderId };
+
+    expect((await POST(jsonRequest({ ...body, treatment: "lost" }))).status).toBe(200);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBe("lost");
+    expect((await POST(jsonRequest({ ...body, treatment: "recovered" }))).status).toBe(200);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBe("recovered");
+    expect((await POST(jsonRequest({ ...body, treatment: null }))).status).toBe(200);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
+  });
+
+  it("rejects invalid input and unknown orders", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const valid = { sellerAccountId: account.id, amazonOrderId: "408-0000000-0000000" };
+
+    expect((await POST(jsonRequest({ ...valid, treatment: "lost" }))).status).toBe(404);
+    expect((await POST(jsonRequest({ ...valid, treatment: "maybe" }))).status).toBe(400);
+    expect(
+      (await POST(jsonRequest({ ...valid, sellerAccountId: "x", treatment: "lost" }))).status,
+    ).toBe(400);
+    expect(
+      (await POST(jsonRequest({ ...valid, amazonOrderId: "", treatment: "lost" }))).status,
+    ).toBe(400);
+    expect((await POST(jsonRequest([]))).status).toBe(400);
+  });
+});

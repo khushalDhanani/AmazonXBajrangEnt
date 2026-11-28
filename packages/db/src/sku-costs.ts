@@ -1,5 +1,6 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import type { Database } from "./db.ts";
+import type { GstMode } from "./finance-summary.ts";
 import { orderItems, sellerAccounts, skuCosts } from "./schema.ts";
 
 export interface SkuCostCatalogRow {
@@ -10,6 +11,8 @@ export interface SkuCostCatalogRow {
   title: string | null;
   cogsMinor: bigint | null;
   packagingMinor: bigint | null;
+  gstRateBp: number | null;
+  gstMode: string | null;
   currency: string;
   updatedAt: Date | null;
 }
@@ -19,6 +22,10 @@ export interface UpsertSkuCostInput {
   sku: string;
   cogsMinor: bigint | null;
   packagingMinor: bigint | null;
+  /** GST in basis points (1800 = 18%). Undefined keeps the saved value; null clears it. */
+  gstRateBp?: number | null;
+  /** Undefined keeps the saved value; null clears it. */
+  gstMode?: GstMode | null;
   currency?: string;
 }
 
@@ -68,6 +75,8 @@ export async function listSkuCostsCatalog(db: Database): Promise<{
       title: item.title ?? null,
       cogsMinor: null,
       packagingMinor: null,
+      gstRateBp: null,
+      gstMode: null,
       currency: "INR",
       updatedAt: null,
     });
@@ -84,6 +93,8 @@ export async function listSkuCostsCatalog(db: Database): Promise<{
       title: existing?.title ?? null,
       cogsMinor: cost.cogsMinor,
       packagingMinor: cost.packagingMinor,
+      gstRateBp: cost.gstRateBp,
+      gstMode: cost.gstMode,
       currency: cost.currency,
       updatedAt: cost.updatedAt,
     });
@@ -112,6 +123,25 @@ export async function upsertSkuCost(
   if (input.packagingMinor !== null && input.packagingMinor < 0n) {
     throw new Error("Packaging cost must be zero or positive");
   }
+  if (
+    input.gstRateBp !== undefined &&
+    input.gstRateBp !== null &&
+    (!Number.isInteger(input.gstRateBp) || input.gstRateBp < 0 || input.gstRateBp > 10000)
+  ) {
+    throw new Error("GST % must be between 0 and 100");
+  }
+  if (
+    input.gstMode !== undefined &&
+    input.gstMode !== null &&
+    input.gstMode !== "inclusive" &&
+    input.gstMode !== "exclusive"
+  ) {
+    throw new Error("GST mode must be inclusive or exclusive");
+  }
+  const gstFields = {
+    ...(input.gstRateBp !== undefined ? { gstRateBp: input.gstRateBp } : {}),
+    ...(input.gstMode !== undefined ? { gstMode: input.gstMode } : {}),
+  };
 
   const currency = (input.currency ?? "INR").trim().toUpperCase();
   if (!SUPPORTED_COST_CURRENCIES.has(currency)) {
@@ -148,6 +178,7 @@ export async function upsertSkuCost(
       sku,
       cogsMinor: input.cogsMinor,
       packagingMinor: input.packagingMinor,
+      ...gstFields,
       currency,
     })
     .onConflictDoUpdate({
@@ -155,6 +186,7 @@ export async function upsertSkuCost(
       set: {
         cogsMinor: input.cogsMinor,
         packagingMinor: input.packagingMinor,
+        ...gstFields,
         currency,
         updatedAt: now,
       },

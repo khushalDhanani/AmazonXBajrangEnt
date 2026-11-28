@@ -36,11 +36,13 @@ interface RowDraft {
   error: string | null;
 }
 
-async function postSkuCost(payload: {
+export async function postSkuCost(payload: {
   sellerAccountId?: string;
   sku: string;
   cogs: string | null;
   packaging: string | null;
+  gstRate?: string | null;
+  gstMode?: "inclusive" | "exclusive" | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const response = await fetch("/api/sku-costs", {
     method: "POST",

@@ -270,4 +270,38 @@ describe("finances persistence and sync order selection", () => {
       "408-1000003-3333333",
     ]);
   });
+
+  it("stores each item line's ProductContext SKU/ASIN exactly as returned, null when absent", async () => {
+    const { db } = database();
+    const account = await ensureSellerAccount(db, "My store");
+    const [sale, postage] = fixtureTransactions("408-1000010-1010101");
+    if (!sale || !postage) throw new Error("expected fixture transactions");
+    const withAsin = {
+      ...sale,
+      items: sale.items?.map((item) => ({
+        ...item,
+        contexts: [{ contextType: "ProductContext", sku: "STOLE-BG-OS", asin: "B0TESTSTOL01" }],
+      })),
+    };
+    await saveFinTransactions(db, account.id, [withAsin, postage]);
+
+    const stored = await listOrderFinTransactions(db, account.id, "408-1000010-1010101");
+    const saleTx = stored.find((t) => t.transactionId === sale.transactionId);
+    const postageTx = stored.find((t) => t.transactionId === postage.transactionId);
+    const lines = [...(saleTx?.breakdownLines ?? []), ...(postageTx?.breakdownLines ?? [])];
+    const itemLines = lines.filter((l) => l.path.startsWith("items/"));
+    const summaryLines = lines.filter((l) => l.path.startsWith("breakdowns/"));
+    expect(summaryLines.length).toBeGreaterThan(0);
+    expect(summaryLines.every((l) => l.sku === null && l.asin === null)).toBe(true);
+    // Sale item lines (including nested children) carry the SKU/ASIN.
+    const saleItemLines = itemLines.filter((l) => l.finTransactionId === saleTx?.id);
+    expect(saleItemLines.length).toBeGreaterThan(1);
+    expect(saleItemLines.every((l) => l.sku === "STOLE-BG-OS" && l.asin === "B0TESTSTOL01")).toBe(
+      true,
+    );
+    // The postage fee item has sku "" and no ASIN in its ProductContext: stored as null.
+    const postageItemLines = itemLines.filter((l) => l.finTransactionId === postageTx?.id);
+    expect(postageItemLines.length).toBeGreaterThan(0);
+    expect(postageItemLines.every((l) => l.sku === null && l.asin === null)).toBe(true);
+  });
 });

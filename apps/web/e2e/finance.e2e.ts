@@ -36,7 +36,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(rowPartial).toContainText("-₹5.00");
     await expect(rowPartial).toContainText("₹783.76");
     await expect(rowPartial).toContainText("Not yet released");
-    await expect(rowPartial).toContainText("Missing SKU cost");
+    await expect(rowPartial).toContainText("COGS not set");
 
     const rowCancelled = page.getByRole("row").filter({ hasText: "408-1000004-4444444" });
     await expect(rowCancelled).toContainText("Not applicable");
@@ -46,23 +46,85 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByText("SyntheticUnknownCharge")).toBeVisible();
   });
 
-  test("order detail shows Finances & profit when settled and pending message when missing", async ({
+  test("order detail shows Amazon money lines, a separate items and costs panel, and profit terms", async ({
     page,
   }) => {
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
     const main = page.getByRole("main");
 
-    await expect(
-      main.getByText("Finances & profit (Finances API v2024-06-19)", { exact: true }),
-    ).toBeVisible();
-    await expect(main).toContainText("₹783.76");
-    await expect(main).toContainText("SyntheticUnknownCharge");
-    await expect(main.getByRole("link", { name: "Enter SKU costs" })).toBeVisible();
+    // Finances: money lines only, nested as returned, with reconciliation. No SKU shown.
+    const finances = main.getByRole("region", { name: "Finances" });
+    await expect(finances).toContainText("₹783.76");
+    await expect(finances).toContainText("SyntheticUnknownCharge");
+    await expect(finances).toContainText("OurPricePrincipal");
+    await expect(finances).toContainText("Reconciliation: item breakdowns − Amazon total");
+    await expect(finances).not.toContainText("KURTI-RD-L");
 
+    // Sale and refund are separate rows; deferred finances give no profit.
+    const profit = main.getByRole("region", { name: "Profit" });
+    await expect(profit).toContainText("Amazon net: Shipment");
+    await expect(profit).toContainText("Amazon net: Refund");
+    // A missing seller input is reported before the (deferred) finance state.
+    await expect(profit).toContainText("COGS not set");
+    await expect(profit).not.toContainText("Amazon lines not linked to a SKU");
+
+    // Panel: the synthetic Finances ProductContext has no ASIN, so it is flagged.
+    const panel = main.getByRole("complementary", { name: "Items and your costs" });
+    await expect(panel).toContainText("KURTI-RD-L");
+    await expect(panel).toContainText("ASIN (Finances API)");
+    await expect(panel.getByRole("alert").first()).toContainText("ASIN missing in Finances");
+
+    // Returned order: costs count only once the seller marks them.
+    await expect(panel).toContainText("Not marked. Profit is not calculated until you mark it.");
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      panel.getByRole("button", { name: "Lost" }).click(),
+    ]);
+    await expect(panel).toContainText("Marked lost");
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      panel.getByRole("button", { name: "Clear mark" }).click(),
+    ]);
+    await expect(panel).toContainText("Not marked.");
+  });
+
+  test("order without finances: inputs start empty, save per SKU, and profit stays pending", async ({
+    page,
+  }) => {
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000001-1111111" }).click();
+    const main = page.getByRole("main");
     await expect(main).toContainText("No financial transactions posted yet");
+
+    const panel = main.getByRole("complementary", { name: "Items and your costs" });
+    await expect(panel.getByRole("alert").first()).toContainText(
+      "No Finances transactions synced yet",
+    );
+    await expect(panel).toContainText("COGS not set");
+    await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("");
+    await expect(panel.getByLabel("GST % for KURTI-BL-M")).toHaveValue("");
+
+    await panel.getByLabel("COGS for KURTI-BL-M").fill("250");
+    await panel.getByLabel("Packing for KURTI-BL-M").fill("20");
+    await panel.getByLabel("GST % for KURTI-BL-M").fill("5");
+    await panel.getByLabel("GST mode for KURTI-BL-M").click();
+    await page.getByRole("option", { name: "Exclusive" }).click();
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
+      ),
+      panel.getByRole("button", { name: "Save costs for KURTI-BL-M" }).click(),
+    ]);
+
+    await page.reload();
+    await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("250.00");
+    await expect(panel).not.toContainText("COGS not set");
+    const profit = main.getByRole("region", { name: "Profit" });
+    // qty 1: COGS 250.00, packing 20.00, GST 5% exclusive of 270.00 = 13.50.
+    await expect(profit).toContainText("₹250.00");
+    await expect(profit).toContainText("₹13.50");
+    await expect(profit).toContainText("Pending finances");
   });
 
   test("entering SKU costs validates inputs, persists across reload, and shows costs separately from deferred finances", async ({
@@ -84,7 +146,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // STOLE-BG-OS (qty 2): 150 + 20 = 340.00
     // KURTI-RD-L (qty 2): 300 + 25 = 650.00
     // SAREE-SLK-MR (qty 1): 800 + 50 = 850.00
-    // Total cost = 1840.00, but the finances are deferred, so no net profit is derived.
+    // The SKU costs tab has no GST inputs, so total cost and profit stay unavailable until GST
+    // is entered on the order page.
     const entries: [string, string, string][] = [
       ["STOLE-BG-OS", "150", "20"],
       ["KURTI-RD-L", "300", "25"],
@@ -108,11 +171,11 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
 
     await page.getByRole("tab", { name: "Orders and finance" }).click();
     const row2 = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
-    // COGS 2 × 300 = 600.00, packaging 2 × 25 = 50.00, total 650.00.
+    // COGS 2 × 300 = 600.00, packaging 2 × 25 = 50.00; no GST entered, so no total or profit.
     await expect(row2).toContainText("₹600.00");
     await expect(row2).toContainText("₹50.00");
-    await expect(row2).toContainText("₹650.00");
-    await expect(row2).toContainText("Deferred, not yet released");
+    await expect(row2).not.toContainText("₹650.00");
+    await expect(row2).toContainText("GST % not set");
     await expect(row2).not.toContainText("₹133.76");
   });
 });
