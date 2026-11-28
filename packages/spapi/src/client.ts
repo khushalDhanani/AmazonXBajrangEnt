@@ -14,8 +14,9 @@ import { createSpApiLogger } from "./logger.js";
 import { TokenBucketRateLimiter, type RateLimiter } from "./rate-limiter.js";
 import {
   createReportResponseSchema,
-  decodeReportDocument,
+  decodeReportBytes,
   parseTabDelimitedReport,
+  REPORT_IN_PROGRESS_STATUSES,
   reportDocumentSchema,
   reportSchema,
   type Report,
@@ -109,6 +110,39 @@ export interface FetchReportRowsOptions {
 const DEFAULT_REPORT_POLL_INTERVAL_MS = 30_000;
 const DEFAULT_REPORT_MAX_POLLS = 60;
 
+export interface DownloadReportOptions {
+  /** Called with Amazon's reportId right after createReport, before any polling. */
+  onCreated?: (reportId: string) => Promise<void> | void;
+  /** Wait after poll `n` (1-based) that is still in progress; default exponential backoff with
+   * jitter (5 s doubling up to 60 s). */
+  pollDelayMs?: (poll: number) => number;
+  /** Polls before giving up with outcome TIMED_OUT (default 60). */
+  maxPolls?: number;
+  /** Charset that overrides the download's Content-Type (e.g. a configured REPORTS_CHARSET). */
+  forcedCharset?: string;
+}
+
+/**
+ * The result of one report request. `DONE` carries the document exactly as downloaded plus its
+ * decoded text; `TERMINAL` is any other final status Amazon sent (CANCELLED, FATAL or a value not
+ * in the documented list); `TIMED_OUT` means it was still in progress after the last poll.
+ */
+export type ReportDownload =
+  | {
+      outcome: "DONE";
+      reportId: string;
+      documentId: string;
+      bytes: Uint8Array;
+      compression: "GZIP" | null;
+      charset: string;
+      text: string;
+    }
+  | { outcome: "TERMINAL"; reportId: string; status: string }
+  | { outcome: "TIMED_OUT"; reportId: string; status: string };
+
+const REPORT_POLL_MIN_MS = 5_000;
+const REPORT_POLL_MAX_MS = 60_000;
+
 export interface SpApiClientDependencies {
   config?: SpApiConfig;
   fetchFn?: typeof fetch;
@@ -197,6 +231,7 @@ export class SpApiClient {
   private readonly httpClient: SpApiHttpClient | null;
   private readonly fetchFn: typeof fetch;
   private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly randomFn: () => number;
 
   constructor(deps: SpApiClientDependencies = {}) {
     this.config = deps.config ?? loadSpApiConfig();
@@ -204,6 +239,7 @@ export class SpApiClient {
     this.fetchFn = deps.fetchFn ?? fetch;
     this.sleepFn =
       deps.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.randomFn = deps.randomFn ?? Math.random;
     this.strictSchema = deps.strictSchema ?? this.config.strictSchema;
     this.logger = deps.logger ?? createSpApiLogger();
     this.rateLimiter =
@@ -479,38 +515,45 @@ export class SpApiClient {
   }
 
   /**
-   * createReport, then poll getReport until DONE, then getReportDocument, then download, decompress
-   * and parse the tab-delimited document. FATAL and CANCELLED throw SpApiReportError (the docs I
-   * checked do not say CANCELLED means "no data", so it is not treated as an empty report).
-   * In mock mode there is no data: returns [] without any request.
+   * createReport, then poll getReport (exponential backoff with jitter) until it leaves IN_QUEUE /
+   * IN_PROGRESS, then on DONE getReportDocument and download the presigned URL at once (it
+   * expires after five minutes). Never throws for CANCELLED, FATAL or a timeout: the outcome is
+   * returned so the caller can record it. Extension point: a REPORT_PROCESSING_FINISHED (SQS)
+   * consumer could hand over the reportId and document instead of this polling.
    */
-  async fetchReportRows(
+  async downloadReport(
     request: ReportRequest,
-    options: FetchReportRowsOptions = {},
-  ): Promise<ReportRow[]> {
-    if (!this.httpClient) {
-      return [];
-    }
-    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REPORT_POLL_INTERVAL_MS;
+    options: DownloadReportOptions = {},
+  ): Promise<ReportDownload> {
     const maxPolls = options.maxPolls ?? DEFAULT_REPORT_MAX_POLLS;
+    const pollDelayMs =
+      options.pollDelayMs ??
+      ((poll: number) => {
+        const base = Math.min(REPORT_POLL_MAX_MS, REPORT_POLL_MIN_MS * 2 ** (poll - 1));
+        return Math.ceil(base * (0.5 + this.randomFn() * 0.5));
+      });
 
     const reportId = await this.createReport(request);
+    await options.onCreated?.(reportId);
     let report: Report | null = null;
     for (let poll = 1; poll <= maxPolls; poll += 1) {
       report = await this.getReport(reportId);
-      if (report.processingStatus === "DONE" || report.processingStatus === "FATAL") break;
-      if (report.processingStatus === "CANCELLED") break;
-      await this.sleepFn(pollIntervalMs);
+      if (!REPORT_IN_PROGRESS_STATUSES.includes(report.processingStatus)) break;
+      await this.sleepFn(pollDelayMs(poll));
     }
 
-    const status = report?.processingStatus;
-    if (status !== "DONE" || !report?.reportDocumentId) {
+    const status = report?.processingStatus ?? "IN_QUEUE";
+    if (REPORT_IN_PROGRESS_STATUSES.includes(status)) {
+      return { outcome: "TIMED_OUT", reportId, status };
+    }
+    if (status !== "DONE") {
+      return { outcome: "TERMINAL", reportId, status };
+    }
+    if (!report?.reportDocumentId) {
       throw new SpApiReportError(
         reportId,
         status,
-        status === "DONE"
-          ? `Report ${reportId} is DONE but has no reportDocumentId`
-          : `Report ${reportId} ended with status ${status ?? "unknown"} after polling`,
+        `Report ${reportId} is DONE but has no reportDocumentId`,
       );
     }
 
@@ -524,12 +567,49 @@ export class SpApiClient {
         `Report document download failed with HTTP ${response.status}`,
       );
     }
-    const text = decodeReportDocument(
-      new Uint8Array(await response.arrayBuffer()),
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const decoded = decodeReportBytes(
+      bytes,
       document.compressionAlgorithm,
       response.headers.get("content-type"),
+      options.forcedCharset,
     );
-    return parseTabDelimitedReport(text);
+    return {
+      outcome: "DONE",
+      reportId,
+      documentId: document.reportDocumentId,
+      bytes,
+      compression: document.compressionAlgorithm ?? null,
+      charset: decoded.charset,
+      text: decoded.text,
+    };
+  }
+
+  /**
+   * Requests a report and returns its tab-delimited rows (see `downloadReport`). Any outcome other
+   * than DONE throws SpApiReportError (the docs do not say CANCELLED means "no data", so it is not
+   * treated as an empty report). In mock mode there is no data: returns [] without any request.
+   */
+  async fetchReportRows(
+    request: ReportRequest,
+    options: FetchReportRowsOptions = {},
+  ): Promise<ReportRow[]> {
+    if (!this.httpClient) {
+      return [];
+    }
+    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REPORT_POLL_INTERVAL_MS;
+    const result = await this.downloadReport(request, {
+      pollDelayMs: () => pollIntervalMs,
+      maxPolls: options.maxPolls ?? DEFAULT_REPORT_MAX_POLLS,
+    });
+    if (result.outcome !== "DONE") {
+      throw new SpApiReportError(
+        result.reportId,
+        result.status,
+        `Report ${result.reportId} ended with status ${result.status} after polling`,
+      );
+    }
+    return parseTabDelimitedReport(result.text);
   }
 
   private resolveMarketplaceId(override?: string): string {

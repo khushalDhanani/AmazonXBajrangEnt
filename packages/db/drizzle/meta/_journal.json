@@ -78,6 +78,13 @@
       "when": 1795863951230,
       "tag": "0010_solid_ink",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795865263953,
+      "tag": "0011_right_smasher",
+      "breakpoints": true
     }
   ]
 }

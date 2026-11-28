@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   char,
+  customType,
   check,
   index,
   integer,
@@ -14,7 +15,19 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
-export type SyncStream = "orders" | "finances" | "reports" | "returns" | "listings";
+export type SyncStream =
+  | "orders"
+  | "finances"
+  | "reports"
+  | "returns"
+  | "listings"
+  /** Per-report-type high-water mark of the returns report ingestion. */
+  | `returns_report:${string}`;
+
+/** Raw bytes (Postgres bytea). */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
 export type ReturnFulfillmentType = "MFN" | "FBA";
 export type TaxReportType = "B2B" | "B2C";
 
@@ -562,4 +575,157 @@ export const webSessions = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (t) => [index("web_sessions_expires_at_idx").on(t.expiresAt)],
+);
+
+/**
+ * One Reports API 2021-06-30 request for one report type and window: its Amazon report ID,
+ * processing outcome and row counts. Status is Amazon's processingStatus as sent (DONE,
+ * CANCELLED, FATAL, …), or TIMED_OUT / FAILED for our own polling or download failures.
+ */
+export const reportRuns = pgTable(
+  "report_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportType: text("report_type").notNull(),
+    amazonReportId: text("amazon_report_id"),
+    windowStart: timestamp("window_start", { withTimezone: true, mode: "date" }).notNull(),
+    windowEnd: timestamp("window_end", { withTimezone: true, mode: "date" }).notNull(),
+    status: text("status").notNull(),
+    documentId: text("document_id"),
+    requestedAt: timestamp("requested_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "date" }),
+    error: text("error"),
+    rowsParsed: integer("rows_parsed"),
+    rowsUpserted: integer("rows_upserted"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("report_runs_seller_type_window_idx").on(t.sellerAccountId, t.reportType, t.windowStart),
+  ],
+);
+
+/** The report document exactly as downloaded (before decompression), so it can be re-parsed. */
+export const rawReportFiles = pgTable(
+  "raw_report_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportRunId: uuid("report_run_id")
+      .notNull()
+      .references(() => reportRuns.id, { onDelete: "cascade" }),
+    reportType: text("report_type").notNull(),
+    documentId: text("document_id").notNull(),
+    compression: text("compression"),
+    /** Charset used to decode `content` (from Content-Type, else detected). */
+    charset: text("charset").notNull(),
+    byteSize: integer("byte_size").notNull(),
+    sha256: char("sha256", { length: 64 }).notNull(),
+    content: bytea("content").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [unique("raw_report_files_run_uidx").on(t.reportRunId)],
+);
+
+/**
+ * GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE rows (seller-fulfilled returns), one per returned
+ * order item. Columns follow the real India report header; any other column goes to `extra`.
+ * Money is integer minor units with `currency_code`; blank amounts are null, never 0. Return
+ * type, reason, policy, resolution, status and claim fields are Amazon's text as sent.
+ * Key: order, order item and return request date (the RMA ID is missing on many rows).
+ */
+export const returnsMfn = pgTable(
+  "returns_mfn",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportRunId: uuid("report_run_id").references(() => reportRuns.id, { onDelete: "set null" }),
+    orderId: text("order_id").notNull(),
+    orderItemId: text("order_item_id").notNull(),
+    returnRequestDate: timestamp("return_request_date", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    orderDate: timestamp("order_date", { withTimezone: true, mode: "date" }),
+    returnRequestStatus: text("return_request_status"),
+    amazonRmaId: text("amazon_rma_id"),
+    merchantRmaId: text("merchant_rma_id"),
+    labelType: text("label_type"),
+    labelCostMinor: bigint("label_cost_minor", { mode: "bigint" }),
+    currencyCode: char("currency_code", { length: 3 }),
+    returnCarrier: text("return_carrier"),
+    trackingId: text("tracking_id"),
+    labelToBePaidBy: text("label_to_be_paid_by"),
+    aToZClaim: text("a_to_z_claim"),
+    isPrime: text("is_prime"),
+    asin: text("asin"),
+    merchantSku: text("merchant_sku"),
+    itemName: text("item_name"),
+    returnQuantity: integer("return_quantity"),
+    returnReason: text("return_reason"),
+    inPolicy: text("in_policy"),
+    returnType: text("return_type"),
+    resolution: text("resolution"),
+    invoiceNumber: text("invoice_number"),
+    returnDeliveryDate: timestamp("return_delivery_date", { withTimezone: true, mode: "date" }),
+    orderAmountMinor: bigint("order_amount_minor", { mode: "bigint" }),
+    orderQuantity: integer("order_quantity"),
+    safetActionReason: text("safet_action_reason"),
+    safetClaimId: text("safet_claim_id"),
+    safetClaimState: text("safet_claim_state"),
+    safetClaimCreationTime: timestamp("safet_claim_creation_time", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    safetClaimReimbursementAmountMinor: bigint("safet_claim_reimbursement_amount_minor", {
+      mode: "bigint",
+    }),
+    refundedAmountMinor: bigint("refunded_amount_minor", { mode: "bigint" }),
+    category: text("category"),
+    /** Columns not in the known header, as sent. */
+    extra: jsonb("extra").$type<Record<string, string>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("returns_mfn_seller_item_request_uidx").on(
+      t.sellerAccountId,
+      t.orderId,
+      t.orderItemId,
+      t.returnRequestDate,
+    ),
+    index("returns_mfn_seller_order_idx").on(t.sellerAccountId, t.orderId),
+  ],
+);
+
+/**
+ * Rows of the FBA reports (customer returns, replacements, reimbursements), kept raw: no real
+ * FBA report with data has been seen for this account, so no typed columns are defined yet.
+ * One row per distinct row content per report type.
+ */
+export const fbaReportRows = pgTable(
+  "fba_report_rows",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportRunId: uuid("report_run_id").references(() => reportRuns.id, { onDelete: "set null" }),
+    reportType: text("report_type").notNull(),
+    rowHash: char("row_hash", { length: 64 }).notNull(),
+    row: jsonb("row").$type<Record<string, string>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("fba_report_rows_seller_type_hash_uidx").on(t.sellerAccountId, t.reportType, t.rowHash),
+  ],
 );

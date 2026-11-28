@@ -78,13 +78,19 @@ export {
   type SearchAllOrdersOptions,
   type SearchOrdersPage,
   type SearchOrdersParams,
+  type DownloadReportOptions,
+  type ReportDownload,
   type SpApiClientDependencies,
 } from "./client.js";
 export { syncOrders, type SyncOrdersOptions } from "./sync-orders.js";
 export {
+  decodeReportBytes,
   decodeReportDocument,
+  FBA_RETURNS_REPORT_TYPES,
   MFN_RETURNS_MAX_RANGE_DAYS,
+  OPTIONAL_MFN_RETURNS_REPORT_TYPES,
   parseTabDelimitedReport,
+  REPORT_PROCESSING_STATUSES,
   RETURNS_REPORT_TYPES,
   type Report,
   type ReportDocument,
