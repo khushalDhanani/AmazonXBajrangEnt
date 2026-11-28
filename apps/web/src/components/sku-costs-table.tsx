@@ -33,6 +33,8 @@ export interface SkuCostRowView {
   asin: string | null;
   /** Catalog Items API title; null when not available. */
   title: string | null;
+  /** Why the title is not available. */
+  titleReason: string | null;
   /** Listing status text; null when the SKU is not in the listing results. */
   listingStatus: string | null;
   sources: string[];
@@ -429,7 +431,16 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                     {row.asin ?? NOT_AVAILABLE}
                   </TableCell>
                   <TableCell className="max-w-72 truncate" title={row.title ?? undefined}>
-                    {row.title ?? NOT_AVAILABLE}
+                    {row.title ?? (
+                      <>
+                        {NOT_AVAILABLE}
+                        {row.titleReason ? (
+                          <span className="block text-caption text-muted-foreground">
+                            {row.titleReason}
+                          </span>
+                        ) : null}
+                      </>
+                    )}
                   </TableCell>
                   <TableCell>{row.listingStatus ?? NOT_AVAILABLE}</TableCell>
                   {(

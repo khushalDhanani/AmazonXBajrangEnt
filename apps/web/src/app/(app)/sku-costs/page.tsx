@@ -22,6 +22,7 @@ function toView(row: SkuCatalogRow): SkuCostRowView {
     sku: row.sku,
     asin: row.asin,
     title: row.title,
+    titleReason: row.titleReason,
     listingStatus: listingStatus(row),
     sources: [
       row.listing ? "Listings API" : null,

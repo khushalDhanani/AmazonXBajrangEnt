@@ -1,6 +1,6 @@
 import type { FulfillmentStatus, Order, SearchOrdersResponse } from "@amazonxbaj/shared";
 import type { Logger } from "pino";
-import { loadSpApiConfig, type SpApiConfig } from "./config.js";
+import { loadSpApiConfig, sellerIdProblem, type SpApiConfig } from "./config.js";
 import { SpApiError, SpApiReportError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
 import { listTransactionsResponseSchema, type FinanceTransaction } from "./finances.js";
 import { SpApiHttpClient } from "./http-client.js";
@@ -343,26 +343,42 @@ export class SpApiClient {
    */
   async searchAllListingsItems(): Promise<ListingItem[]> {
     const httpClient = this.requireHttpClient("searchListingsItems");
+    const problem = sellerIdProblem(this.config);
     const sellerId = this.config.sellerId;
-    if (!sellerId) {
-      throw new SpApiValidationError("SPAPI_SELLER_ID is required for searchListingsItems");
+    if (problem || !sellerId) {
+      throw new SpApiValidationError(problem ?? "SPAPI_SELLER_ID is not set.");
     }
     const items: ListingItem[] = [];
     let pageToken: string | undefined;
     for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
       await this.rateLimiter.acquire("searchListingsItems");
-      const { data } = await httpClient.requestWithMeta<unknown>(
-        `/listings/2021-08-01/items/${encodeURIComponent(sellerId)}`,
-        {
-          operation: "searchListingsItems",
-          query: {
-            marketplaceIds: this.config.marketplaceId,
-            includedData: "summaries",
-            pageSize: "20",
-            pageToken,
+      let data: unknown;
+      try {
+        ({ data } = await httpClient.requestWithMeta<unknown>(
+          `/listings/2021-08-01/items/${encodeURIComponent(sellerId)}`,
+          {
+            operation: "searchListingsItems",
+            query: {
+              marketplaceIds: this.config.marketplaceId,
+              includedData: "summaries",
+              pageSize: "20",
+              pageToken,
+            },
           },
-        },
-      );
+        ));
+      } catch (error: unknown) {
+        // Amazon answers 400 "Invalid 'sellerId' provided." for a seller ID it does not accept.
+        if (
+          error instanceof SpApiError &&
+          error.status === 400 &&
+          error.errors.some((e) => e.message?.includes("sellerId"))
+        ) {
+          throw new SpApiValidationError(
+            "SPAPI_SELLER_ID rejected by Amazon. Check the Merchant Token in Seller Central > Settings > Account Info.",
+          );
+        }
+        throw error;
+      }
       const parsed = searchListingsItemsResponseSchema.parse(data);
       items.push(...parsed.items);
       pageToken = parsed.pagination?.nextToken ?? undefined;

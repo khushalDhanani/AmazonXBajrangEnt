@@ -93,15 +93,19 @@ export async function POST(request: Request) {
   }
 
   try {
-    const saved = await upsertSkuCost(getDb(), {
-      sellerAccountId,
-      sku: rawSku,
-      cogsMinor: parsedCogs.minor,
-      packagingMinor: parsedPackaging.minor,
-      gstRateBp,
-      gstMode,
-      currency: "INR",
-    });
+    const saved = await upsertSkuCost(
+      getDb(),
+      {
+        sellerAccountId,
+        sku: rawSku,
+        cogsMinor: parsedCogs.minor,
+        packagingMinor: parsedPackaging.minor,
+        gstRateBp,
+        gstMode,
+        currency: "INR",
+      },
+      { requireAmazonSku: true },
+    );
     return NextResponse.json({
       ok: true,
       sellerAccountId: saved.sellerAccountId,
@@ -116,7 +120,9 @@ export async function POST(request: Request) {
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Failed to save SKU cost";
     const isClientError =
-      message === "Seller account not found" || message === "No seller account exists yet";
+      message === "Seller account not found" ||
+      message === "No seller account exists yet" ||
+      message.startsWith("SKU not found in Amazon data");
     return NextResponse.json(
       { error: isClientError ? message : "Could not save SKU cost" },
       { status: isClientError ? 400 : 500 },

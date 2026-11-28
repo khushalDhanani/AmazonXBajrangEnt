@@ -1,22 +1,20 @@
 import {
   acquireLease,
-  listAsinsMissingCatalog,
   markSyncFailure,
   markSyncSuccess,
   releaseLease,
-  saveCatalogItem,
   saveListingItems,
   saveRawPayload,
   sellerAccounts,
   type Database,
 } from "@amazonxbaj/db";
 import { SpApiAuthError, type SpApiClient } from "@amazonxbaj/spapi";
+import { syncCatalogTitles } from "./catalog-sync.js";
 import type { WorkerLogger } from "./orders-sync.js";
 
 export const LISTINGS_STREAM = "listings";
 export const LISTINGS_LEASE_TTL_SECONDS = 60 * 60;
 const LISTINGS_RAW_SOURCE = "listings_items_v2021_08_01";
-const CATALOG_RAW_SOURCE = "catalog_items_v2022_04_01";
 
 /** What started the run: the `listings:sync` command or the 24h schedule. */
 export type ListingsSyncTrigger = "manual" | "schedule";
@@ -105,41 +103,18 @@ export async function syncAccountListings(
       syncStartedAt,
     );
 
-    let aborted = false;
-    for (const asin of await listAsinsMissingCatalog(db, accountId, marketplaceId)) {
-      if (deps.signal?.aborted) {
-        aborted = true;
-        break;
-      }
-      try {
-        logger.info(
-          { accountId, trigger: deps.trigger, operation: "getCatalogItem", asin, marketplaceId },
-          "Calling Amazon SP-API: getCatalogItem",
-        );
-        const catalogItem = await client.getCatalogItem(asin);
-        if (catalogItem) {
-          await saveRawPayload(db, {
-            sellerAccountId: accountId,
-            source: CATALOG_RAW_SOURCE,
-            externalId: asin,
-            payload: catalogItem,
-          });
-        }
-        await saveCatalogItem(db, {
-          marketplaceId,
-          asin,
-          itemName:
-            catalogItem?.summaries?.find((s) => s.marketplaceId === marketplaceId)?.itemName ??
-            null,
-          fetchedAt: new Date(),
-        });
-        result.catalogItemsFetched += 1;
-      } catch (error: unknown) {
-        if (error instanceof SpApiAuthError) throw error;
-        result.catalogFailures += 1;
-        logger.error({ accountId, asin, error: errorMessage(error) }, "Catalog item fetch failed");
-      }
-    }
+    const catalog = await syncCatalogTitles({
+      db,
+      client,
+      logger,
+      marketplaceId,
+      accountId,
+      trigger: deps.trigger,
+      signal: deps.signal,
+    });
+    result.catalogItemsFetched = catalog.fetched + catalog.notFound;
+    result.catalogFailures = catalog.failures;
+    const aborted = catalog.aborted;
 
     if (aborted) {
       status = "aborted";

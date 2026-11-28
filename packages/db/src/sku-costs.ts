@@ -33,6 +33,8 @@ export interface SkuCatalogRow {
   asins: string[];
   /** Catalog Items API summaries[].itemName for `asin`; null when not available. */
   title: string | null;
+  /** Why `title` is null; null when a title is shown. */
+  titleReason: string | null;
   /** Integrity flags to show in red; empty when nothing is wrong. */
   flags: string[];
   cogsMinor: bigint | null;
@@ -100,7 +102,7 @@ export async function listSkuCatalog(
   const syncedFrom = new Map(
     accounts.map((a) => [a.id, a.lastSuccessAt !== null ? a.cursorTime : null]),
   );
-  const titles = new Map(catalog.map((c) => [c.asin, c.itemName]));
+  const titles = new Map(catalog.map((c) => [c.asin, c]));
   const rows = new Map<string, SkuCatalogRow>();
   const rowFor = (sellerAccountId: string, sku: string): SkuCatalogRow => {
     const key = `${sellerAccountId}\0${sku}`;
@@ -115,6 +117,7 @@ export async function listSkuCatalog(
         asin: null,
         asins: [],
         title: null,
+        titleReason: null,
         flags: [],
         cogsMinor: null,
         packagingMinor: null,
@@ -165,7 +168,22 @@ export async function listSkuCatalog(
   for (const row of rows.values()) {
     const synced = syncedFrom.get(row.sellerAccountId) ?? null;
     row.asin = row.asins.length === 1 ? (row.asins[0] ?? null) : null;
-    row.title = row.asin ? (titles.get(row.asin) ?? null) : null;
+    const catalogRow = row.asin ? titles.get(row.asin) : undefined;
+    row.title = catalogRow?.itemName ?? null;
+    row.titleReason =
+      row.title !== null
+        ? null
+        : row.asins.length === 0
+          ? "No ASIN returned by Amazon for this SKU"
+          : row.asins.length > 1
+            ? "ASIN differs between Amazon sources"
+            : !catalogRow
+              ? "Not fetched yet (run catalog:sync)"
+              : catalogRow.fetchStatus === "not_found"
+                ? "Catalog Items API returned 404 for this ASIN"
+                : catalogRow.fetchStatus === "error"
+                  ? `Last catalog fetch failed (${catalogRow.fetchError ?? "unknown error"})`
+                  : "Catalog Items API returned no itemName for this marketplace";
     if (row.asins.length > 1) {
       row.flags.push(`ASIN differs between Amazon sources: ${row.asins.join(", ")}`);
     }
@@ -210,8 +228,10 @@ const SUPPORTED_COST_CURRENCIES = new Set(["INR"]);
  * Validates and upserts the seller's COGS and packaging cost for a SKU.
  */
 export async function upsertSkuCost(
-  db: Pick<Database, "select" | "insert">,
+  db: Pick<Database, "select" | "selectDistinct" | "insert">,
   input: UpsertSkuCostInput,
+  /** requireAmazonSku rejects a SKU that no listing, Orders API item or Finances line has. */
+  options: { requireAmazonSku?: boolean } = {},
 ): Promise<typeof skuCosts.$inferSelect> {
   const sku = input.sku.trim();
   if (!sku) {
@@ -271,6 +291,9 @@ export async function upsertSkuCost(
       throw new Error("No seller account exists yet");
     }
     sellerAccountId = first.id;
+  }
+  if (options.requireAmazonSku && !(await listKnownSkus(db, sellerAccountId)).has(sku)) {
+    throw new Error(`SKU not found in Amazon data: ${sku}`);
   }
 
   const now = new Date();

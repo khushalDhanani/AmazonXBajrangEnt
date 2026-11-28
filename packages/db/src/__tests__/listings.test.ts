@@ -9,6 +9,7 @@ import {
   markSyncSuccess,
   saveCatalogItem,
   saveListingItems,
+  saveFinTransactions,
   saveOrder,
   upsertSkuCost,
   type ListingItemInput,
@@ -88,6 +89,7 @@ describe("listings, catalog titles and the SKU catalog (synthetic test data)", (
       marketplaceId: MARKETPLACE,
       asin: "B0TESTKURT01",
       itemName: "Synthetic CATALOG title",
+      fetchStatus: "ok",
       fetchedAt: run1,
     });
     await upsertSkuCost(db, { sellerAccountId: account.id, sku: "COST-ONLY-1", cogsMinor: 100n });
@@ -170,12 +172,79 @@ describe("listings, catalog titles and the SKU catalog (synthetic test data)", (
     await saveCatalogItem(db, {
       marketplaceId: MARKETPLACE,
       asin: "B0TESTLIST01",
-      itemName: null,
+      itemName: "Synthetic catalog title",
+      fetchStatus: "ok",
       fetchedAt: new Date(),
     });
     expect(await listAsinsMissingCatalog(db, account.id, MARKETPLACE)).not.toContain(
       "B0TESTLIST01",
     );
+    // A stored 404 (no title) is retried on the next run; only stored titles are skipped.
+    await saveCatalogItem(db, {
+      marketplaceId: MARKETPLACE,
+      asin: "B0TESTKURT01",
+      itemName: null,
+      fetchStatus: "not_found",
+      fetchedAt: new Date(),
+    });
+    expect(await listAsinsMissingCatalog(db, account.id, MARKETPLACE)).toContain("B0TESTKURT01");
+  });
+
+  it("includes Finances-only ASINs and explains every missing title", async () => {
+    const { db } = database();
+    const account = await ensureSellerAccount(db, "My store");
+    for (const order of ORDER_FIXTURES) await saveOrder(db, account.id, order);
+    // A Finances ProductContext ASIN that no order item has (synthetic).
+    await saveFinTransactions(db, account.id, [
+      {
+        transactionId: "TX-TEST-FINONLY",
+        transactionType: "Shipment",
+        transactionStatus: "RELEASED",
+        postedDate: "2026-11-20T00:00:00Z",
+        totalAmount: { currencyCode: "INR", currencyAmount: 1 },
+        relatedIdentifiers: [
+          { relatedIdentifierName: "ORDER_ID", relatedIdentifierValue: "408-1000010-1010101" },
+        ],
+        items: [
+          {
+            contexts: [
+              { contextType: "ProductContext", sku: "FIN-ONLY-SKU", asin: "B0TESTFINO01" },
+            ],
+            breakdowns: [
+              {
+                breakdownType: "ProductCharges",
+                breakdownAmount: { currencyCode: "INR", currencyAmount: 1 },
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    expect(await listAsinsMissingCatalog(db, account.id, MARKETPLACE)).toContain("B0TESTFINO01");
+
+    const save = (asin: string, fetchStatus: "ok" | "not_found" | "error", fetchError?: string) =>
+      saveCatalogItem(db, {
+        marketplaceId: MARKETPLACE,
+        asin,
+        itemName: null,
+        fetchStatus,
+        fetchError,
+        fetchedAt: new Date(),
+      });
+    await save("B0TESTKURT01", "not_found");
+    await save("B0TESTSTOL01", "error", "HTTP 403");
+    await save("B0TESTFINO01", "ok");
+
+    const reasons = new Map((await listSkuCatalog(db)).rows.map((r) => [r.sku, r]));
+    expect(reasons.get("KURTI-BL-M")).toMatchObject({
+      title: null,
+      titleReason: "Catalog Items API returned 404 for this ASIN",
+    });
+    expect(reasons.get("STOLE-BG-OS")?.titleReason).toBe("Last catalog fetch failed (HTTP 403)");
+    expect(reasons.get("FIN-ONLY-SKU")?.titleReason).toBe(
+      "Catalog Items API returned no itemName for this marketplace",
+    );
+    expect(reasons.get("SAREE-SLK-MR")?.titleReason).toBe("Not fetched yet (run catalog:sync)");
   });
 
   it("bulk saves only known SKUs, all or nothing, leaving absent fields unchanged", async () => {

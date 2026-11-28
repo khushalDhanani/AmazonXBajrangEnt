@@ -3,6 +3,7 @@ import {
   createSpApiClient,
   createSpApiLogger,
   loadSpApiConfig,
+  sellerIdProblem,
   RedisRateLimiter,
   type SpApiClient,
 } from "@amazonxbaj/spapi";
@@ -14,6 +15,7 @@ import {
   type WorkerLogger,
 } from "./sync/orders-sync.js";
 import { syncAllAccountsReturns, type ReturnsSyncResult } from "./sync/returns-sync.js";
+import { syncAllAccountsCatalogTitles, type CatalogTitlesResult } from "./sync/catalog-sync.js";
 import { syncAllAccountsFinances, type FinancesSyncResult } from "./sync/finances-sync.js";
 import {
   syncAllAccountsListings,
@@ -24,6 +26,8 @@ import {
 export interface WorkerRuntime {
   config: WorkerConfig;
   logger: WorkerLogger;
+  /** Why the listings sync cannot run (SPAPI_SELLER_ID missing or a placeholder), or null. */
+  listingsConfigProblem: string | null;
   runOrdersSync(signal?: AbortSignal): Promise<AccountSyncResult[]>;
   runReturnsSync(signal?: AbortSignal): Promise<ReturnsSyncResult[]>;
   runFinancesSync(signal?: AbortSignal): Promise<FinancesSyncResult[]>;
@@ -31,6 +35,7 @@ export interface WorkerRuntime {
     trigger: ListingsSyncTrigger,
     signal?: AbortSignal,
   ): Promise<ListingsSyncResult[]>;
+  runCatalogSync(signal?: AbortSignal): Promise<CatalogTitlesResult[]>;
   /** Throws PendingMigrationsError when the database is behind the code. Call before any sync. */
   assertSchemaUpToDate(): Promise<void>;
   close(): Promise<void>;
@@ -78,6 +83,7 @@ export function createWorkerRuntime(): WorkerRuntime {
   return {
     config,
     logger,
+    listingsConfigProblem: sellerIdProblem(spApiConfig),
     runOrdersSync: (signal) =>
       syncAllAccountsOrders({
         db,
@@ -112,6 +118,14 @@ export function createWorkerRuntime(): WorkerRuntime {
         logger,
         marketplaceId: spApiConfig.marketplaceId,
         trigger,
+        signal,
+      }),
+    runCatalogSync: (signal) =>
+      syncAllAccountsCatalogTitles({
+        db,
+        createClient,
+        logger,
+        marketplaceId: spApiConfig.marketplaceId,
         signal,
       }),
     assertSchemaUpToDate: () => assertNoPendingMigrations(databaseUrl),

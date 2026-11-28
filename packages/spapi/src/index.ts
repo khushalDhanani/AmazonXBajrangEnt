@@ -1,4 +1,13 @@
-export { loadSpApiConfig, SPAPI_MODES, type SpApiConfig, type SpApiMode } from "./config.js";
+export {
+  DEFAULT_MARKETPLACE_ID,
+  DEFAULT_SP_API_ENDPOINT,
+  loadSpApiConfig,
+  SELLER_ID_PLACEHOLDERS,
+  sellerIdProblem,
+  SPAPI_MODES,
+  type SpApiConfig,
+  type SpApiMode,
+} from "./config.js";
 export { type CatalogItem, type ListingItem } from "./listings.js";
 export {
   SpApiAuthError,

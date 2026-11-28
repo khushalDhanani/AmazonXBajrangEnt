@@ -4,6 +4,11 @@ async function main(): Promise<number> {
   const runtime = createWorkerRuntime();
   try {
     await runtime.assertSchemaUpToDate();
+    if (runtime.listingsConfigProblem) {
+      // Checked before any Amazon call; the message never contains the value.
+      runtime.logger.error({ problem: runtime.listingsConfigProblem }, "Listings sync not run");
+      return 1;
+    }
     const results = await runtime.runListingsSync("manual");
     const failed = results.filter((r) => r.status !== "success");
     runtime.logger.info(

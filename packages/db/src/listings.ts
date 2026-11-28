@@ -1,6 +1,8 @@
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { Database } from "./db.ts";
-import { catalogItems, listingItems, orderItems, orders } from "./schema.ts";
+import { catalogItems, finBreakdownLines, listingItems, orderItems, orders } from "./schema.ts";
+
+export type CatalogFetchStatus = "ok" | "not_found" | "error";
 
 /** One searchListingsItems item (`includedData=summaries`), as returned by Amazon. */
 export interface ListingItemInput {
@@ -66,12 +68,27 @@ export async function saveListingItems(
   return items.length;
 }
 
-/** Stores one getCatalogItem result; `itemName` null means Amazon returned no title (or 404). */
+/**
+ * Stores one getCatalogItem result. `itemName` stays null unless Amazon returned a title; the
+ * status (and, for errors, the HTTP status or error type) says why.
+ */
 export async function saveCatalogItem(
   db: Database,
-  input: { marketplaceId: string; asin: string; itemName: string | null; fetchedAt: Date },
+  input: {
+    marketplaceId: string;
+    asin: string;
+    itemName: string | null;
+    fetchStatus: CatalogFetchStatus;
+    fetchError?: string | null;
+    fetchedAt: Date;
+  },
 ): Promise<void> {
-  const fields = { itemName: text(input.itemName), fetchedAt: input.fetchedAt };
+  const fields = {
+    itemName: text(input.itemName),
+    fetchStatus: input.fetchStatus,
+    fetchError: input.fetchError ?? null,
+    fetchedAt: input.fetchedAt,
+  };
   await db
     .insert(catalogItems)
     .values({ marketplaceId: input.marketplaceId, asin: input.asin, ...fields })
@@ -81,13 +98,16 @@ export async function saveCatalogItem(
     });
 }
 
-/** ASINs from the account's listings and order items that have no catalog_items row yet. */
+/**
+ * ASINs from the account's listings, Orders API items and Finances ProductContext whose title is
+ * not stored yet (no catalog row, or a row without a title). Titles already stored are skipped.
+ */
 export async function listAsinsMissingCatalog(
   db: Database,
   sellerAccountId: string,
   marketplaceId: string,
 ): Promise<string[]> {
-  const [listed, ordered] = await Promise.all([
+  const [listed, ordered, financed] = await Promise.all([
     db
       .selectDistinct({ asin: listingItems.asin })
       .from(listingItems)
@@ -109,14 +129,23 @@ export async function listAsinsMissingCatalog(
           isNotNull(orderItems.asin),
         ),
       ),
+    db
+      .selectDistinct({ asin: finBreakdownLines.asin })
+      .from(finBreakdownLines)
+      .where(
+        and(
+          eq(finBreakdownLines.sellerAccountId, sellerAccountId),
+          isNotNull(finBreakdownLines.asin),
+        ),
+      ),
   ]);
   const asins = new Set<string>();
-  for (const row of [...listed, ...ordered]) if (row.asin) asins.add(row.asin);
+  for (const row of [...listed, ...ordered, ...financed]) if (row.asin) asins.add(row.asin);
   if (asins.size === 0) return [];
   const present = await db
     .select({ asin: catalogItems.asin })
     .from(catalogItems)
-    .where(eq(catalogItems.marketplaceId, marketplaceId));
+    .where(and(eq(catalogItems.marketplaceId, marketplaceId), isNotNull(catalogItems.itemName)));
   for (const row of present) asins.delete(row.asin);
   return [...asins].sort();
 }

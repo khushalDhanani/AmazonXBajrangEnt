@@ -12,6 +12,7 @@ import {
   parseTabDelimitedReport,
   RETURNS_REPORT_TYPES,
   searchOrdersResponseSchema,
+  sellerIdProblem,
   SpApiAuthError,
   SpApiError,
   SpApiHttpClient,
@@ -1455,6 +1456,55 @@ describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch
     expect(fetchFn).not.toHaveBeenCalled();
     expect(loadSpApiConfig({ SPAPI_SELLER_ID: SELLER_ID }).sellerId).toBe(SELLER_ID);
     expect(loadSpApiConfig({}).sellerId).toBeUndefined();
+  });
+
+  it("rejects missing, empty and placeholder seller IDs before any call, never echoing the value", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    for (const sellerId of [undefined, "", "   ", "your_merchant_token", " your_merchant_token "]) {
+      const config = createLiveConfig({ sellerId });
+      const problem = sellerIdProblem(config);
+      expect(problem).toMatch(/^SPAPI_SELLER_ID /);
+      await expect(createSpApiClient({ config, fetchFn }).searchAllListingsItems()).rejects.toThrow(
+        problem ?? "",
+      );
+    }
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(sellerIdProblem({ sellerId: SELLER_ID })).toBeNull();
+    expect(sellerIdProblem({ sellerId: "your_merchant_token" })).not.toContain("your_merchant");
+  });
+
+  it("turns Amazon's 400 \"Invalid 'sellerId' provided.\" into an actionable message without the value", async () => {
+    const { calls, fetchFn } = liveFetch(() =>
+      jsonResponse(
+        { errors: [{ code: "InvalidInput", message: "Invalid 'sellerId' provided." }] },
+        { status: 400 },
+      ),
+    );
+    const client = createSpApiClient({
+      config: createLiveConfig({ sellerId: SELLER_ID }),
+      fetchFn,
+    });
+    const error = await client.searchAllListingsItems().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiValidationError);
+    expect((error as Error).message).toBe(
+      "SPAPI_SELLER_ID rejected by Amazon. Check the Merchant Token in Seller Central > Settings > Account Info.",
+    );
+    expect((error as Error).message).not.toContain(SELLER_ID);
+    expect(calls).toHaveLength(1);
+
+    // Other 400s keep Amazon's own error.
+    const other = liveFetch(() =>
+      jsonResponse(
+        { errors: [{ code: "InvalidInput", message: "Invalid pageSize" }] },
+        { status: 400 },
+      ),
+    );
+    await expect(
+      createSpApiClient({
+        config: createLiveConfig({ sellerId: SELLER_ID }),
+        fetchFn: other.fetchFn,
+      }).searchAllListingsItems(),
+    ).rejects.toBeInstanceOf(SpApiError);
   });
 
   it("getCatalogItem requests summaries for the marketplace and returns null on 404", async () => {

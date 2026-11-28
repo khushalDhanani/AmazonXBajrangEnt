@@ -5,6 +5,14 @@ export type SpApiMode = (typeof SPAPI_MODES)[number];
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/**
+ * Amazon.in values from the SP-API docs: store-identifiers lists India as A21TJRUUN4KGV under
+ * "Europe, Middle East, India, and Africa", and sp-api-endpoints lists
+ * https://sellingpartnerapi-eu.amazon.com (eu-west-1) for Europe "and Amazon India stores".
+ */
+export const DEFAULT_MARKETPLACE_ID = "A21TJRUUN4KGV";
+export const DEFAULT_SP_API_ENDPOINT = "https://sellingpartnerapi-eu.amazon.com";
+
 const optionalNonEmptyString = z.preprocess(
   (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
   z.string().min(1).optional(),
@@ -29,11 +37,11 @@ const spApiEnvSchema = z
     ),
     SP_API_ENDPOINT: z.preprocess(
       (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-      z.string().url().default("https://sellingpartnerapi-eu.amazon.com"),
+      z.string().url().default(DEFAULT_SP_API_ENDPOINT),
     ),
     MARKETPLACE_ID: z.preprocess(
       (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
-      z.string().min(1).default("A21TJRUUN4KGV"),
+      z.string().min(1).default(DEFAULT_MARKETPLACE_ID),
     ),
     APP_USER_AGENT: z.preprocess(
       (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
@@ -91,6 +99,25 @@ export interface SpApiConfig {
   lwaClientId?: string;
   lwaClientSecret?: string;
   refreshToken?: string;
+}
+
+/** Placeholder values from .env.example that are not a real seller ID. */
+export const SELLER_ID_PLACEHOLDERS: readonly string[] = ["your_merchant_token"];
+
+/**
+ * Returns why SPAPI_SELLER_ID cannot be used, or null when it can. The Listings Items API docs
+ * describe `sellerId` only as "A selling partner identifier, such as a merchant account or vendor
+ * code" and state no format, so only missing, empty and placeholder values are rejected. The
+ * message never contains the value.
+ */
+export function sellerIdProblem(config: Pick<SpApiConfig, "sellerId">): string | null {
+  if (config.sellerId === undefined || config.sellerId.trim() === "") {
+    return "SPAPI_SELLER_ID is not set. Add your Merchant Token from Seller Central > Settings > Account Info to .env.";
+  }
+  if (SELLER_ID_PLACEHOLDERS.includes(config.sellerId.trim())) {
+    return "SPAPI_SELLER_ID is still the .env.example placeholder. Replace it with your Merchant Token from Seller Central > Settings > Account Info.";
+  }
+  return null;
 }
 
 /**

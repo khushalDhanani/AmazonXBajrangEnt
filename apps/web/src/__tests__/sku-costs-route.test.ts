@@ -1,5 +1,6 @@
-import { ensureSellerAccount, getSkuCostMapForAccount } from "@amazonxbaj/db";
+import { ensureSellerAccount, getSkuCostMapForAccount, saveOrder } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
+import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let testDb: TestDatabase | null = null;
@@ -40,6 +41,8 @@ describe("POST /api/sku-costs", () => {
   it("saves COGS and packaging as exact integer paise and preserves null vs zero", async () => {
     if (!testDb) throw new Error("missing testDb");
     const account = await ensureSellerAccount(testDb.db, "My store");
+    // Synthetic order fixtures make their SKUs (e.g. KURTI-RD-L) known Amazon SKUs.
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
 
     const res = await POST(
       jsonRequest({
@@ -91,7 +94,9 @@ describe("POST /api/sku-costs", () => {
   it("saves GST % as basis points and GST mode, and keeps them when the keys are omitted", async () => {
     if (!testDb) throw new Error("missing testDb");
     const account = await ensureSellerAccount(testDb.db, "My store");
-    const base = { sellerAccountId: account.id, sku: "SKU-GST", cogs: "100", packaging: "5" };
+    // Synthetic order fixtures make their SKUs (e.g. KURTI-RD-L) known Amazon SKUs.
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
+    const base = { sellerAccountId: account.id, sku: "STOLE-BG-OS", cogs: "100", packaging: "5" };
 
     const saved = await POST(jsonRequest({ ...base, gstRate: "12.5", gstMode: "exclusive" }));
     expect(saved.status).toBe(200);
@@ -104,7 +109,7 @@ describe("POST /api/sku-costs", () => {
     // Explicit null clears them (blank input), never zero.
     const cleared = await POST(jsonRequest({ ...base, gstRate: null, gstMode: null }));
     expect(await cleared.json()).toMatchObject({ gstRateBp: null, gstMode: null });
-    const stored = (await getSkuCostMapForAccount(testDb.db, account.id)).get("SKU-GST");
+    const stored = (await getSkuCostMapForAccount(testDb.db, account.id)).get("STOLE-BG-OS");
     expect(stored?.gstRateBp).toBeNull();
 
     for (const bad of [
@@ -116,5 +121,25 @@ describe("POST /api/sku-costs", () => {
       const res = await POST(jsonRequest({ ...base, ...bad }));
       expect(res.status).toBe(400);
     }
+  });
+
+  it("rejects a SKU Amazon never returned with 400 and saves nothing", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
+
+    const res = await POST(
+      jsonRequest({
+        sellerAccountId: account.id,
+        sku: "NOT-AN-AMAZON-SKU",
+        cogs: "10",
+        packaging: "1",
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "SKU not found in Amazon data: NOT-AN-AMAZON-SKU" });
+    expect((await getSkuCostMapForAccount(testDb.db, account.id)).has("NOT-AN-AMAZON-SKU")).toBe(
+      false,
+    );
   });
 });

@@ -44,7 +44,15 @@ const financesScheduler = startScheduler({
 // Listings never call Amazon on start or reload unless asked: the 24h schedule runs only with
 // SYNC_SCHEDULE_ENABLED=true, and its first run waits 24h unless LISTINGS_SYNC_ON_START=true.
 // Run `pnpm --filter @amazonxbaj/worker listings:sync` for a manual sync.
-const { syncScheduleEnabled, listingsSyncOnStart } = runtime.config;
+const { listingsSyncOnStart } = runtime.config;
+if (runtime.config.syncScheduleEnabled && runtime.listingsConfigProblem) {
+  runtime.logger.error(
+    { problem: runtime.listingsConfigProblem },
+    "Listings sync schedule not started: SPAPI_SELLER_ID is not usable",
+  );
+}
+const syncScheduleEnabled =
+  runtime.config.syncScheduleEnabled && runtime.listingsConfigProblem === null;
 const listingsScheduler = syncScheduleEnabled
   ? startScheduler({
       intervalMs: RETURNS_SYNC_INTERVAL_MS,

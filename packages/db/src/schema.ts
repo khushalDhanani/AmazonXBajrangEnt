@@ -423,6 +423,10 @@ export const catalogItems = pgTable(
     asin: text("asin").notNull(),
     /** summaries[].itemName for the marketplace; null when Amazon returned none. */
     itemName: text("item_name"),
+    /** Result of the last getCatalogItem call: ok, not_found (404) or error. */
+    fetchStatus: text("fetch_status"),
+    /** For fetch_status "error": the HTTP status or error type only (no response text). */
+    fetchError: text("fetch_error"),
     fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),

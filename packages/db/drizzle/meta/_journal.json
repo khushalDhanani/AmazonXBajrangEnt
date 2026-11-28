@@ -43,6 +43,13 @@
       "when": 1795845297949,
       "tag": "0005_thankful_nekra",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795847191056,
+      "tag": "0006_quiet_sersi",
+      "breakpoints": true
     }
   ]
 }
