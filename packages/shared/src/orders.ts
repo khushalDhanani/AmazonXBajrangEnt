@@ -120,3 +120,6 @@ export interface SearchOrdersResponse {
   pagination?: SearchOrdersPagination;
   requestId?: string;
 }
+
+/** The raw_payloads source for Orders API v2026-01-01 payloads (written by the worker). */
+export const ORDERS_RAW_PAYLOAD_SOURCE = "orders_v2026_01_01";

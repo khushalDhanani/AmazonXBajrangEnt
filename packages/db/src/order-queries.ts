@@ -1,3 +1,4 @@
+import { ORDERS_RAW_PAYLOAD_SOURCE } from "@amazonxbaj/shared";
 import {
   and,
   asc,
@@ -406,7 +407,7 @@ export async function listOrderMarketplaces(
 function orderRawPayloadWhere(sellerAccountId: string, amazonOrderId: string) {
   return and(
     eq(rawPayloads.sellerAccountId, sellerAccountId),
-    eq(rawPayloads.source, "orders_v2026_01_01"),
+    eq(rawPayloads.source, ORDERS_RAW_PAYLOAD_SOURCE),
     eq(rawPayloads.externalId, amazonOrderId),
   );
 }

@@ -14,7 +14,7 @@ import {
   type Database,
   type OrderSyncFailureRecord,
 } from "@amazonxbaj/db";
-import type { Order } from "@amazonxbaj/shared";
+import { ORDERS_RAW_PAYLOAD_SOURCE, type Order } from "@amazonxbaj/shared";
 import {
   SpApiAuthError,
   type createSpApiLogger,
@@ -34,7 +34,6 @@ export const ORDERS_INCLUDED_DATA: readonly OrdersIncludedData[] = [
 export const ORDERS_LEASE_TTL_SECONDS = 10 * 60;
 export const ORDERS_MAX_RESULTS_PER_PAGE = 100;
 export const ORDERS_MAX_PAGES = 50;
-export const ORDERS_RAW_PAYLOAD_SOURCE = "orders_v2026_01_01";
 export const ORDERS_SYNC_WINDOW_MS = 24 * 60 * 60 * 1000;
 export const ORDERS_MIN_WINDOW_MS = 15 * 60 * 1000;
 export const ORDERS_MAX_ORDER_FAILURES = 3;
