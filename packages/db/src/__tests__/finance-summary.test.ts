@@ -730,7 +730,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     // Order finance detail for 408-1000002-2222222.
     const row2 = afterCosts.rows.find((r) => r.amazonOrderId === "408-1000002-2222222");
     if (!row2) throw new Error("expected order 2");
-    const detailOrder = await getOrderDetail(db, row2.id);
+    const detailOrder = await getOrderDetail(db, row2.id, account.id);
     if (!detailOrder) throw new Error("expected detail order");
     const detailFin = await getOrderFinanceDetail(
       db,
@@ -753,7 +753,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const allOrders = await listFinanceOrders(db, { limit: 50 });
     const cancelledRow = allOrders.rows.find((r) => r.amazonOrderId === "408-1000004-4444444");
     expect(cancelledRow?.finance.status).toBe("not_applicable");
-    const cancelledOrder = await getOrderDetail(db, cancelledRow?.id ?? "");
+    const cancelledOrder = await getOrderDetail(db, cancelledRow?.id ?? "", account.id);
     if (!cancelledOrder) throw new Error("expected cancelled order");
     for (const item of cancelledOrder.items) {
       if (item.sku) {
@@ -835,7 +835,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       (await listFinanceOrders(db, { limit: 50 })).rows.map((r) => [r.amazonOrderId, r.id]),
     );
     const profitOf = async (amazonOrderId: string) => {
-      const detail = await getOrderDetail(db, orderIds.get(amazonOrderId) ?? "");
+      const detail = await getOrderDetail(db, orderIds.get(amazonOrderId) ?? "", account.id);
       if (!detail) throw new Error(`expected order ${amazonOrderId}`);
       return (
         await getOrderFinanceDetail(

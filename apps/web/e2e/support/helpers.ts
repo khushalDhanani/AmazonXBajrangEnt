@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 /** Presses Tab until `target` has keyboard focus, failing after `maxPresses`. */
 export async function tabTo(page: Page, target: Locator, maxPresses = 25): Promise<void> {
@@ -46,8 +46,18 @@ export const E2E_AUTH = {
   password: "e2e-test-password",
 } as const;
 
+/** The Origin a browser sends for this project's server; the write routes require it. */
+export function sameOriginHeaders(): { origin: string } {
+  const { baseURL } = test.info().project.use;
+  if (!baseURL) throw new Error("Playwright project has no baseURL");
+  return { origin: new URL(baseURL).origin };
+}
+
 /** Signs into the E2E server using the real /api/auth/login endpoint. */
 export async function signIn(page: Page): Promise<void> {
-  const response = await page.request.post("/api/auth/login", { data: E2E_AUTH });
+  const response = await page.request.post("/api/auth/login", {
+    data: E2E_AUTH,
+    headers: sameOriginHeaders(),
+  });
   expect(response.status(), "E2E login failed").toBe(200);
 }

@@ -3,10 +3,14 @@ import { NextResponse } from "next/server";
 import { parseGstRateInput, parseInrInput } from "@/lib/finance-query";
 import { getDb } from "@/server/db";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
+import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 const MAX_SKU_LENGTH = 128;
 
 export async function POST(request: Request) {
+  const rejected = rejectUnsafeJsonWrite(request);
+  if (rejected) return rejected;
+
   const session = await requireApiSession();
   if (!session) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });

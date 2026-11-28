@@ -34,7 +34,7 @@ import { POST } from "../app/api/order-cost-treatment/route";
 function jsonRequest(body: unknown): Request {
   return new Request("http://localhost/api/order-cost-treatment", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://localhost" },
     body: JSON.stringify(body),
   });
 }
@@ -79,6 +79,45 @@ describe("POST /api/order-cost-treatment (synthetic test fixtures)", () => {
     );
     expect(scopedRes.status).toBe(401);
     expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
+  });
+
+  it("rejects cross-site and non-JSON writes even with a valid session", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const fixture = ORDER_FIXTURES[0];
+    if (!fixture) throw new Error("expected a fixture order");
+    await saveOrder(testDb.db, account.id, fixture);
+    const body = JSON.stringify({ amazonOrderId: fixture.orderId, treatment: "lost" });
+    const post = (headers: Record<string, string>) =>
+      POST(
+        new Request("http://localhost/api/order-cost-treatment", {
+          method: "POST",
+          headers,
+          body,
+        }),
+      );
+
+    // A form or text/plain POST from another site needs no CORS preflight.
+    expect((await post({ "content-type": "text/plain", origin: "http://localhost" })).status).toBe(
+      415,
+    );
+    expect((await post({ origin: "http://localhost" })).status).toBe(415);
+    expect(
+      (await post({ "content-type": "application/json", origin: "https://evil.example" })).status,
+    ).toBe(403);
+    expect((await post({ "content-type": "application/json", origin: "null" })).status).toBe(403);
+    expect((await post({ "content-type": "application/json" })).status).toBe(403);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
+
+    expect(
+      (
+        await post({
+          "content-type": "application/json; charset=utf-8",
+          origin: "http://localhost",
+        })
+      ).status,
+    ).toBe(200);
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBe("lost");
   });
 
   it("derives sellerAccountId from the session and saves, replaces and clears the mark", async () => {

@@ -138,7 +138,7 @@ describe("order queries", () => {
     const account = await ensureSellerAccount(db, "My store");
     const saved = await saveOrder(db, account.id, WITH_TOTAL);
 
-    const detail = await getOrderDetail(db, saved.orderId);
+    const detail = await getOrderDetail(db, saved.orderId, account.id);
 
     expect(detail?.amazonOrderId).toBe(WITH_TOTAL.orderId);
     expect(detail?.items.map((item) => item.amazonOrderItemId)).toEqual(["item-a", "item-b"]);
@@ -152,7 +152,7 @@ describe("order queries", () => {
     ]);
     expect(detail?.packages.map((pkg) => pkg.packageReferenceId)).toEqual(["pkg-1"]);
 
-    expect(await getOrderDetail(db, "00000000-0000-4000-8000-000000000000")).toBeNull();
+    expect(await getOrderDetail(db, "00000000-0000-4000-8000-000000000000", account.id)).toBeNull();
   });
 
   it("reports orders sync status per account, including accounts that never synced", async () => {
@@ -319,7 +319,7 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     const { rows } = await listOrders(db, { limit: 100, search: fixture.orderId });
     const orderId = rows[0]?.id ?? "";
 
-    expect((await getOrderDetail(db, orderId))?.rawPayload).toBeNull();
+    expect((await getOrderDetail(db, orderId, account.id))?.rawPayload).toBeNull();
     const versionA: Order = { ...structuredClone(fixture), programs: ["PRIME"] };
     const versionB: Order = { ...structuredClone(fixture), programs: ["AMAZON_BUSINESS"] };
 
@@ -353,7 +353,7 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       fetchedAt: new Date("2026-11-27T13:00:00.000Z"),
     });
 
-    const detail = await getOrderDetail(db, orderId);
+    const detail = await getOrderDetail(db, orderId, account.id);
     expect(detail?.rawPayload?.payload).toMatchObject({
       orderId: fixture.orderId,
       programs: ["PRIME"],

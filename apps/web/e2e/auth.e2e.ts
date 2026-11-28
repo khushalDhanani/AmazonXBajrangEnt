@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { E2E_AUTH } from "./support/helpers";
+import { E2E_AUTH, sameOriginHeaders } from "./support/helpers";
 
 test.describe("authentication and route protection", () => {
   test("redirects unauthenticated pages to /login and rejects unauthenticated API calls", async ({
@@ -14,7 +14,7 @@ test.describe("authentication and route protection", () => {
       ["/api/sku-costs/bulk", { rows: [{ sku: "KURTI-RD-L", cogs: "100" }] }],
       ["/api/session/account", { sellerAccountId: "00000000-0000-4000-8000-000000000000" }],
     ] as const) {
-      const res = await page.request.post(endpoint, { data });
+      const res = await page.request.post(endpoint, { data, headers: sameOriginHeaders() });
       expect(res.status(), endpoint).toBe(401);
     }
 

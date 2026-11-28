@@ -2,11 +2,15 @@ import { OrderNotFoundError, setOrderCostTreatment } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { getDb } from "@/server/db";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
+import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 const MAX_ORDER_ID_LENGTH = 64;
 
 /** Saves the seller's recovered/lost mark for a returned order's COGS and packing. */
 export async function POST(request: Request) {
+  const rejected = rejectUnsafeJsonWrite(request);
+  if (rejected) return rejected;
+
   const session = await requireApiSession();
   if (!session) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });

@@ -403,17 +403,18 @@ export async function listOrderMarketplaces(
 
 /**
  * Loads one order with its items, proceeds lines and packages, or null if it does not exist
- * (or belongs to a different seller account when `sellerAccountId` is provided).
+ * or belongs to a different seller account.
  */
 export async function getOrderDetail(
   db: Database,
   orderId: string,
-  sellerAccountId?: string,
+  sellerAccountId: string,
 ): Promise<OrderDetail | null> {
-  const where = sellerAccountId
-    ? and(eq(orders.id, orderId), eq(orders.sellerAccountId, sellerAccountId))
-    : eq(orders.id, orderId);
-  const [order] = await db.select().from(orders).where(where).limit(1);
+  const [order] = await db
+    .select()
+    .from(orders)
+    .where(and(eq(orders.id, orderId), eq(orders.sellerAccountId, sellerAccountId)))
+    .limit(1);
   if (!order) {
     return null;
   }
@@ -472,7 +473,6 @@ export async function getOrderDetail(
     packages,
     rawPayload: raw ?? null,
     returns,
-    displayStatus: order.displayStatus,
   };
 }
 

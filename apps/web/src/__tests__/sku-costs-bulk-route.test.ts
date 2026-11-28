@@ -29,7 +29,7 @@ import { POST } from "../app/api/sku-costs/bulk/route";
 function jsonRequest(body: unknown): Request {
   return new Request("http://localhost/api/sku-costs/bulk", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", origin: "http://localhost" },
     body: JSON.stringify(body),
   });
 }

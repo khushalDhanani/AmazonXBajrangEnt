@@ -95,6 +95,31 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(panel).toContainText("Not marked.");
   });
 
+  test("a network failure while saving re-enables the buttons and says why", async ({ page }) => {
+    const message = "Could not reach the server. Check your connection and try again.";
+    await page.route("**/api/order-cost-treatment", (route) => route.abort("failed"));
+    await page.route("**/api/sku-costs", (route) => route.abort("failed"));
+
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000002-2222222" }).click();
+    const panel = page
+      .getByRole("main")
+      .getByRole("complementary", { name: "Items and your costs" });
+    const lost = panel.getByRole("button", { name: "Lost" });
+    await lost.click();
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(lost).toBeEnabled();
+    await expect(panel).toContainText("Not marked.");
+
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000001-1111111" }).click();
+    await panel.getByLabel("COGS for KURTI-BL-M").fill("250");
+    const save = panel.getByRole("button", { name: "Save costs for KURTI-BL-M" });
+    await save.click();
+    await expect(panel.getByText(message)).toBeVisible();
+    await expect(save).toBeEnabled();
+  });
+
   test("order without finances: inputs start empty, save per SKU, and profit stays pending", async ({
     page,
   }) => {

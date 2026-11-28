@@ -4,6 +4,7 @@ import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
 import { validateBulkRow } from "@/lib/sku-cost-csv";
 import { getDb } from "@/server/db";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
+import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 const MAX_ROWS = 2000;
 
@@ -18,6 +19,9 @@ function optionalString(value: unknown): string | undefined | null {
  * invalid or names a SKU Amazon never returned.
  */
 export async function POST(request: Request) {
+  const rejected = rejectUnsafeJsonWrite(request);
+  if (rejected) return rejected;
+
   const session = await requireApiSession();
   if (!session) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });

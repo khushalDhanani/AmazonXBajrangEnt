@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { postSkuCost } from "@/components/sku-costs-table";
+import { NETWORK_ERROR, postSkuCost } from "@/components/sku-costs-table";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -233,12 +233,19 @@ function ReturnTreatment({
 
   async function save(next: "recovered" | "lost" | null) {
     setSaving(true);
-    const response = await fetch("/api/order-cost-treatment", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sellerAccountId, amazonOrderId, treatment: next }),
-    });
-    setSaving(false);
+    let response: Response;
+    try {
+      response = await fetch("/api/order-cost-treatment", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sellerAccountId, amazonOrderId, treatment: next }),
+      });
+    } catch {
+      toast.error(NETWORK_ERROR);
+      return;
+    } finally {
+      setSaving(false);
+    }
     if (!response.ok) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       toast.error(data?.error ?? `Request failed (${response.status})`);

@@ -158,7 +158,7 @@ describe("Next.js proxy and auth routes", () => {
     const badLogin = await loginPost(
       new Request("http://localhost/api/auth/login", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify({ username: "operator", password: "wrong" }),
       }),
     );
@@ -167,7 +167,7 @@ describe("Next.js proxy and auth routes", () => {
     const goodLogin = await loginPost(
       new Request("http://localhost/api/auth/login", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify({ username: "operator", password: TEST_ENV.AUTH_PASSWORD }),
       }),
     );
@@ -187,7 +187,7 @@ describe("Next.js proxy and auth routes", () => {
     const unknownAccount = await switchAccountPost(
       new Request("http://localhost/api/session/account", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify({ sellerAccountId: "00000000-0000-4000-8000-000000000000" }),
       }),
     );
@@ -196,7 +196,7 @@ describe("Next.js proxy and auth routes", () => {
     const switched = await switchAccountPost(
       new Request("http://localhost/api/session/account", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", origin: "http://localhost" },
         body: JSON.stringify({ sellerAccountId: storeB.id }),
       }),
     );

@@ -118,7 +118,7 @@ describe("order returns and the displayed status", () => {
     ]);
 
     expect(await statusOf(db, "171-6455966-0873155")).toBe("RETURNED");
-    expect((await getOrderDetail(db, saved.orderId))?.displayStatus).toBe("RETURNED");
+    expect((await getOrderDetail(db, saved.orderId, account.id))?.displayStatus).toBe("RETURNED");
     const [storedOrder] = await db
       .select({ displayStatus: orders.displayStatus })
       .from(orders)
@@ -261,7 +261,7 @@ describe("order returns and the displayed status", () => {
       returned("408-0000000-0000099", "SKU-Z", 1, "RMA-9"),
     ]);
 
-    const detail = await getOrderDetail(db, saved.orderId);
+    const detail = await getOrderDetail(db, saved.orderId, account.id);
     expect(detail?.returns.map((r) => r.returnEventId)).toEqual(["RMA-1"]);
     expect(detail?.displayStatus).toBe("PARTIALLY_RETURNED");
     const [stored] = await db

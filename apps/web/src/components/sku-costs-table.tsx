@@ -58,6 +58,9 @@ interface RowDraft {
 const selectClass =
   "h-touch rounded-lg border border-input bg-card px-2.5 text-body md:h-8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
+/** Shown when fetch rejects (offline, server down) so the form never stays on "Saving…". */
+export const NETWORK_ERROR = "Could not reach the server. Check your connection and try again.";
+
 export async function postSkuCost(payload: {
   sellerAccountId?: string;
   sku: string;
@@ -66,11 +69,16 @@ export async function postSkuCost(payload: {
   gstRate?: string | null;
   gstMode?: GstModeInput | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
-  const response = await fetch("/api/sku-costs", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  try {
+    response = await fetch("/api/sku-costs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return { ok: false, error: NETWORK_ERROR };
+  }
   const data = (await response.json().catch(() => null)) as { error?: string } | null;
   if (!response.ok) {
     return { ok: false, error: data?.error ?? `Request failed (${response.status})` };
@@ -82,11 +90,16 @@ async function postBulk(
   sellerAccountId: string,
   rows: BulkSkuCostRow[],
 ): Promise<{ ok: true; saved: number } | { ok: false; errors: string[] }> {
-  const response = await fetch("/api/sku-costs/bulk", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sellerAccountId, rows }),
-  });
+  let response: Response;
+  try {
+    response = await fetch("/api/sku-costs/bulk", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sellerAccountId, rows }),
+    });
+  } catch {
+    return { ok: false, errors: [NETWORK_ERROR] };
+  }
   const data = (await response.json().catch(() => null)) as {
     saved?: number;
     error?: string;

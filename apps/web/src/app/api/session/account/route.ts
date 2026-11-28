@@ -8,11 +8,15 @@ import {
 } from "@/server/auth";
 import { getDb } from "@/server/db";
 import { requireApiSession } from "@/server/session";
+import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Switches the active seller account stored in the signed session cookie. */
 export async function POST(request: Request) {
+  const rejected = rejectUnsafeJsonWrite(request);
+  if (rejected) return rejected;
+
   const session = await requireApiSession();
   const config = loadAuthConfig();
   if (!session || !config) {

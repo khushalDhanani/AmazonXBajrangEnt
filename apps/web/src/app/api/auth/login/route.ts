@@ -7,8 +7,12 @@ import {
   signSessionToken,
   verifyCredentials,
 } from "@/server/auth";
+import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 export async function POST(request: Request) {
+  const rejected = rejectUnsafeJsonWrite(request);
+  if (rejected) return rejected;
+
   const config = loadAuthConfig();
   if (!config) {
     return NextResponse.json(
