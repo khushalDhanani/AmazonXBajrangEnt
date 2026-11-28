@@ -1,11 +1,29 @@
-import { upsertSkuCost } from "@amazonxbaj/db";
+import { SkuCostInputError, upsertSkuCost } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { parseGstRateInput, parseInrInput } from "@/lib/finance-query";
 import { getDb } from "@/server/db";
+import { parseJsonBody } from "@/server/json-body";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
 import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 const MAX_SKU_LENGTH = 128;
+const SKU_MESSAGE = `SKU must be between 1 and ${MAX_SKU_LENGTH} characters`;
+const decimalOrNull = (message: string) => z.string(message).nullish();
+
+const bodySchema = z.object({
+  sku: z.string(SKU_MESSAGE).trim().min(1, SKU_MESSAGE).max(MAX_SKU_LENGTH, SKU_MESSAGE),
+  cogs: decimalOrNull("COGS and packaging must be decimal strings or null"),
+  packaging: decimalOrNull("COGS and packaging must be decimal strings or null"),
+  // Absent keeps the saved value; null clears it.
+  gstRate: z.string("GST % must be a decimal string or null").nullable().optional(),
+  gstMode: z
+    .enum(["inclusive", "exclusive"], "GST mode must be inclusive, exclusive or null")
+    .nullable()
+    .optional(),
+  // Validated against the session by resolveApiSellerAccount.
+  sellerAccountId: z.unknown().optional(),
+});
 
 export async function POST(request: Request) {
   const rejected = rejectUnsafeJsonWrite(request);
@@ -16,83 +34,33 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON request body" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(request, bodySchema);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.data;
 
-  if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    return NextResponse.json({ error: "Request body must be a JSON object" }, { status: 400 });
-  }
-
-  const record = body as Record<string, unknown>;
-  const rawSku = typeof record.sku === "string" ? record.sku.trim() : "";
-  if (!rawSku || rawSku.length > MAX_SKU_LENGTH) {
-    return NextResponse.json(
-      { error: `SKU must be between 1 and ${MAX_SKU_LENGTH} characters` },
-      { status: 400 },
-    );
-  }
-
-  const rawCogs = record.cogs === null || record.cogs === undefined ? null : String(record.cogs);
-  const rawPackaging =
-    record.packaging === null || record.packaging === undefined ? null : String(record.packaging);
-  if (
-    (record.cogs !== null && record.cogs !== undefined && typeof record.cogs !== "string") ||
-    (record.packaging !== null &&
-      record.packaging !== undefined &&
-      typeof record.packaging !== "string")
-  ) {
-    return NextResponse.json(
-      { error: "COGS and packaging must be decimal strings or null" },
-      { status: 400 },
-    );
-  }
-
-  const parsedCogs = parseInrInput(rawCogs, "COGS");
+  const parsedCogs = parseInrInput(body.cogs ?? null, "COGS");
   if (!parsedCogs.ok) {
     return NextResponse.json({ error: parsedCogs.error }, { status: 400 });
   }
-  const parsedPackaging = parseInrInput(rawPackaging, "Packaging cost");
+  const parsedPackaging = parseInrInput(body.packaging ?? null, "Packaging cost");
   if (!parsedPackaging.ok) {
     return NextResponse.json({ error: parsedPackaging.error }, { status: 400 });
   }
 
   // GST fields are optional: an absent key keeps the saved value (the SKU costs tab omits them).
   let gstRateBp: number | null | undefined;
-  if ("gstRate" in record) {
-    if (record.gstRate !== null && typeof record.gstRate !== "string") {
-      return NextResponse.json(
-        { error: "GST % must be a decimal string or null" },
-        { status: 400 },
-      );
-    }
-    const parsedGst = parseGstRateInput(record.gstRate);
+  if (body.gstRate !== undefined) {
+    const parsedGst = parseGstRateInput(body.gstRate);
     if (!parsedGst.ok) {
       return NextResponse.json({ error: parsedGst.error }, { status: 400 });
     }
     gstRateBp = parsedGst.bp;
   }
-  let gstMode: "inclusive" | "exclusive" | null | undefined;
-  if ("gstMode" in record) {
-    if (
-      record.gstMode !== null &&
-      record.gstMode !== "inclusive" &&
-      record.gstMode !== "exclusive"
-    ) {
-      return NextResponse.json(
-        { error: "GST mode must be inclusive, exclusive or null" },
-        { status: 400 },
-      );
-    }
-    gstMode = record.gstMode;
-  }
+  const gstMode = body.gstMode;
 
   const db = getDb();
   try {
-    const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
+    const account = await resolveApiSellerAccount(db, session, body.sellerAccountId);
     if (!account.ok) {
       return NextResponse.json({ error: account.error }, { status: account.status });
     }
@@ -100,7 +68,7 @@ export async function POST(request: Request) {
       db,
       {
         sellerAccountId: account.sellerAccountId,
-        sku: rawSku,
+        sku: body.sku,
         cogsMinor: parsedCogs.minor,
         packagingMinor: parsedPackaging.minor,
         gstRateBp,
@@ -121,14 +89,9 @@ export async function POST(request: Request) {
       updatedAt: saved.updatedAt.toISOString(),
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Failed to save SKU cost";
-    const isClientError =
-      message === "Seller account not found" ||
-      message === "No seller account exists yet" ||
-      message.startsWith("SKU not found in Amazon data");
-    return NextResponse.json(
-      { error: isClientError ? message : "Could not save SKU cost" },
-      { status: isClientError ? 400 : 500 },
-    );
+    if (error instanceof SkuCostInputError) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+    return NextResponse.json({ error: "Could not save SKU cost" }, { status: 500 });
   }
 }

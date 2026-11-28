@@ -51,6 +51,26 @@ describe("POST /api/sku-costs", () => {
     testDb = null;
   });
 
+  it("rejects non-JSON and cross-origin writes before reading the body", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    await ensureSellerAccount(testDb.db, "My store");
+    const body = JSON.stringify({ sku: "KURTI-RD-L", cogs: "100", packaging: "5" });
+    const post = (headers: Record<string, string>) =>
+      POST(new Request("http://localhost/api/sku-costs", { method: "POST", headers, body }));
+    expect((await post({ "content-type": "text/plain", origin: "http://localhost" })).status).toBe(
+      415,
+    );
+    expect(
+      (await post({ "content-type": "application/json", origin: "https://evil.example" })).status,
+    ).toBe(403);
+    expect((await post({ "content-type": "application/json" })).status).toBe(403);
+    // zod rejects a body of the wrong shape with the first problem's message.
+    expect(((await (await POST(jsonRequest({ sku: 5 }))).json()) as { error: string }).error).toBe(
+      "SKU must be between 1 and 128 characters",
+    );
+    expect((await POST(jsonRequest({ sku: "KURTI-RD-L", gstMode: "both" }))).status).toBe(400);
+  });
+
   it("saves COGS and packaging as exact integer paise and preserves null vs zero", async () => {
     if (!testDb) throw new Error("missing testDb");
     const account = await ensureSellerAccount(testDb.db, "My store");

@@ -242,6 +242,14 @@ export interface UpsertSkuCostInput {
   currency?: string;
 }
 
+/** A SKU cost save was rejected because of its input (not a server failure). */
+export class SkuCostInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SkuCostInputError";
+  }
+}
+
 const SUPPORTED_COST_CURRENCIES = new Set(["INR"]);
 
 /**
@@ -256,20 +264,20 @@ export async function upsertSkuCost(
 ): Promise<typeof skuCosts.$inferSelect> {
   const sku = input.sku.trim();
   if (!sku) {
-    throw new Error("SKU must not be empty");
+    throw new SkuCostInputError("SKU must not be empty");
   }
   if (input.cogsMinor != null && input.cogsMinor < 0n) {
-    throw new Error("COGS must be zero or positive");
+    throw new SkuCostInputError("COGS must be zero or positive");
   }
   if (input.packagingMinor != null && input.packagingMinor < 0n) {
-    throw new Error("Packaging cost must be zero or positive");
+    throw new SkuCostInputError("Packaging cost must be zero or positive");
   }
   if (
     input.gstRateBp !== undefined &&
     input.gstRateBp !== null &&
     (!Number.isInteger(input.gstRateBp) || input.gstRateBp < 0 || input.gstRateBp > 10000)
   ) {
-    throw new Error("GST % must be between 0 and 100");
+    throw new SkuCostInputError("GST % must be between 0 and 100");
   }
   if (
     input.gstMode !== undefined &&
@@ -277,7 +285,7 @@ export async function upsertSkuCost(
     input.gstMode !== "inclusive" &&
     input.gstMode !== "exclusive"
   ) {
-    throw new Error("GST mode must be inclusive or exclusive");
+    throw new SkuCostInputError("GST mode must be inclusive or exclusive");
   }
   // Only fields that were given are written, so a partial save never clears other inputs.
   const fields = {
@@ -289,7 +297,7 @@ export async function upsertSkuCost(
 
   const currency = (input.currency ?? "INR").trim().toUpperCase();
   if (!SUPPORTED_COST_CURRENCIES.has(currency)) {
-    throw new Error(`Unsupported currency: ${currency}`);
+    throw new SkuCostInputError(`Unsupported currency: ${currency}`);
   }
 
   let sellerAccountId = input.sellerAccountId?.trim();
@@ -300,7 +308,7 @@ export async function upsertSkuCost(
       .where(eq(sellerAccounts.id, sellerAccountId))
       .limit(1);
     if (!account) {
-      throw new Error("Seller account not found");
+      throw new SkuCostInputError("Seller account not found");
     }
   } else {
     const [first] = await db
@@ -309,12 +317,12 @@ export async function upsertSkuCost(
       .orderBy(asc(sellerAccounts.createdAt))
       .limit(1);
     if (!first) {
-      throw new Error("No seller account exists yet");
+      throw new SkuCostInputError("No seller account exists yet");
     }
     sellerAccountId = first.id;
   }
   if (options.requireAmazonSku && !(await listKnownSkus(db, sellerAccountId)).has(sku)) {
-    throw new Error(`SKU not found in Amazon data: ${sku}`);
+    throw new SkuCostInputError(`SKU not found in Amazon data: ${sku}`);
   }
 
   const accountId = sellerAccountId;
@@ -387,17 +395,17 @@ export async function bulkUpsertSkuCosts(
   sellerAccountId: string,
   rows: readonly Omit<UpsertSkuCostInput, "sellerAccountId">[],
 ): Promise<number> {
-  if (rows.length === 0) throw new Error("No rows to save");
+  if (rows.length === 0) throw new SkuCostInputError("No rows to save");
   const skus = rows.map((row) => row.sku.trim());
   const duplicates = [...new Set(skus.filter((sku, i) => skus.indexOf(sku) !== i))];
   if (duplicates.length > 0) {
-    throw new Error(`Duplicate SKUs in one save: ${duplicates.join(", ")}`);
+    throw new SkuCostInputError(`Duplicate SKUs in one save: ${duplicates.join(", ")}`);
   }
   await db.transaction(async (tx) => {
     const known = await listKnownSkus(tx, sellerAccountId);
     const unknown = skus.filter((sku) => !known.has(sku));
     if (unknown.length > 0) {
-      throw new Error(`SKUs not found in Amazon data: ${unknown.join(", ")}`);
+      throw new SkuCostInputError(`SKUs not found in Amazon data: ${unknown.join(", ")}`);
     }
     for (const row of rows) {
       await upsertSkuCost(tx, { ...row, sellerAccountId });

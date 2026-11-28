@@ -100,6 +100,7 @@ export {
 export {
   bulkUpsertSkuCosts,
   getSkuCostMapForAccount,
+  SkuCostInputError,
   listSkuCatalog,
   upsertSkuCost,
   type ListingsSyncInfo,

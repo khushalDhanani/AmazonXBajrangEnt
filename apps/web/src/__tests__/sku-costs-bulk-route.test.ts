@@ -51,6 +51,25 @@ describe("POST /api/sku-costs/bulk (synthetic test fixtures)", () => {
     testDb = null;
   });
 
+  it("rejects non-JSON and cross-origin writes before reading the body", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    await ensureSellerAccount(testDb.db, "My store");
+    const body = JSON.stringify({ rows: [{ sku: "KURTI-RD-L", cogs: "100" }] });
+    const post = (headers: Record<string, string>) =>
+      POST(new Request("http://localhost/api/sku-costs/bulk", { method: "POST", headers, body }));
+    expect((await post({ "content-type": "text/plain", origin: "http://localhost" })).status).toBe(
+      415,
+    );
+    expect(
+      (await post({ "content-type": "application/json", origin: "https://evil.example" })).status,
+    ).toBe(403);
+    expect((await post({ "content-type": "application/json" })).status).toBe(403);
+    // zod rejects a body of the wrong shape with the first problem's message.
+    expect(
+      ((await (await POST(jsonRequest({ rows: [] }))).json()) as { error: string }).error,
+    ).toBe("rows must be an array of 1 to 2000 items");
+  });
+
   it("saves known SKUs as exact paise and basis points, leaving blank fields unchanged", async () => {
     if (!testDb) throw new Error("missing testDb");
     const account = await ensureSellerAccount(testDb.db, "My store");
