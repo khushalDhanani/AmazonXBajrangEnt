@@ -19,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { PROFIT_UNAVAILABLE_LABELS } from "@/lib/finance-query";
 import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
 import { getDb } from "@/server/db";
 
@@ -397,7 +398,7 @@ export default async function OrderDetailPage({
                     ),
                   ],
                   [
-                    "COGS + Packaging",
+                    "COGS + Packaging (your SKU costs)",
                     finance.costAndProfit.totalCostMinor !== null ? (
                       formatStoredAmount(
                         finance.costAndProfit.totalCostMinor,
@@ -416,11 +417,13 @@ export default async function OrderDetailPage({
                     ),
                   ],
                   [
-                    "Net profit",
-                    formatStoredAmount(
-                      finance.costAndProfit.netProfitMinor,
-                      finance.costAndProfit.currency,
-                    ),
+                    "Net profit (derived)",
+                    finance.costAndProfit.profitUnavailableReason === null
+                      ? formatStoredAmount(
+                          finance.costAndProfit.netProfitMinor,
+                          finance.costAndProfit.currency,
+                        )
+                      : PROFIT_UNAVAILABLE_LABELS[finance.costAndProfit.profitUnavailableReason],
                   ],
                 ]}
               />

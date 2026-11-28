@@ -26,7 +26,8 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
     await expect(page.getByText("No orders synced yet", { exact: true })).toBeVisible();
     const metrics = page.getByRole("region", { name: "Finance metrics" });
-    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(3);
+    // Net settlement, Deferred, Amazon fees and Net profit.
+    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(4);
     await expect(metrics.getByText("0", { exact: true })).toBeVisible();
   });
 });

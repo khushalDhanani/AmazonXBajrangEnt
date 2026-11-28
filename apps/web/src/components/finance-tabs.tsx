@@ -17,7 +17,7 @@ export function FinanceTabs({
     <Tabs defaultValue={initialTab} className="gap-3">
       <TabsList>
         <TabsTrigger value="orders" className="h-touch px-3 md:h-7">
-          Orders and profit
+          Orders and finance
         </TabsTrigger>
         <TabsTrigger value="costs" className="h-touch px-3 md:h-7">
           SKU costs

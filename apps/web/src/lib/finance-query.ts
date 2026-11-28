@@ -1,4 +1,8 @@
-import type { FinanceFilterStatus, FinanceOrdersQuery } from "@amazonxbaj/db";
+import type {
+  FinanceFilterStatus,
+  FinanceOrdersQuery,
+  ProfitUnavailableReason,
+} from "@amazonxbaj/db";
 import { DEFAULT_PAGE_SIZE, istDayStart, PAGE_SIZES } from "@/lib/orders-query";
 export { formatPaiseInput, parseInrInput, type ParsedInrInput } from "@/lib/inr-input";
 
@@ -11,6 +15,16 @@ export const FINANCE_FILTER_STATUSES: readonly FinanceFilterStatus[] = [
   "pending",
   "missing_costs",
 ];
+
+/** Shown instead of a net profit amount, so missing or unreleased data never reads as zero. */
+export const PROFIT_UNAVAILABLE_LABELS: Record<ProfitUnavailableReason, string> = {
+  missing_costs: "Missing SKU cost",
+  missing_item_data: "Missing item SKU or quantity",
+  pending: "Pending finances",
+  deferred: "Deferred, not yet released",
+  finance_unavailable: "Not available",
+  not_applicable: "Not applicable",
+};
 
 const MAX_SEARCH_LENGTH = 100;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;

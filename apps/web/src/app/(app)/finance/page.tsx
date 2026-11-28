@@ -5,7 +5,15 @@ import {
   type FinanceFilterStatus,
   type FinanceOrderRow,
 } from "@amazonxbaj/db";
-import { AlertCircle, Clock, IndianRupee, ReceiptIndianRupee, Search, Wallet } from "lucide-react";
+import {
+  AlertCircle,
+  Clock,
+  Hourglass,
+  IndianRupee,
+  ReceiptIndianRupee,
+  Search,
+  Wallet,
+} from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
@@ -42,6 +50,7 @@ import {
   formatPaiseInput,
   hasActiveFinanceFilters,
   parseFinancePageState,
+  PROFIT_UNAVAILABLE_LABELS,
   toFinanceOrdersQuery,
   type FinancePageState,
 } from "@/lib/finance-query";
@@ -53,7 +62,7 @@ export const metadata: Metadata = { title: "Finance · Amazon India Seller Dashb
 
 const FINANCE_STATUS_LABELS: Record<FinanceFilterStatus, string> = {
   all: "All orders",
-  settled: "Settled / Deferred",
+  settled: "Posted / Deferred",
   pending: "Pending finances",
   missing_costs: "Missing SKU costs",
 };
@@ -245,16 +254,16 @@ export default async function FinancePage({
   }));
 
   const netProfitDescription =
-    aggregates.settledOrdersCount === 0
+    aggregates.postedOrdersCount === 0
       ? "No orders with posted finances yet"
-      : aggregates.settledMissingCostsCount > 0
-        ? `Missing SKU costs for ${aggregates.settledMissingCostsCount} settled order(s)`
-        : `Across ${aggregates.settledOrdersCount} settled order(s)`;
+      : aggregates.postedMissingProfitCount > 0
+        ? `Missing SKU costs for ${aggregates.postedMissingProfitCount} posted order(s)`
+        : `Posted settlement minus your SKU costs, ${aggregates.postedOrdersCount} order(s)`;
 
   const netSettlementDescription =
-    aggregates.settledOrdersCount === 0
-      ? "Finances data can lag up to 48 hours"
-      : `${aggregates.settledOrdersCount} settled; ${aggregates.pendingOrdersCount} pending`;
+    aggregates.postedOrdersCount === 0
+      ? "No posted orders yet; Finances data can lag up to 48 hours"
+      : `Amazon, posted transactions only, ${aggregates.postedOrdersCount} order(s)`;
 
   const ordersContent = (
     <>
@@ -286,15 +295,26 @@ export default async function FinancePage({
           }
         />
       ) : (
-        <section aria-label="Orders and profit" className="space-y-3">
+        <section aria-label="Orders and finance" className="space-y-3">
           <Table containerClassName="max-h-[calc(100svh-18rem)] min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
             <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead colSpan={4} className="bg-card">
+                  Order (Amazon Orders API)
+                </TableHead>
+                <TableHead colSpan={7} className="border-l bg-card">
+                  Amazon Finances API transactions
+                </TableHead>
+                <TableHead colSpan={4} className="border-l bg-card">
+                  Your SKU costs and derived profit (not Amazon data)
+                </TableHead>
+              </TableRow>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="sticky top-0 z-10 bg-card">Order ID</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card">Purchase date</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card">Order status</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card">Finance</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">
+                <TableHead className="sticky top-0 z-10 border-l bg-card text-right">
                   Product charges
                 </TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Tax</TableHead>
@@ -307,9 +327,11 @@ export default async function FinancePage({
                 <TableHead className="sticky top-0 z-10 bg-card text-right">
                   Net settlement
                 </TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">
-                  COGS + Packaging
+                <TableHead className="sticky top-0 z-10 border-l bg-card text-right">
+                  COGS
                 </TableHead>
+                <TableHead className="sticky top-0 z-10 bg-card text-right">Packaging</TableHead>
+                <TableHead className="sticky top-0 z-10 bg-card text-right">Total cost</TableHead>
                 <TableHead className="sticky top-0 z-10 bg-card text-right">Net profit</TableHead>
               </TableRow>
             </TableHeader>
@@ -335,7 +357,7 @@ export default async function FinancePage({
                   <TableCell>
                     <FinanceStatusBadge status={row.finance.status} />
                   </TableCell>
-                  <TableCell className="text-right">
+                  <TableCell className="border-l text-right">
                     {formatStoredAmount(row.finance.productChargesMinor, row.finance.currency)}
                   </TableCell>
                   <TableCell className="text-right">
@@ -355,6 +377,23 @@ export default async function FinancePage({
                   </TableCell>
                   <TableCell className="text-right font-medium">
                     {formatStoredAmount(row.finance.netSettlementMinor, row.finance.currency)}
+                    {row.finance.status === "deferred" ? (
+                      <span className="block text-caption font-normal text-muted-foreground">
+                        Not yet released
+                      </span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="border-l text-right">
+                    {formatStoredAmount(
+                      row.costAndProfit.totalCogsMinor,
+                      row.costAndProfit.currency,
+                    )}
+                  </TableCell>
+                  <TableCell className="text-right">
+                    {formatStoredAmount(
+                      row.costAndProfit.totalPackagingMinor,
+                      row.costAndProfit.currency,
+                    )}
                   </TableCell>
                   <TableCell className="text-right">
                     {formatStoredAmount(
@@ -363,9 +402,15 @@ export default async function FinancePage({
                     )}
                   </TableCell>
                   <TableCell className="text-right font-semibold">
-                    {formatStoredAmount(
-                      row.costAndProfit.netProfitMinor,
-                      row.costAndProfit.currency,
+                    {row.costAndProfit.profitUnavailableReason === null ? (
+                      formatStoredAmount(
+                        row.costAndProfit.netProfitMinor,
+                        row.costAndProfit.currency,
+                      )
+                    ) : (
+                      <span className="font-normal text-muted-foreground">
+                        {PROFIT_UNAVAILABLE_LABELS[row.costAndProfit.profitUnavailableReason]}
+                      </span>
                     )}
                   </TableCell>
                 </TableRow>
@@ -390,13 +435,17 @@ export default async function FinancePage({
             </CardTitle>
             <CardDescription>
               Amazon breakdown types not yet mapped to a category appear under &ldquo;Other /
-              unclassified&rdquo; and remain included in Net settlement.
+              unclassified&rdquo; and remain included in each order&rsquo;s net amount (posted and
+              deferred orders).
             </CardDescription>
           </CardHeader>
           <CardContent>
             <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               {aggregates.unclassifiedTotals.map((item) => (
-                <div key={item.breakdownType} className="rounded-lg border bg-muted/40 px-3 py-2">
+                <div
+                  key={`${item.currency}-${item.breakdownType}`}
+                  className="rounded-lg border bg-muted/40 px-3 py-2"
+                >
                   <dt className="font-mono text-caption text-muted-foreground">
                     {item.breakdownType}
                   </dt>
@@ -443,7 +492,7 @@ export default async function FinancePage({
 
       <section
         aria-label="Finance metrics"
-        className="grid gap-gutter sm:grid-cols-2 xl:grid-cols-4"
+        className="grid gap-gutter sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
       >
         <StatCard
           label="Net settlement"
@@ -452,12 +501,22 @@ export default async function FinancePage({
           icon={Wallet}
         />
         <StatCard
+          label="Deferred"
+          value={formatStoredAmount(aggregates.deferredNetMinor, aggregates.deferredCurrency)}
+          description={
+            aggregates.deferredOrdersCount > 0
+              ? `Amazon, not yet released, ${aggregates.deferredOrdersCount} order(s)`
+              : "No deferred orders"
+          }
+          icon={Hourglass}
+        />
+        <StatCard
           label="Amazon fees"
           value={formatStoredAmount(aggregates.amazonFeesMinor, aggregates.currency)}
           description={
-            aggregates.settledOrdersCount > 0
-              ? `Across ${aggregates.settledOrdersCount} settled order(s)`
-              : "No settled orders yet"
+            aggregates.postedOrdersCount > 0
+              ? `Posted transactions, ${aggregates.postedOrdersCount} order(s)`
+              : "No posted orders yet"
           }
           icon={ReceiptIndianRupee}
         />

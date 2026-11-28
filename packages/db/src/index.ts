@@ -67,6 +67,7 @@ export {
   type OrderFinanceDetail,
   type OrderFinanceStatus,
   type OrderFinanceSummary,
+  type ProfitUnavailableReason,
   type SkuCostLookup,
 } from "./finance-summary.ts";
 export {

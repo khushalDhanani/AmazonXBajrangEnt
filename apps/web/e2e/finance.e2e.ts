@@ -8,24 +8,35 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
 
     const metrics = page.getByRole("region", { name: "Finance metrics" });
-    // 649.48 + 783.76 - 56.64 = 1376.60
+    // All synthetic finance fixtures are DEFERRED: 649.48 + 783.76 - 56.64 = 1376.60 is shown as
+    // deferred, never as posted settlement, fees or profit.
+    await expect(metrics).toContainText("Deferred");
     await expect(metrics).toContainText("₹1,376.60");
-    // -145.14 - 56.64 - 56.64 = -258.42
-    await expect(metrics).toContainText("-₹258.42");
-    // Net profit is Not available until SKU costs are entered.
+    await expect(metrics).toContainText("Amazon, not yet released, 3 order(s)");
+    await expect(metrics).toContainText("No posted orders yet");
+    await expect(metrics).not.toContainText("-₹258.42");
     await expect(metrics).toContainText("Not available");
     // 12 orders - 2 cancelled - 3 settled = 7 pending.
     await expect(metrics.getByText("7", { exact: true })).toBeVisible();
 
-    const table = page.getByRole("region", { name: "Orders and profit" });
+    const table = page.getByRole("region", { name: "Orders and finance" });
     await expect(table.getByRole("columnheader", { name: "Promotions" })).toBeVisible();
+    await expect(
+      table.getByRole("columnheader", { name: "Amazon Finances API transactions" }),
+    ).toBeVisible();
+    await expect(
+      table.getByRole("columnheader", {
+        name: "Your SKU costs and derived profit (not Amazon data)",
+      }),
+    ).toBeVisible();
 
     const rowPartial = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
     await expect(rowPartial).toContainText("Deferred");
     await expect(rowPartial).toContainText("₹719.49");
     await expect(rowPartial).toContainText("-₹5.00");
     await expect(rowPartial).toContainText("₹783.76");
-    await expect(rowPartial).toContainText("Not available");
+    await expect(rowPartial).toContainText("Not yet released");
+    await expect(rowPartial).toContainText("Missing SKU cost");
 
     const rowCancelled = page.getByRole("row").filter({ hasText: "408-1000004-4444444" });
     await expect(rowCancelled).toContainText("Not applicable");
@@ -54,7 +65,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(main).toContainText("No financial transactions posted yet");
   });
 
-  test("entering SKU costs validates inputs, persists across reload, and updates Net profit", async ({
+  test("entering SKU costs validates inputs, persists across reload, and shows costs separately from deferred finances", async ({
     page,
   }) => {
     await page.goto("/finance?tab=costs");
@@ -73,7 +84,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // STOLE-BG-OS (qty 2): 150 + 20 = 340.00
     // KURTI-RD-L (qty 2): 300 + 25 = 650.00
     // SAREE-SLK-MR (qty 1): 800 + 50 = 850.00
-    // Total settlement = 1376.60, total cost = 1840.00 -> net profit = -463.40
+    // Total cost = 1840.00, but the finances are deferred, so no net profit is derived.
     const entries: [string, string, string][] = [
       ["STOLE-BG-OS", "150", "20"],
       ["KURTI-RD-L", "300", "25"],
@@ -93,11 +104,15 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
 
     await page.reload();
     const metrics = page.getByRole("region", { name: "Finance metrics" });
-    await expect(metrics).toContainText("-₹463.40");
+    await expect(metrics).not.toContainText("-₹463.40");
 
-    await page.getByRole("tab", { name: "Orders and profit" }).click();
+    await page.getByRole("tab", { name: "Orders and finance" }).click();
     const row2 = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
+    // COGS 2 × 300 = 600.00, packaging 2 × 25 = 50.00, total 650.00.
+    await expect(row2).toContainText("₹600.00");
+    await expect(row2).toContainText("₹50.00");
     await expect(row2).toContainText("₹650.00");
-    await expect(row2).toContainText("₹133.76");
+    await expect(row2).toContainText("Deferred, not yet released");
+    await expect(row2).not.toContainText("₹133.76");
   });
 });

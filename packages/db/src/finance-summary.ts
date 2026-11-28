@@ -36,12 +36,28 @@ export interface OrderFinanceSummary {
   otherLines: NamedBreakdownAmount[];
 }
 
+/**
+ * Why `netProfitMinor` is null: a SKU cost is missing, an order item has no SKU or quantity,
+ * Finances transactions are pending (none synced) or deferred (not yet released), the
+ * transactions could not be summarised in one currency, or the order is cancelled with no
+ * transactions.
+ */
+export type ProfitUnavailableReason =
+  | "missing_costs"
+  | "missing_item_data"
+  | "pending"
+  | "deferred"
+  | "finance_unavailable"
+  | "not_applicable";
+
+/** Seller-entered SKU costs (not Amazon data) applied to one order, and the derived profit. */
 export interface OrderCostAndProfit {
   currency: string | null;
   totalCogsMinor: bigint | null;
   totalPackagingMinor: bigint | null;
   totalCostMinor: bigint | null;
   netProfitMinor: bigint | null;
+  profitUnavailableReason: ProfitUnavailableReason | null;
   missingCostSkus: string[];
 }
 
@@ -252,9 +268,11 @@ export function summarizeTransactionBreakdowns(
 }
 
 /**
- * Computes conservative COGS + packaging (`orderedQty * (cogsMinor + packagingMinor)`) and net
- * profit (`netSettlementMinor - totalCostMinor`). Returns null money fields whenever any SKU on
- * the order has null COGS or packaging, or when transactions are still pending.
+ * Computes COGS + packaging per order item (`quantityOrdered * (cogsMinor + packagingMinor)`,
+ * summed over every item line) and net profit (`netSettlementMinor - totalCostMinor`). Cost
+ * fields are null whenever any item has no SKU, no quantity or no complete SKU cost. Net profit
+ * is computed only for posted (non-deferred) transactions; otherwise it is null and
+ * `profitUnavailableReason` says why.
  */
 export function computeOrderCostAndProfit(
   items: readonly OrderCostItemInput[],
@@ -299,6 +317,7 @@ export function computeOrderCostAndProfit(
       totalPackagingMinor: null,
       totalCostMinor: null,
       netProfitMinor: null,
+      profitUnavailableReason: missingCostSkus.length > 0 ? "missing_costs" : "missing_item_data",
       missingCostSkus,
     };
   }
@@ -308,13 +327,15 @@ export function computeOrderCostAndProfit(
     targetCurrency ??
     (items[0]?.sku ? (skuCostMap.get(items[0].sku.trim())?.currency ?? "INR") : "INR");
 
-  if (financeSummary.status === "pending" || financeSummary.netSettlementMinor === null) {
+  if (financeSummary.status !== "posted" || financeSummary.netSettlementMinor === null) {
     return {
       currency: costCurrency,
       totalCogsMinor: totalCogs,
       totalPackagingMinor: totalPackaging,
       totalCostMinor,
       netProfitMinor: null,
+      profitUnavailableReason:
+        financeSummary.status === "posted" ? "finance_unavailable" : financeSummary.status,
       missingCostSkus,
     };
   }
@@ -325,6 +346,7 @@ export function computeOrderCostAndProfit(
     totalPackagingMinor: totalPackaging,
     totalCostMinor,
     netProfitMinor: financeSummary.netSettlementMinor - totalCostMinor,
+    profitUnavailableReason: null,
     missingCostSkus,
   };
 }
@@ -438,11 +460,18 @@ export interface FinanceOrderRow {
   costAndProfit: OrderCostAndProfit;
 }
 
+/**
+ * Totals over the filtered orders. Money totals and net profit cover posted orders only; deferred
+ * orders (funds not yet released) are totalled separately in `deferredNetMinor`.
+ */
 export interface FinanceOrdersAggregates {
   totalMatchingOrders: number;
-  settledOrdersCount: number;
+  postedOrdersCount: number;
+  deferredOrdersCount: number;
   pendingOrdersCount: number;
-  settledMissingCostsCount: number;
+  postedMissingProfitCount: number;
+  deferredCurrency: string | null;
+  deferredNetMinor: bigint | null;
   currency: string | null;
   productChargesMinor: bigint | null;
   taxMinor: bigint | null;
@@ -517,9 +546,12 @@ export async function listFinanceOrders(
       total: 0,
       aggregates: {
         totalMatchingOrders: 0,
-        settledOrdersCount: 0,
+        postedOrdersCount: 0,
+        deferredOrdersCount: 0,
         pendingOrdersCount: 0,
-        settledMissingCostsCount: 0,
+        postedMissingProfitCount: 0,
+        deferredCurrency: null,
+        deferredNetMinor: null,
         currency: null,
         productChargesMinor: null,
         taxMinor: null,
@@ -629,6 +661,7 @@ export async function listFinanceOrders(
             totalPackagingMinor: null,
             totalCostMinor: null,
             netProfitMinor: null,
+            profitUnavailableReason: "not_applicable" as const,
             missingCostSkus: [],
           }
         : computeOrderCostAndProfit(items, costMap, finance);
@@ -655,9 +688,13 @@ export async function listFinanceOrders(
     }
   });
 
-  let settledOrdersCount = 0;
+  let postedOrdersCount = 0;
+  let deferredOrdersCount = 0;
   let pendingOrdersCount = 0;
-  let settledMissingCostsCount = 0;
+  let postedMissingProfitCount = 0;
+  let deferredNetMinor = 0n;
+  let deferredCurrency: string | null = null;
+  let deferredUnsummable = false;
   let productChargesMinor = 0n;
   let taxMinor = 0n;
   let tcsMinor = 0n;
@@ -668,7 +705,18 @@ export async function listFinanceOrders(
   let netProfitMinor = 0n;
   let mixedCurrency = false;
   let aggCurrency: string | null = null;
-  const unclassifiedMap = new Map<string, bigint>();
+  // Keyed by currency and breakdown type so posted and deferred unmapped lines both stay visible.
+  const unclassifiedMap = new Map<string, NamedBreakdownAmount>();
+  const addUnclassified = (lines: readonly NamedBreakdownAmount[]) => {
+    for (const line of lines) {
+      const key = `${line.currency}\0${line.breakdownType}`;
+      const existing = unclassifiedMap.get(key);
+      unclassifiedMap.set(key, {
+        ...line,
+        amountMinor: (existing?.amountMinor ?? 0n) + line.amountMinor,
+      });
+    }
+  };
 
   for (const row of filtered) {
     if (row.finance.status === "not_applicable") {
@@ -678,8 +726,23 @@ export async function listFinanceOrders(
       pendingOrdersCount += 1;
       continue;
     }
+    addUnclassified(row.finance.otherLines);
+    if (row.finance.status === "deferred") {
+      deferredOrdersCount += 1;
+      if (
+        row.finance.currency === null ||
+        row.finance.netSettlementMinor === null ||
+        (deferredCurrency !== null && deferredCurrency !== row.finance.currency)
+      ) {
+        deferredUnsummable = true;
+      } else {
+        deferredCurrency = row.finance.currency;
+        deferredNetMinor += row.finance.netSettlementMinor;
+      }
+      continue;
+    }
 
-    settledOrdersCount += 1;
+    postedOrdersCount += 1;
     if (row.finance.currency === null || row.finance.netSettlementMinor === null) {
       mixedCurrency = true;
       continue;
@@ -698,28 +761,29 @@ export async function listFinanceOrders(
     otherChargesMinor += row.finance.otherChargesMinor ?? 0n;
     netSettlementMinor += row.finance.netSettlementMinor;
 
-    for (const other of row.finance.otherLines) {
-      addToMap(unclassifiedMap, other.breakdownType, other.amountMinor);
-    }
-
     if (row.costAndProfit.netProfitMinor === null) {
-      settledMissingCostsCount += 1;
+      postedMissingProfitCount += 1;
     } else {
       netProfitMinor += row.costAndProfit.netProfitMinor;
     }
   }
 
-  const resolvedCurrency = settledOrdersCount > 0 && !mixedCurrency ? aggCurrency : null;
-  const allSettledPriced = resolvedCurrency !== null && settledMissingCostsCount === 0;
+  const resolvedCurrency = postedOrdersCount > 0 && !mixedCurrency ? aggCurrency : null;
+  const allPostedPriced = resolvedCurrency !== null && postedMissingProfitCount === 0;
+  const resolvedDeferredCurrency =
+    deferredOrdersCount > 0 && !deferredUnsummable ? deferredCurrency : null;
 
   return {
     rows: filtered.slice(offset, offset + query.limit),
     total: filtered.length,
     aggregates: {
       totalMatchingOrders: filtered.length,
-      settledOrdersCount,
+      postedOrdersCount,
+      deferredOrdersCount,
       pendingOrdersCount,
-      settledMissingCostsCount,
+      postedMissingProfitCount,
+      deferredCurrency: resolvedDeferredCurrency,
+      deferredNetMinor: resolvedDeferredCurrency !== null ? deferredNetMinor : null,
       currency: resolvedCurrency,
       productChargesMinor: resolvedCurrency !== null ? productChargesMinor : null,
       taxMinor: resolvedCurrency !== null ? taxMinor : null,
@@ -728,9 +792,11 @@ export async function listFinanceOrders(
       promoRebatesMinor: resolvedCurrency !== null ? promoRebatesMinor : null,
       otherChargesMinor: resolvedCurrency !== null ? otherChargesMinor : null,
       netSettlementMinor: resolvedCurrency !== null ? netSettlementMinor : null,
-      netProfitMinor: allSettledPriced ? netProfitMinor : null,
-      unclassifiedTotals:
-        resolvedCurrency !== null ? mapToNamedAmounts(unclassifiedMap, resolvedCurrency) : [],
+      netProfitMinor: allPostedPriced ? netProfitMinor : null,
+      unclassifiedTotals: [...unclassifiedMap.values()].sort(
+        (a, b) =>
+          a.breakdownType.localeCompare(b.breakdownType) || a.currency.localeCompare(b.currency),
+      ),
     },
   };
 }
