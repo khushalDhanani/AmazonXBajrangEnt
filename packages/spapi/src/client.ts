@@ -587,7 +587,7 @@ export class SpApiClient {
   ): SearchOrdersResponse {
     const parsed = searchOrdersResponseSchema.safeParse(raw);
     if (parsed.success) {
-      return parsed.data;
+      return requestId ? { ...parsed.data, requestId } : parsed.data;
     }
 
     if (this.strictSchema) {
@@ -605,6 +605,9 @@ export class SpApiClient {
       },
       "SearchOrdersResponse failed schema validation; returning raw body",
     );
+    if (requestId && typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      return { ...(raw as SearchOrdersResponse), requestId };
+    }
     return raw as SearchOrdersResponse;
   }
 

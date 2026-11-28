@@ -309,10 +309,11 @@ export async function getOrderDetail(
     .where(
       and(
         eq(rawPayloads.sellerAccountId, order.sellerAccountId),
+        eq(rawPayloads.source, "orders_v2026_01_01"),
         eq(rawPayloads.externalId, order.amazonOrderId),
       ),
     )
-    .orderBy(desc(rawPayloads.fetchedAt))
+    .orderBy(desc(rawPayloads.fetchedAt), desc(rawPayloads.updatedAt), desc(rawPayloads.id))
     .limit(1);
 
   return {

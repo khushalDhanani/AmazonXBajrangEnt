@@ -118,4 +118,5 @@ export interface SearchOrdersPagination {
 export interface SearchOrdersResponse {
   orders: Order[];
   pagination?: SearchOrdersPagination;
+  requestId?: string;
 }

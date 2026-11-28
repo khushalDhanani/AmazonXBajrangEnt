@@ -181,11 +181,17 @@ function splitOverflowingWindow(
   ];
 }
 
-async function persistOrder(db: Database, accountId: string, order: Order): Promise<boolean> {
+async function persistOrder(
+  db: Database,
+  accountId: string,
+  order: Order,
+  requestId?: string | null,
+): Promise<boolean> {
   await saveRawPayload(db, {
     sellerAccountId: accountId,
     source: ORDERS_RAW_PAYLOAD_SOURCE,
     externalId: order.orderId,
+    requestId: requestId ?? null,
     payload: order,
   });
   const saved = await saveOrder(db, accountId, order);
@@ -364,7 +370,7 @@ export async function syncAccountOrders(
           }
 
           try {
-            const saved = await persistOrder(db, accountId, order);
+            const saved = await persistOrder(db, accountId, order, page.requestId);
             if (saved) {
               result.ordersSaved += 1;
             }

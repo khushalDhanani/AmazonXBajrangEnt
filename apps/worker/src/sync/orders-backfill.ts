@@ -227,7 +227,7 @@ export async function runBackfill(
   };
   const savedOrderIds: string[] = [];
 
-  const saveOne = async (order: Order): Promise<void> => {
+  const saveOne = async (order: Order, requestId?: string | null): Promise<void> => {
     result.orders.found += 1;
     try {
       const existed = await orderExists(db, accountId, order.orderId);
@@ -235,6 +235,7 @@ export async function runBackfill(
         sellerAccountId: accountId,
         source: ORDERS_RAW_PAYLOAD_SOURCE,
         externalId: order.orderId,
+        requestId: requestId ?? null,
         payload: order,
       });
       const saved = await saveOrder(db, accountId, order);
@@ -275,7 +276,7 @@ export async function runBackfill(
             maxPages: UNLIMITED_PAGES,
           })) {
             pages += 1;
-            for (const order of page.orders) await saveOne(order);
+            for (const order of page.orders) await saveOne(order, page.requestId);
           }
         } catch (error: unknown) {
           if (error instanceof SpApiAuthError) throw error;

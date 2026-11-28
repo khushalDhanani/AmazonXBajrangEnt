@@ -10,6 +10,7 @@ describe("loadWorkerConfig", () => {
       returnsLookbackDays: 60,
       financesSyncIntervalMinutes: 60,
       financesLookbackDays: 30,
+      rawPayloadRetentionDays: 90,
       syncScheduleEnabled: false,
       listingsSyncOnStart: false,
     });
@@ -25,6 +26,7 @@ describe("loadWorkerConfig", () => {
         RETURNS_LOOKBACK_DAYS: "90",
         FINANCES_SYNC_INTERVAL_MINUTES: "120",
         FINANCES_LOOKBACK_DAYS: "45",
+        RAW_PAYLOAD_RETENTION_DAYS: "30",
       }),
     ).toEqual({
       syncIntervalMinutes: 10,
@@ -33,6 +35,7 @@ describe("loadWorkerConfig", () => {
       returnsLookbackDays: 90,
       financesSyncIntervalMinutes: 120,
       financesLookbackDays: 45,
+      rawPayloadRetentionDays: 30,
       syncScheduleEnabled: false,
       listingsSyncOnStart: false,
     });
@@ -65,6 +68,9 @@ describe("loadWorkerConfig", () => {
     );
     expect(() => loadWorkerConfig({ FINANCES_LOOKBACK_DAYS: "0" })).toThrow(
       /FINANCES_LOOKBACK_DAYS/,
+    );
+    expect(() => loadWorkerConfig({ RAW_PAYLOAD_RETENTION_DAYS: "0" })).toThrow(
+      /RAW_PAYLOAD_RETENTION_DAYS/,
     );
     expect(() => loadWorkerConfig({ SYNC_INTERVAL_MINUTES: "abc" })).toThrow();
   });

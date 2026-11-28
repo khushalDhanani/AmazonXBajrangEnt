@@ -6,6 +6,7 @@ import {
   orderPackages,
   orderProceedsLines,
   orders,
+  pruneSupersededRawPayloads,
   rawPayloads,
   redactPii,
   saveOrder,
@@ -403,12 +404,16 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
       recipient: { phone: "0000000000" },
     };
 
+    const t1 = new Date("2026-11-20T10:00:00.000Z");
+    const t2 = new Date("2026-11-20T11:00:00.000Z");
+
     const first = await saveRawPayload(db, {
       sellerAccountId,
       source: "orders_v2026_01_01",
       externalId: "408-raw-1",
       requestId: "req-1",
       payload,
+      fetchedAt: t1,
     });
     const second = await saveRawPayload(db, {
       sellerAccountId,
@@ -416,6 +421,7 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
       externalId: "408-raw-1",
       requestId: "req-2",
       payload,
+      fetchedAt: t2,
     });
 
     expect(first.inserted).toBe(true);
@@ -423,10 +429,106 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
     expect(first.payloadHash).toBe(second.payloadHash);
 
     const [stored] = await db
-      .select({ payload: rawPayloads.payload })
+      .select({
+        payload: rawPayloads.payload,
+        fetchedAt: rawPayloads.fetchedAt,
+        requestId: rawPayloads.requestId,
+      })
       .from(rawPayloads)
       .where(eq(rawPayloads.id, first.id ?? ""));
     expect(stored?.payload).toEqual({ orderId: "408-raw-1" });
+    expect(stored?.fetchedAt.toISOString()).toBe(t2.toISOString());
+    expect(stored?.requestId).toBe("req-2");
+  });
+
+  it("pruneSupersededRawPayloads deletes only old superseded versions and preserves returns reports", async (ctx) => {
+    if (!testDb) {
+      ctx.skip(skipReason ?? "PostgreSQL unreachable");
+      return;
+    }
+    const { db } = testDb;
+    const now = new Date("2026-11-28T00:00:00.000Z");
+    const old120d = new Date("2026-07-31T00:00:00.000Z");
+    const old100d = new Date("2026-08-20T00:00:00.000Z");
+    const recent10d = new Date("2026-11-18T00:00:00.000Z");
+
+    // Order with 3 versions: oldest superseded (>90d) should be pruned; newer old & recent kept.
+    await saveRawPayload(db, {
+      sellerAccountId,
+      source: "orders_v2026_01_01",
+      externalId: "408-retain-multi",
+      payload: { v: 1 },
+      fetchedAt: old120d,
+    });
+    await saveRawPayload(db, {
+      sellerAccountId,
+      source: "orders_v2026_01_01",
+      externalId: "408-retain-multi",
+      payload: { v: 2 },
+      fetchedAt: recent10d,
+    });
+
+    // Order whose ONLY version is >90d old must still be retained.
+    await saveRawPayload(db, {
+      sellerAccountId,
+      source: "orders_v2026_01_01",
+      externalId: "408-retain-single-old",
+      payload: { v: "only" },
+      fetchedAt: old120d,
+    });
+
+    // Superseded returns_report_* row >90d old must be preserved.
+    await saveRawPayload(db, {
+      sellerAccountId,
+      source: "returns_report_GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE",
+      externalId: "ret-1",
+      payload: { row: 1 },
+      fetchedAt: old120d,
+    });
+    await saveRawPayload(db, {
+      sellerAccountId,
+      source: "returns_report_GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE",
+      externalId: "ret-1",
+      payload: { row: 2 },
+      fetchedAt: old100d,
+    });
+
+    await expect(pruneSupersededRawPayloads(db, { retentionDays: 0 })).rejects.toThrow(
+      /retentionDays/,
+    );
+
+    const deletedCount = await pruneSupersededRawPayloads(db, { retentionDays: 90, now });
+    expect(deletedCount).toBe(1);
+
+    const remainingMulti = await db
+      .select({ payload: rawPayloads.payload })
+      .from(rawPayloads)
+      .where(
+        and(
+          eq(rawPayloads.sellerAccountId, sellerAccountId),
+          eq(rawPayloads.externalId, "408-retain-multi"),
+        ),
+      );
+    expect(remainingMulti.map((row) => row.payload)).toEqual([{ v: 2 }]);
+
+    const remainingSingleOld = await db
+      .select({ payload: rawPayloads.payload })
+      .from(rawPayloads)
+      .where(
+        and(
+          eq(rawPayloads.sellerAccountId, sellerAccountId),
+          eq(rawPayloads.externalId, "408-retain-single-old"),
+        ),
+      );
+    expect(remainingSingleOld.map((row) => row.payload)).toEqual([{ v: "only" }]);
+
+    const remainingReturns = await db
+      .select({ payload: rawPayloads.payload })
+      .from(rawPayloads)
+      .where(
+        and(eq(rawPayloads.sellerAccountId, sellerAccountId), eq(rawPayloads.externalId, "ret-1")),
+      );
+    expect(remainingReturns).toHaveLength(2);
   });
 
   it("rejects duplicate unique keys and invalid foreign keys", async (ctx) => {

@@ -303,7 +303,7 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     }
   });
 
-  it("getOrderDetail returns the latest raw payload for the order, or null", async () => {
+  it("getOrderDetail returns the latest raw payload for the order, or null, including reverted payloads", async () => {
     const { db, account } = await seeded();
     const fixture = ORDER_FIXTURES[1];
     if (!fixture) throw new Error("missing fixture");
@@ -311,15 +311,45 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     const orderId = rows[0]?.id ?? "";
 
     expect((await getOrderDetail(db, orderId))?.rawPayload).toBeNull();
+    const versionA: Order = { ...structuredClone(fixture), programs: ["PRIME"] };
+    const versionB: Order = { ...structuredClone(fixture), programs: ["AMAZON_BUSINESS"] };
+
+    // Reverted payload flow: A -> B -> A must return A as latest, and ignore non-order sources.
     await saveRawPayload(db, {
       sellerAccountId: account.id,
       source: "orders_v2026_01_01",
       externalId: fixture.orderId,
-      payload: fixture,
+      payload: versionA,
+      fetchedAt: new Date("2026-11-27T10:00:00.000Z"),
     });
+    await saveRawPayload(db, {
+      sellerAccountId: account.id,
+      source: "orders_v2026_01_01",
+      externalId: fixture.orderId,
+      payload: versionB,
+      fetchedAt: new Date("2026-11-27T11:00:00.000Z"),
+    });
+    await saveRawPayload(db, {
+      sellerAccountId: account.id,
+      source: "orders_v2026_01_01",
+      externalId: fixture.orderId,
+      payload: versionA,
+      fetchedAt: new Date("2026-11-27T12:00:00.000Z"),
+    });
+    await saveRawPayload(db, {
+      sellerAccountId: account.id,
+      source: "finances_v2024_06_19",
+      externalId: fixture.orderId,
+      payload: { transactionType: "Order" },
+      fetchedAt: new Date("2026-11-27T13:00:00.000Z"),
+    });
+
     const detail = await getOrderDetail(db, orderId);
-    expect(detail?.rawPayload?.payload).toMatchObject({ orderId: fixture.orderId });
-    expect(detail?.rawPayload?.fetchedAt).toBeInstanceOf(Date);
+    expect(detail?.rawPayload?.payload).toMatchObject({
+      orderId: fixture.orderId,
+      programs: ["PRIME"],
+    });
+    expect(detail?.rawPayload?.fetchedAt).toEqual(new Date("2026-11-27T12:00:00.000Z"));
   });
 
   it("isolates orders, marketplaces, order details, sync status, dashboard, finance, and SKU catalog per seller account", async () => {

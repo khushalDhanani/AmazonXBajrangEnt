@@ -24,8 +24,11 @@ export {
   type SortDirection,
 } from "./order-queries.ts";
 export {
+  DEFAULT_RAW_PAYLOAD_RETENTION_DAYS,
+  pruneSupersededRawPayloads,
   redactPii,
   saveRawPayload,
+  type PruneRawPayloadsOptions,
   type SaveRawPayloadInput,
   type SaveRawPayloadResult,
 } from "./redact.ts";

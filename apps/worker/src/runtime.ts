@@ -1,4 +1,4 @@
-import { assertNoPendingMigrations, createDb } from "@amazonxbaj/db";
+import { assertNoPendingMigrations, createDb, pruneSupersededRawPayloads } from "@amazonxbaj/db";
 import {
   createSpApiClient,
   createSpApiLogger,
@@ -96,15 +96,35 @@ export function createWorkerRuntime(): WorkerRuntime {
     config,
     logger,
     listingsConfigProblem: sellerIdProblem(spApiConfig),
-    runOrdersSync: (signal) =>
-      syncAllAccountsOrders({
+    runOrdersSync: async (signal) => {
+      const results = await syncAllAccountsOrders({
         db,
         createClient,
         logger,
         backfillDays: config.syncBackfillDays,
         overlapMinutes: config.syncOverlapMinutes,
         signal,
-      }),
+      });
+      if (!signal?.aborted) {
+        try {
+          const deleted = await pruneSupersededRawPayloads(db, {
+            retentionDays: config.rawPayloadRetentionDays,
+          });
+          if (deleted > 0) {
+            logger.info(
+              { deleted, retentionDays: config.rawPayloadRetentionDays },
+              "Pruned superseded raw_payloads rows",
+            );
+          }
+        } catch (error: unknown) {
+          logger.error(
+            { error: error instanceof Error ? error.message : String(error) },
+            "Failed to prune superseded raw_payloads rows",
+          );
+        }
+      }
+      return results;
+    },
     runReturnsSync: (signal) =>
       syncAllAccountsReturns({
         db,

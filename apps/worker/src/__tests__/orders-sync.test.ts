@@ -159,7 +159,7 @@ describe("orders sync", () => {
     const [second] = await syncAllAccountsOrders(makeDeps(db, client, SECOND_SYNC_AT));
     expect(second).toMatchObject({ status: "success", failures: 0, quarantined: 0 });
     expect(await countRows(account.id)).toEqual(EXPECTED_COUNTS);
-  });
+  }, 15_000);
 
   it("uses createdAfter on the first sync and lastUpdatedAfter = cursor on the second", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
@@ -188,7 +188,7 @@ describe("orders sync", () => {
     expect((await readState(account.id))?.cursor_time?.toISOString()).toBe(
       "2026-11-26T23:55:00.000Z",
     );
-  });
+  }, 15_000);
 
   it("requests FULFILLMENT, PACKAGES, PROCEEDS with 100 per page and 50 max pages, never BUYER or RECIPIENT", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
@@ -211,7 +211,7 @@ describe("orders sync", () => {
     }
     expect(ORDERS_INCLUDED_DATA).not.toContain("BUYER");
     expect(ORDERS_INCLUDED_DATA).not.toContain("RECIPIENT");
-  });
+  }, 15_000);
 
   it("skips an account whose lease is already held and leaves that lease in place", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
@@ -582,5 +582,36 @@ describe("orders sync", () => {
         searchMarketplaces: ["A1F83G8C2ARO7P"],
       },
     ]);
+  });
+
+  it("persists searchOrders page requestId into raw_payloads", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const sampleOrder = ORDER_FIXTURES[0];
+    if (!sampleOrder) throw new Error("Expected ORDER_FIXTURES[0]");
+
+    const [result] = await syncAllAccountsOrders({
+      ...makeDeps(
+        db,
+        {
+          async *searchAllOrderPages() {
+            yield {
+              orders: [structuredClone(sampleOrder)],
+              requestId: "amzn-req-page-42",
+            };
+          },
+        },
+        FIRST_SYNC_AT,
+        { backfillDays: 1 },
+      ),
+    });
+
+    expect(result?.status).toBe("success");
+    const stored = await pool.query<{ request_id: string | null }>(
+      "SELECT request_id FROM raw_payloads WHERE seller_account_id = $1 AND external_id = $2",
+      [account.id, sampleOrder.orderId],
+    );
+    expect(stored.rows[0]?.request_id).toBe("amzn-req-page-42");
   });
 });

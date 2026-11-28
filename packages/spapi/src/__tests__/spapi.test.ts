@@ -642,7 +642,7 @@ describe("Schema validation", () => {
       createdAfter: "2026-11-01T00:00:00.000Z",
     });
 
-    expect(rawResult).toEqual(brokenPayload);
+    expect(rawResult).toEqual({ ...brokenPayload, requestId: "req-schema-fail" });
     expect(getLines().some((line) => line.includes("schema validation"))).toBe(true);
   });
 });
@@ -719,6 +719,31 @@ describe("searchOrders validation and pagination", () => {
       status: 404,
     });
     await expect(client.getOrder("   ")).rejects.toBeInstanceOf(SpApiValidationError);
+
+    const requestIdClient = createSpApiClient({
+      config: createLiveConfig(),
+      fetchFn: vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(async () =>
+          jsonResponse({ access_token: "Atza|t", expires_in: 3600 }),
+        )
+        .mockImplementationOnce(
+          async () =>
+            new Response(JSON.stringify({ orders: ORDER_FIXTURES.slice(0, 1) }), {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "x-amzn-RequestId": "req-orders-page-1",
+              },
+            }),
+        ),
+      logger: createSpApiLogger({ level: "silent" }),
+      rateLimiter: { acquire: async () => undefined },
+    });
+    const pageWithReqId = await requestIdClient.searchOrders({
+      createdAfter: "2026-11-01T00:00:00.000Z",
+    });
+    expect(pageWithReqId.requestId).toBe("req-orders-page-1");
   });
 
   it("mock mode never calls Amazon and returns no orders (no built-in sample data)", async () => {
