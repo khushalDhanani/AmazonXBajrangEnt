@@ -119,6 +119,11 @@ describe("order returns and the displayed status", () => {
 
     expect(await statusOf(db, "171-6455966-0873155")).toBe("RETURNED");
     expect((await getOrderDetail(db, saved.orderId))?.displayStatus).toBe("RETURNED");
+    const [storedOrder] = await db
+      .select({ displayStatus: orders.displayStatus })
+      .from(orders)
+      .where(eq(orders.id, saved.orderId));
+    expect(storedOrder?.displayStatus).toBe("RETURNED");
     const filtered = await listOrders(db, { limit: 100, status: "RETURNED" });
     expect(filtered.rows.map((r) => r.amazonOrderId)).toEqual(["171-6455966-0873155"]);
     expect((await listOrders(db, { limit: 100, status: "DELIVERED" })).total).toBe(0);

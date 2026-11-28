@@ -82,6 +82,7 @@ export const orders = pgTable(
     createdTime: timestamp("created_time", { withTimezone: true, mode: "date" }).notNull(),
     lastUpdatedTime: timestamp("last_updated_time", { withTimezone: true, mode: "date" }).notNull(),
     fulfillmentStatus: text("fulfillment_status"),
+    displayStatus: text("display_status"),
     fulfilledBy: text("fulfilled_by"),
     serviceLevel: text("service_level"),
     shipByLatest: timestamp("ship_by_latest", { withTimezone: true, mode: "date" }),
@@ -96,7 +97,10 @@ export const orders = pgTable(
     index("orders_seller_account_idx").on(t.sellerAccountId),
     index("orders_seller_created_desc_idx").on(t.sellerAccountId, t.createdTime.desc()),
     index("orders_seller_fulfillment_status_idx").on(t.sellerAccountId, t.fulfillmentStatus),
+    index("orders_seller_display_status_idx").on(t.sellerAccountId, t.displayStatus),
     index("orders_seller_last_updated_idx").on(t.sellerAccountId, t.lastUpdatedTime),
+    index("orders_amazon_order_id_trgm_idx").using("gin", t.amazonOrderId.op("gin_trgm_ops")),
+    index("orders_seller_order_id_trgm_idx").using("gin", t.sellerOrderId.op("gin_trgm_ops")),
     unique("orders_seller_amazon_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
   ],
 );
@@ -128,6 +132,8 @@ export const orderItems = pgTable(
   (t) => [
     index("order_items_seller_account_idx").on(t.sellerAccountId),
     index("order_items_seller_sku_idx").on(t.sellerAccountId, t.sku),
+    index("order_items_sku_trgm_idx").using("gin", t.sku.op("gin_trgm_ops")),
+    index("order_items_asin_trgm_idx").using("gin", t.asin.op("gin_trgm_ops")),
     unique("order_items_order_item_uidx").on(t.orderId, t.amazonOrderItemId),
   ],
 );

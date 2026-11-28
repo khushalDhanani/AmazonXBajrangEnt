@@ -1,7 +1,7 @@
 import { and, asc, count, desc, eq, gte, ilike, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { listOrderFinTransactions, type FinTransactionWithBreakdowns } from "./finances.ts";
-import { displayStatusSql, type OrdersSyncStatus } from "./order-queries.ts";
+import { type OrdersSyncStatus } from "./order-queries.ts";
 import {
   finBreakdownLines,
   finTransactions,
@@ -886,7 +886,7 @@ export async function listFinanceOrders(
       amazonOrderId: orders.amazonOrderId,
       createdTime: orders.createdTime,
       fulfillmentStatus: orders.fulfillmentStatus,
-      displayStatus: displayStatusSql,
+      displayStatus: orders.displayStatus,
       fulfilledBy: orders.fulfilledBy,
     })
     .from(orders)

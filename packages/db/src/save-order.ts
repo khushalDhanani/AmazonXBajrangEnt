@@ -1,6 +1,7 @@
 import type { Order, ProceedsBreakdown } from "@amazonxbaj/shared";
 import { and, eq, notInArray } from "drizzle-orm";
 import type { Database } from "./db.ts";
+import { refreshOrderDisplayStatus } from "./display-status.ts";
 import { toMinorUnits } from "./money.ts";
 import { orderItems, orderPackages, orderProceedsLines, orders } from "./schema.ts";
 
@@ -561,6 +562,8 @@ export async function saveOrder(
               notInArray(orderPackages.id, keptPackageIds),
             ),
       );
+
+    await refreshOrderDisplayStatus(tx, sellerAccountId, [order.orderId]);
 
     return {
       saved: true,

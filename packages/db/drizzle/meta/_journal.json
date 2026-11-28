@@ -57,6 +57,13 @@
       "when": 1795852224464,
       "tag": "0007_odd_valkyrie",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795855769806,
+      "tag": "0008_gorgeous_tyrannus",
+      "breakpoints": true
     }
   ]
 }

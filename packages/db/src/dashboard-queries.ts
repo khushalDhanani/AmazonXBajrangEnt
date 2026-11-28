@@ -1,7 +1,6 @@
 import { and, asc, count, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { getPendingFinancesCount } from "./finance-summary.ts";
-import { displayStatusSql } from "./order-queries.ts";
 import { orderItems, orders } from "./schema.ts";
 
 export const TO_SHIP_FULFILLMENT_STATUSES = ["UNSHIPPED", "PARTIALLY_SHIPPED"] as const;
@@ -52,7 +51,7 @@ export async function getDashboardSummary(
     : undefined;
   const toShipBase = inArray(orders.fulfillmentStatus, [...TO_SHIP_FULFILLMENT_STATUSES]);
   const toShipCondition = accountCondition ? and(accountCondition, toShipBase) : toShipBase;
-  const inTransitSql = sql`(${displayStatusSql}) IS DISTINCT FROM 'RETURNED'
+  const inTransitSql = sql`${orders.displayStatus} IS DISTINCT FROM 'RETURNED'
     AND EXISTS (
       SELECT 1 FROM "order_packages"
       WHERE "order_packages"."order_id" = "orders"."id"

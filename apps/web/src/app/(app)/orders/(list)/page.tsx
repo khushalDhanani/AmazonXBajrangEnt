@@ -1,4 +1,9 @@
-import { listOrderMarketplaces, listOrders, listOrdersSyncStatus } from "@amazonxbaj/db";
+import {
+  InvalidOrderCursorError,
+  listOrderMarketplaces,
+  listOrders,
+  listOrdersSyncStatus,
+} from "@amazonxbaj/db";
 import { Search } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -234,18 +239,31 @@ function Pagination({
   state,
   total,
   shown,
+  nextCursor,
+  prevCursor,
 }: {
   state: OrdersPageState;
   total: number;
   shown: number;
+  nextCursor: string | null;
+  prevCursor: string | null;
 }) {
   const first = total === 0 || shown === 0 ? 0 : (state.page - 1) * state.size + 1;
   const last = first === 0 ? 0 : first + shown - 1;
-  const hasPrevious = state.page > 1;
-  const hasNext = state.page * state.size < total;
+  const hasPrevious = state.page > 1 || Boolean(state.after) || Boolean(prevCursor);
+  const hasNext = Boolean(nextCursor) && state.page * state.size < total;
   const sizeHrefs = Object.fromEntries(
     PAGE_SIZES.map((size) => [String(size), ordersHref(state, { size, page: 1 })]),
   );
+  const prevHref =
+    state.page <= 2 || !prevCursor
+      ? ordersHref(state, { page: 1, after: null, before: null })
+      : ordersHref(state, { page: state.page - 1, after: null, before: prevCursor });
+  const nextHref = ordersHref(state, {
+    page: state.page + 1,
+    after: nextCursor,
+    before: null,
+  });
 
   return (
     <nav aria-label="Orders pages" className="flex flex-wrap items-center justify-between gap-3">
@@ -256,7 +274,7 @@ function Pagination({
         <PageSizeSelect value={state.size} hrefs={sizeHrefs} />
         {hasPrevious ? (
           <Button asChild variant="outline" className="h-touch md:h-8">
-            <Link href={ordersHref(state, { page: state.page - 1 })}>Previous</Link>
+            <Link href={prevHref}>Previous</Link>
           </Button>
         ) : (
           <Button variant="outline" disabled className="h-touch md:h-8">
@@ -265,7 +283,7 @@ function Pagination({
         )}
         {hasNext ? (
           <Button asChild variant="outline" className="h-touch md:h-8">
-            <Link href={ordersHref(state, { page: state.page + 1 })}>Next</Link>
+            <Link href={nextHref}>Next</Link>
           </Button>
         ) : (
           <Button variant="outline" disabled className="h-touch md:h-8">
@@ -275,6 +293,22 @@ function Pagination({
       </div>
     </nav>
   );
+}
+
+async function loadOrdersListSafe(
+  db: ReturnType<typeof getDb>,
+  state: OrdersPageState,
+  sellerAccountId: string,
+) {
+  try {
+    return await listOrders(db, { ...toOrderListQuery(state), sellerAccountId });
+  } catch (error: unknown) {
+    if (error instanceof InvalidOrderCursorError) {
+      const resetState: OrdersPageState = { ...state, page: 1, after: null, before: null };
+      return listOrders(db, { ...toOrderListQuery(resetState), sellerAccountId });
+    }
+    throw error;
+  }
 }
 
 export default async function OrdersPage({
@@ -290,11 +324,11 @@ export default async function OrdersPage({
   const { activeAccount } = await resolveActiveSellerAccount(db, session);
   const [list, syncStatus, marketplaces] = activeAccount
     ? await Promise.all([
-        listOrders(db, { ...toOrderListQuery(state), sellerAccountId: activeAccount.id }),
+        loadOrdersListSafe(db, state, activeAccount.id),
         listOrdersSyncStatus(db, activeAccount.id),
         listOrderMarketplaces(db, activeAccount.id),
       ])
-    : [{ rows: [], total: 0 }, [], []];
+    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, [], []];
   const filtered = hasActiveFilters(state);
 
   return (
@@ -375,7 +409,13 @@ export default async function OrdersPage({
       ) : (
         <section aria-label="Orders" className="space-y-3">
           <OrdersTable rows={list.rows.map(toTableRow)} sorts={columnSorts(state)} />
-          <Pagination state={state} total={list.total} shown={list.rows.length} />
+          <Pagination
+            state={state}
+            total={list.total}
+            shown={list.rows.length}
+            nextCursor={list.nextCursor}
+            prevCursor={list.prevCursor}
+          />
         </section>
       )}
     </>

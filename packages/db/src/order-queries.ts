@@ -4,9 +4,11 @@ import {
   count,
   desc,
   eq,
+  gt,
   gte,
   ilike,
   isNotNull,
+  isNull,
   lt,
   or,
   sql,
@@ -58,45 +60,11 @@ export interface OrderListRow {
 export const DERIVED_DISPLAY_STATUSES = ["RETURNED", "PARTIALLY_RETURNED", "DELIVERED"] as const;
 export type DerivedDisplayStatus = (typeof DERIVED_DISPLAY_STATUSES)[number];
 
-/**
- * A table-qualified column reference. Drizzle omits table names in single-table selects, which
- * would make the correlated subqueries below resolve columns against the inner table.
- */
-function col(table: string, column: string): SQL {
-  return sql`${sql.identifier(table)}.${sql.identifier(column)}`;
-}
-
-const O = (column: string) => col("orders", column);
-const I = (column: string) => col("order_items", column);
-const R = (column: string) => col("order_returns", column);
-const P = (column: string) => col("order_packages", column);
-
-/** Return rows that count as returned units for an order (ReturnlessRefund excluded). */
-const countedReturnsFor = sql`${R("seller_account_id")} = ${O("seller_account_id")}
-  and ${R("amazon_order_id")} = ${O("amazon_order_id")}
-  and ${R("resolution")} is distinct from 'ReturnlessRefund'`;
-
-export const displayStatusSql = sql<string | null>`case
-  when exists (select 1 from "order_returns" where ${countedReturnsFor}) then
-    case
-      when exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")})
-        and not exists (select 1 from "order_items" where ${I("order_id")} = ${O("id")}
-          and (${I("quantity_ordered")} is null or coalesce((select sum(${R("quantity")})
-            from "order_returns" where ${countedReturnsFor}
-            and (${R("sku")} = ${I("sku")} or (${R("asin")} is not null and ${R("asin")} = ${I("asin")}))),
-            0) < ${I("quantity_ordered")}))
-        then 'RETURNED'
-      else 'PARTIALLY_RETURNED'
-    end
-  when ${O("fulfilled_by")} = 'MERCHANT'
-    and exists (select 1 from "order_packages" where ${P("order_id")} = ${O("id")})
-    and not exists (select 1 from "order_packages" where ${P("order_id")} = ${O("id")}
-      and ${P("status")} is distinct from 'DELIVERED') then 'DELIVERED'
-  else ${O("fulfillment_status")} end`;
-
 export interface OrderList {
   rows: OrderListRow[];
   total: number;
+  nextCursor: string | null;
+  prevCursor: string | null;
 }
 
 export const ORDER_SORT_FIELDS = [
@@ -116,7 +84,7 @@ export interface OrderListQuery {
   /** Exclusive upper bound on createdTime. */
   createdBefore?: Date;
   marketplaceId?: string;
-  /** Matches the displayed status: Amazon's status or a DERIVED_DISPLAY_STATUSES value. */
+  /** Matches the persisted displayed status: Amazon's status or a DERIVED_DISPLAY_STATUSES value. */
   status?: string;
   fulfilledBy?: string;
   /** Case-insensitive substring of the Amazon order ID, seller order ID, or an item SKU or ASIN. */
@@ -125,6 +93,10 @@ export interface OrderListQuery {
   direction?: SortDirection;
   limit: number;
   offset?: number;
+  /** Opaque keyset cursor returned by a previous page (`nextCursor`). Takes precedence over `offset`. */
+  after?: string;
+  /** Opaque keyset cursor for paging backwards (`prevCursor`). */
+  before?: string;
 }
 
 export type OrderDetail = typeof orders.$inferSelect & {
@@ -152,6 +124,138 @@ const SORT_COLUMNS = {
   grandTotal: orders.grandTotalMinor,
 } satisfies Record<OrderSortField, AnyColumn>;
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export class InvalidOrderCursorError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidOrderCursorError";
+  }
+}
+
+interface EncodedOrderCursor {
+  s: OrderSortField;
+  d: SortDirection;
+  v: string | null;
+  id: string;
+}
+
+function serializeCursorValue(sort: OrderSortField, row: OrderListRow): string | null {
+  switch (sort) {
+    case "createdTime":
+      return row.createdTime.toISOString();
+    case "lastUpdatedTime":
+      return row.lastUpdatedTime.toISOString();
+    case "amazonOrderId":
+      return row.amazonOrderId;
+    case "fulfillmentStatus":
+      return row.fulfillmentStatus;
+    case "grandTotal":
+      return row.grandTotalMinor === null ? null : row.grandTotalMinor.toString();
+  }
+}
+
+function encodeOrderCursor(
+  sort: OrderSortField,
+  direction: SortDirection,
+  row: OrderListRow,
+): string {
+  const payload: EncodedOrderCursor = {
+    s: sort,
+    d: direction,
+    v: serializeCursorValue(sort, row),
+    id: row.id,
+  };
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+
+function parseCursorValue(
+  sort: OrderSortField,
+  rawValue: string | null,
+): Date | string | bigint | null {
+  if (rawValue === null) {
+    if (sort === "createdTime" || sort === "lastUpdatedTime" || sort === "amazonOrderId") {
+      throw new InvalidOrderCursorError("Invalid cursor: unexpected null sort value");
+    }
+    return null;
+  }
+  switch (sort) {
+    case "createdTime":
+    case "lastUpdatedTime": {
+      const date = new Date(rawValue);
+      if (Number.isNaN(date.getTime())) {
+        throw new InvalidOrderCursorError("Invalid cursor timestamp");
+      }
+      return date;
+    }
+    case "amazonOrderId":
+    case "fulfillmentStatus":
+      return rawValue;
+    case "grandTotal":
+      if (!/^-?\d+$/.test(rawValue)) {
+        throw new InvalidOrderCursorError("Invalid cursor amount");
+      }
+      return BigInt(rawValue);
+  }
+}
+
+function decodeOrderCursor(
+  token: string,
+  expectedSort: OrderSortField,
+  expectedDirection: SortDirection,
+): { value: Date | string | bigint | null; id: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw new InvalidOrderCursorError("Malformed order list cursor");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new InvalidOrderCursorError("Malformed order list cursor");
+  }
+  const record = parsed as Record<string, unknown>;
+  if (record.s !== expectedSort || record.d !== expectedDirection) {
+    throw new InvalidOrderCursorError("Order list cursor does not match current sort");
+  }
+  if (typeof record.id !== "string" || !UUID_PATTERN.test(record.id)) {
+    throw new InvalidOrderCursorError("Invalid order list cursor id");
+  }
+  if (record.v !== null && typeof record.v !== "string") {
+    throw new InvalidOrderCursorError("Invalid order list cursor value");
+  }
+  return {
+    value: parseCursorValue(expectedSort, record.v),
+    id: record.id,
+  };
+}
+
+function buildKeysetCondition(
+  sort: OrderSortField,
+  direction: SortDirection,
+  token: string,
+  edge: "after" | "before",
+): SQL {
+  const sortColumn = SORT_COLUMNS[sort];
+  const { value, id } = decodeOrderCursor(token, sort, direction);
+
+  if (value === null) {
+    if (edge === "after") {
+      return and(isNull(sortColumn), gt(orders.id, id)) ?? sql`false`;
+    }
+    return or(isNotNull(sortColumn), and(isNull(sortColumn), lt(orders.id, id))) ?? sql`false`;
+  }
+
+  if (edge === "after") {
+    const compare = direction === "asc" ? gt(sortColumn, value) : lt(sortColumn, value);
+    return (
+      or(compare, and(eq(sortColumn, value), gt(orders.id, id)), isNull(sortColumn)) ?? sql`false`
+    );
+  }
+
+  const compare = direction === "asc" ? lt(sortColumn, value) : gt(sortColumn, value);
+  return or(compare, and(eq(sortColumn, value), lt(orders.id, id))) ?? sql`false`;
+}
+
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`);
 }
@@ -163,7 +267,7 @@ function buildOrderFilters(query: OrderListQuery): SQL | undefined {
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
   if (query.status) {
-    conditions.push(sql`(${displayStatusSql}) = ${query.status}`);
+    conditions.push(eq(orders.displayStatus, query.status));
   }
   if (query.fulfilledBy) conditions.push(eq(orders.fulfilledBy, query.fulfilledBy));
 
@@ -181,23 +285,47 @@ function buildOrderFilters(query: OrderListQuery): SQL | undefined {
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
-/** Lists orders matching the filters, sorted and paged, with the total match count. Read-only. */
+/**
+ * Lists orders matching the filters, sorted and paged (by keyset `after`/`before` cursor or
+ * `offset`), with the total match count. Read-only.
+ */
 export async function listOrders(db: Database, query: OrderListQuery): Promise<OrderList> {
   if (!Number.isInteger(query.limit) || query.limit < 1) {
     throw new Error("limit must be a positive integer");
+  }
+  if (query.after && query.before) {
+    throw new InvalidOrderCursorError("Pass either after or before cursor, not both");
   }
   const offset = query.offset ?? 0;
   if (!Number.isInteger(offset) || offset < 0) {
     throw new Error("offset must be a non-negative integer");
   }
 
-  const where = buildOrderFilters(query);
-  const sortColumn = SORT_COLUMNS[query.sort ?? "createdTime"];
+  const baseWhere = buildOrderFilters(query);
+  const sort = query.sort ?? "createdTime";
+  const sortColumn = SORT_COLUMNS[sort];
   const direction = query.direction ?? "desc";
-  const orderBy =
-    direction === "asc" ? sql`${sortColumn} asc nulls last` : sql`${sortColumn} desc nulls last`;
 
-  const rows = await db
+  const isBefore = Boolean(query.before);
+  const cursorCondition = query.after
+    ? buildKeysetCondition(sort, direction, query.after, "after")
+    : query.before
+      ? buildKeysetCondition(sort, direction, query.before, "before")
+      : undefined;
+
+  const rowsWhere =
+    baseWhere && cursorCondition ? and(baseWhere, cursorCondition) : (cursorCondition ?? baseWhere);
+
+  const primaryOrder = isBefore
+    ? direction === "asc"
+      ? sql`${sortColumn} desc nulls first`
+      : sql`${sortColumn} asc nulls first`
+    : direction === "asc"
+      ? sql`${sortColumn} asc nulls last`
+      : sql`${sortColumn} desc nulls last`;
+  const tieOrder = isBefore ? desc(orders.id) : asc(orders.id);
+
+  const selectQuery = db
     .select({
       id: orders.id,
       amazonOrderId: orders.amazonOrderId,
@@ -217,19 +345,44 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
         and ${orderPackages.trackingNumber} is not null), '{}')`,
       grandTotalMinor: orders.grandTotalMinor,
       currency: orders.currency,
-      displayStatus: displayStatusSql,
+      displayStatus: orders.displayStatus,
     })
     .from(orders)
     .leftJoin(orderItems, eq(orderItems.orderId, orders.id))
-    .where(where)
+    .where(rowsWhere)
     .groupBy(orders.id)
-    .orderBy(orderBy, asc(orders.id))
-    .limit(query.limit)
-    .offset(offset);
+    .orderBy(primaryOrder, tieOrder)
+    .limit(query.limit + 1);
 
-  const [totalRow] = await db.select({ total: count() }).from(orders).where(where);
+  const pagedRows =
+    !query.after && !query.before && offset > 0 ? selectQuery.offset(offset) : selectQuery;
 
-  return { rows, total: totalRow?.total ?? 0 };
+  const [fetchedRows, [totalRow]] = await Promise.all([
+    pagedRows,
+    db.select({ total: count() }).from(orders).where(baseWhere),
+  ]);
+
+  const hasMore = fetchedRows.length > query.limit;
+  const sliced = hasMore ? fetchedRows.slice(0, query.limit) : fetchedRows;
+  const rows = isBefore ? sliced.reverse() : sliced;
+
+  const firstRow = rows[0];
+  const lastRow = rows[rows.length - 1];
+  const nextCursor =
+    lastRow && ((isBefore && rows.length > 0) || (!isBefore && hasMore))
+      ? encodeOrderCursor(sort, direction, lastRow)
+      : null;
+  const prevCursor =
+    firstRow && ((isBefore && hasMore) || (!isBefore && (Boolean(query.after) || offset > 0)))
+      ? encodeOrderCursor(sort, direction, firstRow)
+      : null;
+
+  return {
+    rows,
+    total: totalRow?.total ?? 0,
+    nextCursor,
+    prevCursor,
+  };
 }
 
 /** Distinct marketplace IDs present in synced orders, for the marketplace filter. */
@@ -288,10 +441,6 @@ export async function getOrderDetail(
       .orderBy(asc(orderPackages.packageReferenceId)),
   ]);
 
-  const [states] = await db
-    .select({ displayStatus: displayStatusSql })
-    .from(orders)
-    .where(eq(orders.id, orderId));
   const returns = await db
     .select()
     .from(orderReturns)
@@ -323,7 +472,7 @@ export async function getOrderDetail(
     packages,
     rawPayload: raw ?? null,
     returns,
-    displayStatus: states?.displayStatus ?? null,
+    displayStatus: order.displayStatus,
   };
 }
 

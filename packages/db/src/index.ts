@@ -9,6 +9,7 @@ export { runMigrations } from "./migrate.ts";
 export { toMinorUnits } from "./money.ts";
 export {
   getOrderDetail,
+  InvalidOrderCursorError,
   listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,

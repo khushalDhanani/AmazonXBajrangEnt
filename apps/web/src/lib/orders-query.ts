@@ -40,7 +40,11 @@ export interface OrdersPageState {
   dir: SortDirection;
   page: number;
   size: (typeof PAGE_SIZES)[number];
+  after: string | null;
+  before: string | null;
 }
+
+const MAX_CURSOR_LENGTH = 512;
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -71,6 +75,10 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
   const page = Number(single(params, "page"));
   const sizeValue = Number(single(params, "size"));
   const q = single(params, "q");
+  const afterRaw = single(params, "after");
+  const beforeRaw = single(params, "before");
+  const after = afterRaw && afterRaw.length <= MAX_CURSOR_LENGTH ? afterRaw : null;
+  const before = !after && beforeRaw && beforeRaw.length <= MAX_CURSOR_LENGTH ? beforeRaw : null;
   return {
     from: validDate(single(params, "from")),
     to: validDate(single(params, "to")),
@@ -82,12 +90,14 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
     dir: single(params, "dir") === "asc" ? "asc" : "desc",
     page: Number.isInteger(page) && page >= 1 ? page : 1,
     size: oneOf(sizeValue, PAGE_SIZES) ?? DEFAULT_PAGE_SIZE,
+    after,
+    before,
   };
 }
 
 /** Converts page state to a database query. `from`/`to` are whole days in Asia/Kolkata. */
 export function toOrderListQuery(state: OrdersPageState): OrderListQuery {
-  return {
+  const base: OrderListQuery = {
     createdFrom: state.from ? istDayStart(state.from) : undefined,
     createdBefore: state.to ? new Date(istDayStart(state.to).getTime() + DAY_MS) : undefined,
     marketplaceId: state.marketplace ?? undefined,
@@ -97,8 +107,14 @@ export function toOrderListQuery(state: OrdersPageState): OrderListQuery {
     sort: state.sort,
     direction: state.dir,
     limit: state.size,
-    offset: (state.page - 1) * state.size,
   };
+  if (state.after) {
+    return { ...base, after: state.after };
+  }
+  if (state.before) {
+    return { ...base, before: state.before };
+  }
+  return { ...base, offset: (state.page - 1) * state.size };
 }
 
 export function hasActiveFilters(state: OrdersPageState): boolean {
@@ -112,7 +128,13 @@ export function ordersHref(
   state: OrdersPageState,
   overrides: Partial<OrdersPageState> = {},
 ): string {
-  const next = { ...state, ...overrides };
+  const hasExplicitCursor = "after" in overrides || "before" in overrides;
+  const keepCurrentCursor = Object.keys(overrides).length === 0;
+  const next = {
+    ...state,
+    ...(hasExplicitCursor || keepCurrentCursor ? {} : { after: null, before: null }),
+    ...overrides,
+  };
   const params = new URLSearchParams();
   const entries: [string, string | number | null][] = [
     ["from", next.from],
@@ -125,6 +147,8 @@ export function ordersHref(
     ["dir", next.dir === "desc" ? null : next.dir],
     ["size", next.size === DEFAULT_PAGE_SIZE ? null : next.size],
     ["page", next.page === 1 ? null : next.page],
+    ["after", next.after],
+    ["before", next.before],
   ];
   for (const [key, value] of entries) {
     if (value !== null) params.set(key, String(value));

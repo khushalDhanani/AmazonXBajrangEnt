@@ -1,11 +1,13 @@
 import type { Order } from "@amazonxbaj/shared";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireLease,
   ensureSellerAccount,
   getDashboardSummary,
   getOrderDetail,
+  InvalidOrderCursorError,
   listFinanceOrders,
   listOrderMarketplaces,
   listOrders,
@@ -14,6 +16,7 @@ import {
   listSkuCatalog,
   markSyncFailure,
   markSyncSuccess,
+  orders,
   saveOrder,
   saveRawPayload,
 } from "../index.ts";
@@ -406,5 +409,123 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
 
     const catalogA = await listSkuCatalog(db, storeA.id);
     expect(catalogA.rows.map((r) => r.sku)).toEqual(["SKU-B"]);
+  });
+
+  it("persists orders.display_status on save and keeps it updated on package updates", async () => {
+    if (!testDb) throw new Error("test database not created");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+
+    const base: Order = {
+      orderId: "408-8880001-0000001",
+      createdTime: "2026-11-20T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-20T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
+      orderItems: [{ orderItemId: "item-1", quantityOrdered: 1, product: { sellerSku: "SKU-1" } }],
+      packages: [
+        { packageReferenceId: "pkg-1", packageStatus: { status: "DELIVERED" } },
+        { packageReferenceId: "pkg-2", packageStatus: { status: "IN_TRANSIT" } },
+      ],
+    };
+
+    const first = await saveOrder(db, account.id, base);
+    const [row1] = await db
+      .select({ displayStatus: orders.displayStatus })
+      .from(orders)
+      .where(eq(orders.id, first.orderId));
+    expect(row1?.displayStatus).toBe("SHIPPED");
+
+    // Delivering/removing pkg-2 transitions persisted display_status to DELIVERED.
+    await saveOrder(db, account.id, {
+      ...base,
+      lastUpdatedTime: "2026-11-20T10:00:00.000Z",
+      packages: [{ packageReferenceId: "pkg-1", packageStatus: { status: "DELIVERED" } }],
+    });
+    const [row2] = await db
+      .select({ displayStatus: orders.displayStatus })
+      .from(orders)
+      .where(eq(orders.id, first.orderId));
+    expect(row2?.displayStatus).toBe("DELIVERED");
+    expect((await listOrders(db, { limit: 10, status: "DELIVERED" })).total).toBe(1);
+    expect((await listOrders(db, { limit: 10, status: "SHIPPED" })).total).toBe(0);
+  });
+
+  it("supports forward and backward keyset pagination across nullable and non-null sorts", async () => {
+    const { db } = await seeded();
+
+    for (const [sort, direction] of [
+      ["amazonOrderId", "asc"],
+      ["createdTime", "desc"],
+      ["grandTotal", "desc"],
+      ["grandTotal", "asc"],
+    ] as const) {
+      const full = await listOrders(db, { limit: 100, sort, direction });
+      const expectedIds = full.rows.map((r) => r.amazonOrderId);
+
+      // Walk forward in pages of 5 using `after` cursors.
+      const p1 = await listOrders(db, { limit: 5, sort, direction });
+      expect(p1.prevCursor).toBeNull();
+      expect(p1.nextCursor).not.toBeNull();
+      const p2 = await listOrders(db, {
+        limit: 5,
+        sort,
+        direction,
+        after: p1.nextCursor ?? undefined,
+      });
+      expect(p2.prevCursor).not.toBeNull();
+      expect(p2.nextCursor).not.toBeNull();
+      const p3 = await listOrders(db, {
+        limit: 5,
+        sort,
+        direction,
+        after: p2.nextCursor ?? undefined,
+      });
+      expect(p3.prevCursor).not.toBeNull();
+      expect(p3.nextCursor).toBeNull();
+
+      expect([...p1.rows, ...p2.rows, ...p3.rows].map((r) => r.amazonOrderId)).toEqual(expectedIds);
+      expect(p3.total).toBe(expectedIds.length);
+
+      // Walk backwards from p3 -> p2 -> p1 using `before` cursors.
+      const backTo2 = await listOrders(db, {
+        limit: 5,
+        sort,
+        direction,
+        before: p3.prevCursor ?? undefined,
+      });
+      expect(backTo2.rows.map((r) => r.amazonOrderId)).toEqual(p2.rows.map((r) => r.amazonOrderId));
+      expect(backTo2.prevCursor).not.toBeNull();
+      expect(backTo2.nextCursor).not.toBeNull();
+
+      const backTo1 = await listOrders(db, {
+        limit: 5,
+        sort,
+        direction,
+        before: backTo2.prevCursor ?? undefined,
+      });
+      expect(backTo1.rows.map((r) => r.amazonOrderId)).toEqual(p1.rows.map((r) => r.amazonOrderId));
+      expect(backTo1.prevCursor).toBeNull();
+    }
+
+    const first = await listOrders(db, { limit: 5, sort: "createdTime", direction: "desc" });
+    await expect(
+      listOrders(db, {
+        limit: 5,
+        sort: "amazonOrderId",
+        direction: "asc",
+        after: first.nextCursor ?? undefined,
+      }),
+    ).rejects.toBeInstanceOf(InvalidOrderCursorError);
+    await expect(listOrders(db, { limit: 5, after: "not-a-valid-cursor" })).rejects.toBeInstanceOf(
+      InvalidOrderCursorError,
+    );
+    await expect(
+      listOrders(db, {
+        limit: 5,
+        after: first.nextCursor ?? undefined,
+        before: first.nextCursor ?? undefined,
+      }),
+    ).rejects.toBeInstanceOf(InvalidOrderCursorError);
   });
 });
