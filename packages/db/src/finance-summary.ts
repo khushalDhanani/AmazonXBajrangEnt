@@ -7,6 +7,7 @@ import {
   finTransactions,
   orderCostTreatments,
   orderItems,
+  orderReturns,
   orders,
   sellerAccounts,
   skuCosts,
@@ -129,37 +130,55 @@ function mapToNamedAmounts(map: Map<string, bigint>, currency: string): NamedBre
     .map(([breakdownType, amountMinor]) => ({ breakdownType, amountMinor, currency }));
 }
 
-function isSupersededDeferredTx(
-  tx: FinTransactionWithBreakdowns,
-  txIds: ReadonlySet<string>,
-  hasReleasedTx: boolean,
-): boolean {
-  if (tx.transactionStatus !== "DEFERRED_RELEASED") return false;
-  if (Array.isArray(tx.relatedIdentifiers)) {
-    for (const entry of tx.relatedIdentifiers) {
-      if (
-        typeof entry === "object" &&
-        entry !== null &&
-        (entry as { relatedIdentifierName?: unknown }).relatedIdentifierName ===
-          "RELEASE_TRANSACTION_ID"
-      ) {
-        const value = (entry as { relatedIdentifierValue?: unknown }).relatedIdentifierValue;
-        if (typeof value === "string" && txIds.has(value)) {
-          return true;
-        }
-      }
+function relatedIdentifierValues(tx: FinTransactionWithBreakdowns, name: string): string[] {
+  if (!Array.isArray(tx.relatedIdentifiers)) return [];
+  const values: string[] = [];
+  for (const entry of tx.relatedIdentifiers) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { relatedIdentifierName, relatedIdentifierValue } = entry as {
+      relatedIdentifierName?: unknown;
+      relatedIdentifierValue?: unknown;
+    };
+    if (relatedIdentifierName === name && typeof relatedIdentifierValue === "string") {
+      values.push(relatedIdentifierValue);
     }
   }
-  return hasReleasedTx;
+  return values;
+}
+
+/**
+ * IDs of `DEFERRED_RELEASED` transactions explicitly linked to a release transaction that is
+ * present: the deferred row names it (RELEASE_TRANSACTION_ID) or it names the deferred row
+ * (DEFERRED_TRANSACTION_ID). An unlinked deferred row is kept, even if other rows are RELEASED.
+ */
+export function supersededFinTransactionIds(
+  transactions: readonly FinTransactionWithBreakdowns[],
+): Set<string> {
+  const txIds = new Set(transactions.map((tx) => tx.transactionId));
+  const referencedAsDeferred = new Set(
+    transactions
+      .filter((tx) => tx.transactionStatus !== "DEFERRED_RELEASED")
+      .flatMap((tx) => relatedIdentifierValues(tx, "DEFERRED_TRANSACTION_ID")),
+  );
+  const superseded = new Set<string>();
+  for (const tx of transactions) {
+    if (tx.transactionStatus !== "DEFERRED_RELEASED") continue;
+    const releasedPresent = relatedIdentifierValues(tx, "RELEASE_TRANSACTION_ID").some(
+      (id) => id !== tx.transactionId && txIds.has(id),
+    );
+    if (releasedPresent || referencedAsDeferred.has(tx.transactionId)) {
+      superseded.add(tx.transactionId);
+    }
+  }
+  return superseded;
 }
 
 /** Drops superseded `DEFERRED_RELEASED` rows so a matured settlement is counted once. */
 export function activeFinTransactions(
   transactions: readonly FinTransactionWithBreakdowns[],
 ): FinTransactionWithBreakdowns[] {
-  const txIds = new Set(transactions.map((tx) => tx.transactionId));
-  const hasReleasedTx = transactions.some((tx) => tx.transactionStatus === "RELEASED");
-  return transactions.filter((tx) => !isSupersededDeferredTx(tx, txIds, hasReleasedTx));
+  const superseded = supersededFinTransactionIds(transactions);
+  return transactions.filter((tx) => !superseded.has(tx.transactionId));
 }
 
 function collectCategoryLines(
@@ -182,7 +201,7 @@ function collectCategoryLines(
  * Classifies Finances API v2024-06-19 breakdown lines for one order into verified top-level
  * buckets (ProductCharges, Tax, TaxCollectedAtSource, AmazonFees, PromoRebates, and
  * Other / unclassified), using the active transactions' `totalAmountMinor` as the authoritative
- * net settlement. Superseded `DEFERRED_RELEASED` rows (paired with a `RELEASED` transaction) are
+ * net settlement. Superseded `DEFERRED_RELEASED` rows (explicitly linked to a present release) are
  * excluded so matured settlements are never double-counted.
  */
 export function summarizeTransactionBreakdowns(
@@ -449,11 +468,15 @@ export function computeOrderProfit(input: {
   finance: Pick<OrderFinanceSummary, "status" | "currency" | "netSettlementMinor">;
   skuCosts: ReadonlyMap<string, SkuCostLookup>;
   returnTreatment: ReturnCostTreatment | null;
+  /** True when the returns reports (order_returns) hold at least one return for the order. */
+  hasReportedReturn: boolean;
 }): OrderProfit {
   const { items, finance, returnTreatment } = input;
   const active = activeFinTransactions(input.transactions);
   const currency = finance.currency;
-  const isReturned = active.some((tx) => tx.transactionType === "Refund");
+  // Either source counts: the returns report can arrive before the refund posts to Finances.
+  const isReturned =
+    input.hasReportedReturn || active.some((tx) => tx.transactionType === "Refund");
   const productChecks = compareProducts(items, active, finance.status);
   const notApplicable = finance.status === "not_applicable";
   const flagged = new Set(
@@ -687,6 +710,8 @@ export interface OrderFinanceDetail {
   profit: OrderProfit;
   /** Saved seller inputs for the order's SKUs (absent SKU = nothing entered). */
   skuCosts: Map<string, SkuCostLookup>;
+  /** Transactions excluded from net and profit as superseded deferred rows. */
+  supersededTransactionIds: Set<string>;
 }
 
 /** The seller's recovered/lost mark for a returned order, or null when not marked. */
@@ -770,7 +795,7 @@ export async function getOrderFinanceDetail(
 ): Promise<OrderFinanceDetail> {
   const transactions = await listOrderFinTransactions(db, sellerAccountId, amazonOrderId);
   const skus = [...new Set(items.map((item) => item.sku?.trim()).filter((s): s is string => !!s))];
-  const [costRows, returnTreatment] = await Promise.all([
+  const [costRows, returnTreatment, reportedReturns] = await Promise.all([
     skus.length > 0
       ? db
           .select()
@@ -778,6 +803,16 @@ export async function getOrderFinanceDetail(
           .where(and(eq(skuCosts.sellerAccountId, sellerAccountId), inArray(skuCosts.sku, skus)))
       : Promise.resolve([]),
     getOrderCostTreatment(db, sellerAccountId, amazonOrderId),
+    db
+      .select({ id: orderReturns.id })
+      .from(orderReturns)
+      .where(
+        and(
+          eq(orderReturns.sellerAccountId, sellerAccountId),
+          eq(orderReturns.amazonOrderId, amazonOrderId),
+        ),
+      )
+      .limit(1),
   ]);
 
   const summary = summarizeOrderFinances(transactions, fulfillmentStatus);
@@ -788,6 +823,7 @@ export async function getOrderFinanceDetail(
     finance: summary,
     skuCosts: costMap,
     returnTreatment,
+    hasReportedReturn: reportedReturns.length > 0,
   });
   return {
     summary,
@@ -795,6 +831,7 @@ export async function getOrderFinanceDetail(
     reconciliations: transactions.map(reconcileTransaction),
     profit,
     skuCosts: costMap,
+    supersededTransactionIds: supersededFinTransactionIds(transactions),
   };
 }
 

@@ -21,7 +21,12 @@ import {
   type OrderCostItemInput,
   type SkuCostLookup,
 } from "../index.ts";
-import { OrderNotFoundError, reconcileTransaction } from "../finance-summary.ts";
+import {
+  activeFinTransactions,
+  OrderNotFoundError,
+  reconcileTransaction,
+  supersededFinTransactionIds,
+} from "../finance-summary.ts";
 import { rawPayloads } from "../schema.ts";
 import { createTestDatabase, type TestDatabase } from "../testing.ts";
 
@@ -357,6 +362,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     skuCosts = costs(),
     returnTreatment: "recovered" | "lost" | null = null,
     orderItems: typeof items = items,
+    hasReportedReturn = false,
   ) {
     const finance = summarizeTransactionBreakdowns(transactions);
     return computeOrderProfit({
@@ -365,6 +371,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       finance,
       skuCosts,
       returnTreatment,
+      hasReportedReturn,
     });
   }
 
@@ -507,6 +514,61 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(lost.totalProfitMinor).toBe(40000n - 52555n - 495n - 6313n);
   });
 
+  it("treats a return in the returns reports as returned before the refund posts", () => {
+    const unmarked = profitFor([sale()], costs(), null, items, true);
+    expect(unmarked.isReturned).toBe(true);
+    expect(unmarked.reason).toBe("return_unmarked");
+    expect(unmarked.totalProfitMinor).toBeNull();
+
+    // Without a report row and without a Refund, the same sale is a normal sale.
+    expect(profitFor([sale()], costs(), "lost").isReturned).toBe(false);
+
+    expect(profitFor([sale()], costs(), "recovered", items, true).totalProfitMinor).toBe(100000n);
+    expect(profitFor([sale()], costs(), "lost", items, true).totalProfitMinor).toBe(
+      100000n - 52555n - 495n - 6313n,
+    );
+  });
+
+  it("drops a deferred row only when it is explicitly linked to a present release", () => {
+    const withLinks = (
+      t: FinTransactionWithBreakdowns,
+      links: { relatedIdentifierName: string; relatedIdentifierValue: string }[],
+    ): FinTransactionWithBreakdowns => ({ ...t, relatedIdentifiers: links });
+    const deferredSale = sale("DEFERRED_RELEASED");
+    const releasedRefund = tx("refund", "Refund", "RELEASED", -60000n, [
+      line("refund", "items/0/ProductCharges", -60000n, A),
+    ]);
+    const releasedSale = { ...sale(), id: "sale-rel", transactionId: "TX-TEST-sale-rel" };
+
+    // An unrelated RELEASED refund does not supersede the deferred sale.
+    const unlinked = [deferredSale, releasedRefund];
+    expect(supersededFinTransactionIds(unlinked).size).toBe(0);
+    expect(activeFinTransactions(unlinked)).toHaveLength(2);
+    expect(summarizeTransactionBreakdowns(unlinked).netSettlementMinor).toBe(40000n);
+
+    // A release ID that was not synced keeps the deferred row.
+    const missingRelease = withLinks(deferredSale, [
+      { relatedIdentifierName: "RELEASE_TRANSACTION_ID", relatedIdentifierValue: "TX-NOT-SYNCED" },
+    ]);
+    expect(supersededFinTransactionIds([missingRelease, releasedRefund]).size).toBe(0);
+
+    // Linked from the deferred row, or back from the released row: dropped once.
+    const forward = withLinks(deferredSale, [
+      {
+        relatedIdentifierName: "RELEASE_TRANSACTION_ID",
+        relatedIdentifierValue: "TX-TEST-sale-rel",
+      },
+    ]);
+    expect([...supersededFinTransactionIds([forward, releasedSale])]).toEqual(["TX-TEST-sale"]);
+    const backward = withLinks(releasedSale, [
+      { relatedIdentifierName: "DEFERRED_TRANSACTION_ID", relatedIdentifierValue: "TX-TEST-sale" },
+    ]);
+    expect([...supersededFinTransactionIds([deferredSale, backward])]).toEqual(["TX-TEST-sale"]);
+    expect(summarizeTransactionBreakdowns([deferredSale, backward]).netSettlementMinor).toBe(
+      100000n,
+    );
+  });
+
   it("derives no profit from deferred or missing finances", () => {
     const deferred = profitFor([sale("DEFERRED")]);
     expect(deferred.skus[0]).toMatchObject({
@@ -567,6 +629,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       finance,
       skuCosts: costs(),
       returnTreatment: null,
+      hasReportedReturn: false,
     });
     expect(profit.reason).toBe("not_applicable");
     expect(profit.skus[0]).toMatchObject({ reason: "not_applicable", profitMinor: null });

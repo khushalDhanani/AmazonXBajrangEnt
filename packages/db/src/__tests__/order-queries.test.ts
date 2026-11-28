@@ -630,5 +630,10 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     );
     expect(financeDetailA.transactions).toHaveLength(1);
     expect(financeDetailB.transactions).toHaveLength(0);
+    // Store A's return comes only from the returns report (no Refund transaction).
+    expect(financeDetailA.profit.isReturned).toBe(true);
+    expect(financeDetailA.profit.returnTreatment).toBe("lost");
+    expect(financeDetailB.profit.isReturned).toBe(false);
+    expect(financeDetailB.profit.returnTreatment).toBeNull();
   });
 });

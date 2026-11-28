@@ -47,9 +47,12 @@ function Difference({ value, currency }: { value: bigint | null; currency: strin
 function TransactionLines({
   tx,
   reconciliation,
+  superseded,
 }: {
   tx: FinTransactionWithBreakdowns;
   reconciliation: TransactionReconciliation | undefined;
+  /** Excluded from net and profit (see `supersededFinTransactionIds`). */
+  superseded: boolean;
 }) {
   const childrenOf = new Map<string, BreakdownLine[]>();
   for (const line of tx.breakdownLines) {
@@ -74,7 +77,7 @@ function TransactionLines({
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="font-medium">
           {tx.transactionType} · {formatText(tx.transactionStatus)}
-          {tx.transactionStatus === "DEFERRED_RELEASED" ? " (superseded)" : ""}
+          {superseded ? " (superseded)" : ""}
         </p>
         <p className="font-semibold">
           Amazon total {formatStoredAmount(tx.totalAmountMinor, tx.currency)}
@@ -180,7 +183,11 @@ export function FinancesSection({ finance }: { finance: OrderFinanceDetail }) {
           <ul className="space-y-3">
             {finance.transactions.map((tx, index) => (
               <li key={tx.id} className="rounded-lg border p-3">
-                <TransactionLines tx={tx} reconciliation={finance.reconciliations[index]} />
+                <TransactionLines
+                  tx={tx}
+                  reconciliation={finance.reconciliations[index]}
+                  superseded={finance.supersededTransactionIds.has(tx.transactionId)}
+                />
               </li>
             ))}
           </ul>
