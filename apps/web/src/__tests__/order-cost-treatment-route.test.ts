@@ -1,4 +1,9 @@
-import { ensureSellerAccount, getOrderCostTreatment, saveOrder } from "@amazonxbaj/db";
+import {
+  ensureSellerAccount,
+  getOrderCostTreatment,
+  orderItemCostTreatments,
+  saveOrder,
+} from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,6 +143,52 @@ describe("POST /api/order-cost-treatment (synthetic test fixtures)", () => {
     expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBe("recovered");
     expect((await POST(jsonRequest({ ...body, treatment: null }))).status).toBe(200);
     expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
+  });
+
+  it("saves a per-item mark with a returned count, separate from the order-level mark", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const fixture = ORDER_FIXTURES[0];
+    const itemId = fixture?.orderItems[0]?.orderItemId;
+    if (!fixture || !itemId) throw new Error("expected a fixture order item");
+    await saveOrder(testDb.db, account.id, fixture);
+    const body = { amazonOrderId: fixture.orderId, amazonOrderItemId: itemId };
+
+    expect(
+      (await POST(jsonRequest({ ...body, treatment: "lost", returnedQuantity: 1 }))).status,
+    ).toBe(200);
+    const rows = await testDb.db.select().from(orderItemCostTreatments);
+    expect(rows).toMatchObject([
+      {
+        amazonOrderId: fixture.orderId,
+        amazonOrderItemId: itemId,
+        treatment: "lost",
+        returnedQuantity: 1,
+      },
+    ]);
+    // The order-level mark is untouched.
+    expect(await getOrderCostTreatment(testDb.db, account.id, fixture.orderId)).toBeNull();
+
+    for (const bad of [-1, 1.5, "2"]) {
+      expect(
+        (await POST(jsonRequest({ ...body, treatment: "lost", returnedQuantity: bad }))).status,
+      ).toBe(400);
+    }
+    // A count without an item is rejected; an unknown item is not found.
+    expect(
+      (
+        await POST(
+          jsonRequest({ amazonOrderId: fixture.orderId, treatment: "lost", returnedQuantity: 1 }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (await POST(jsonRequest({ ...body, amazonOrderItemId: "not-an-item", treatment: "lost" })))
+        .status,
+    ).toBe(404);
+
+    expect((await POST(jsonRequest({ ...body, treatment: null }))).status).toBe(200);
+    expect(await testDb.db.select().from(orderItemCostTreatments)).toEqual([]);
   });
 
   it("rejects unauthorized cross-account writes with 403 and invalid input or unknown orders", async () => {

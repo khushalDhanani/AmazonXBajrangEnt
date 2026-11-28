@@ -1,4 +1,8 @@
-import { OrderNotFoundError, setOrderCostTreatment } from "@amazonxbaj/db";
+import {
+  OrderNotFoundError,
+  setOrderCostTreatment,
+  setOrderItemCostTreatment,
+} from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { getDb } from "@/server/db";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
@@ -6,7 +10,13 @@ import { rejectUnsafeJsonWrite } from "@/server/json-write-guard";
 
 const MAX_ORDER_ID_LENGTH = 64;
 
-/** Saves the seller's recovered/lost mark for a returned order's COGS and packing. */
+const MAX_RETURNED_QUANTITY = 100000;
+
+/**
+ * Saves the seller's recovered/lost mark for a returned order's COGS and packing: for one order
+ * item when `amazonOrderItemId` is given (with an optional `returnedQuantity`), else for the
+ * whole order.
+ */
 export async function POST(request: Request) {
   const rejected = rejectUnsafeJsonWrite(request);
   if (rejected) return rejected;
@@ -39,13 +49,58 @@ export async function POST(request: Request) {
     );
   }
 
+  const rawItemId = record.amazonOrderItemId;
+  let amazonOrderItemId: string | null = null;
+  if (rawItemId !== undefined && rawItemId !== null) {
+    if (
+      typeof rawItemId !== "string" ||
+      !rawItemId.trim() ||
+      rawItemId.trim().length > MAX_ORDER_ID_LENGTH
+    ) {
+      return NextResponse.json({ error: "Invalid amazonOrderItemId" }, { status: 400 });
+    }
+    amazonOrderItemId = rawItemId.trim();
+  }
+  const rawQuantity = record.returnedQuantity;
+  if (
+    rawQuantity !== undefined &&
+    rawQuantity !== null &&
+    (typeof rawQuantity !== "number" ||
+      !Number.isInteger(rawQuantity) ||
+      rawQuantity < 0 ||
+      rawQuantity > MAX_RETURNED_QUANTITY)
+  ) {
+    return NextResponse.json(
+      { error: "returnedQuantity must be a whole number, zero or more" },
+      { status: 400 },
+    );
+  }
+  const returnedQuantity = typeof rawQuantity === "number" ? rawQuantity : null;
+  if (amazonOrderItemId === null && returnedQuantity !== null) {
+    return NextResponse.json(
+      { error: "returnedQuantity needs amazonOrderItemId" },
+      { status: 400 },
+    );
+  }
+
   const db = getDb();
   try {
     const account = await resolveApiSellerAccount(db, session, record.sellerAccountId);
     if (!account.ok) {
       return NextResponse.json({ error: account.error }, { status: account.status });
     }
-    await setOrderCostTreatment(db, account.sellerAccountId, amazonOrderId, treatment);
+    if (amazonOrderItemId === null) {
+      await setOrderCostTreatment(db, account.sellerAccountId, amazonOrderId, treatment);
+    } else {
+      await setOrderItemCostTreatment(
+        db,
+        account.sellerAccountId,
+        amazonOrderId,
+        amazonOrderItemId,
+        treatment,
+        returnedQuantity,
+      );
+    }
     return NextResponse.json({ ok: true, treatment });
   } catch (error: unknown) {
     const notFound = error instanceof OrderNotFoundError;

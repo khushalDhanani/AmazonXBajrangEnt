@@ -386,6 +386,78 @@ export const orderCostTreatments = pgTable(
 );
 
 /**
+ * The seller's mark for one returned order item: whether the returned units' COGS and packing
+ * were recovered or lost. `returnedQuantity` is the seller's count of returned units, used only
+ * when the returns reports give none; null means "use the reports". An item without a row falls
+ * back to the order-level mark in `order_cost_treatments`.
+ */
+export const orderItemCostTreatments = pgTable(
+  "order_item_cost_treatments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    amazonOrderItemId: text("amazon_order_item_id").notNull(),
+    treatment: text("treatment").notNull(),
+    returnedQuantity: integer("returned_quantity"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("order_item_cost_treatments_seller_item_uidx").on(
+      t.sellerAccountId,
+      t.amazonOrderId,
+      t.amazonOrderItemId,
+    ),
+    check(
+      "order_item_cost_treatments_treatment_check",
+      sql`${t.treatment} IN ('recovered', 'lost')`,
+    ),
+    check(
+      "order_item_cost_treatments_returned_quantity_check",
+      sql`${t.returnedQuantity} IS NULL OR ${t.returnedQuantity} >= 0`,
+    ),
+  ],
+);
+
+/**
+ * History of the seller's per-SKU costs. Each save adds a version effective from that moment;
+ * an order uses the version in force at its purchase date, and orders bought before the first
+ * version use the first version. `sku_costs` keeps the current value.
+ */
+export const skuCostVersions = pgTable(
+  "sku_cost_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    sku: text("sku").notNull(),
+    cogsMinor: bigint("cogs_minor", { mode: "bigint" }),
+    packagingMinor: bigint("packaging_minor", { mode: "bigint" }),
+    gstRateBp: integer("gst_rate_bp"),
+    gstMode: text("gst_mode"),
+    currency: char("currency", { length: 3 }).notNull(),
+    effectiveFrom: timestamp("effective_from", { withTimezone: true, mode: "date" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("sku_cost_versions_seller_sku_effective_idx").on(
+      t.sellerAccountId,
+      t.sku,
+      t.effectiveFrom,
+    ),
+    check(
+      "sku_cost_versions_gst_rate_bp_check",
+      sql`${t.gstRateBp} >= 0 AND ${t.gstRateBp} <= 10000`,
+    ),
+    check("sku_cost_versions_gst_mode_check", sql`${t.gstMode} IN ('inclusive', 'exclusive')`),
+  ],
+);
+
+/**
  * Seller listings from Listings Items API v2021-08-01 searchListingsItems (`summaries`), one row
  * per SKU and marketplace. Nullable fields are null when Amazon returned no value. `lastSeenAt`
  * is the start of the latest sync run that returned this SKU; a row whose `lastSeenAt` is older

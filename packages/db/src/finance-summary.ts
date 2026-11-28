@@ -6,10 +6,12 @@ import {
   finBreakdownLines,
   finTransactions,
   orderCostTreatments,
+  orderItemCostTreatments,
   orderItems,
   orderReturns,
   orders,
   sellerAccounts,
+  skuCostVersions,
   skuCosts,
   syncState,
 } from "./schema.ts";
@@ -66,6 +68,8 @@ export type ReturnCostTreatment = "recovered" | "lost";
 export interface OrderCostItemInput {
   /** The stored order item's ID, carried into its ProductCheck. */
   orderItemId?: string;
+  /** Amazon's order item ID; per-item return marks are keyed by it. */
+  amazonOrderItemId?: string;
   sku: string | null;
   asin: string | null;
   quantityOrdered: number | null;
@@ -85,6 +89,40 @@ export interface ProductCheck {
   financeSku: string | null;
   financeAsin: string | null;
   issue: string | null;
+}
+
+/** One return event from the returns reports (order_returns); quantity null = not reported. */
+export interface ReportedReturn {
+  sku: string;
+  quantity: number | null;
+}
+
+/** The seller's mark for one order item; `returnedQuantity` is their count when reports have none. */
+export interface ItemCostTreatment {
+  treatment: ReturnCostTreatment;
+  returnedQuantity: number | null;
+}
+
+/** How returns affect one order item's charged costs. */
+export interface ItemReturnState {
+  orderItemId: string | null;
+  amazonOrderItemId: string | null;
+  sku: string | null;
+  quantityOrdered: number | null;
+  /** Returned units from the returns reports; null when the reports give no count. */
+  reportedQuantity: number | null;
+  /**
+   * Units treated as returned: the reports, else the seller's count, else every unit when only an
+   * order-level mark exists. Null when unknown.
+   */
+  returnedQuantity: number | null;
+  /** The item's own mark, else the order-level mark. */
+  treatment: ReturnCostTreatment | null;
+  itemTreatment: ItemCostTreatment | null;
+  /** True when profit waits for the seller: a returned count or a recovered/lost mark. */
+  needsMark: boolean;
+  /** Units whose COGS, packing and GST are charged: kept units, plus returned units marked lost. */
+  chargedQuantity: number | null;
 }
 
 /** Profit terms for one SKU. Every term is shown separately; null means not available. */
@@ -108,14 +146,19 @@ export interface SkuProfitRow {
 export interface OrderProfit {
   currency: string | null;
   isReturned: boolean;
+  /** The order-level mark (applies to items without their own mark). */
   returnTreatment: ReturnCostTreatment | null;
+  /** Per order item return state, in item order (empty when the order is not returned). */
+  itemReturns: ItemReturnState[];
   productChecks: ProductCheck[];
   /** Amazon net per transaction type (e.g. sale and refund as separate rows), active only. */
   netByTransactionType: NamedBreakdownAmount[];
   skus: SkuProfitRow[];
   /**
-   * Amazon item lines without a ProductContext SKU, plus transactions without item lines. Null
-   * when Amazon returned no such lines (or no transactions), never a defaulted zero.
+   * Order-level charges: Amazon item lines without a ProductContext SKU, plus transactions without
+   * item lines, on an order with several SKUs. Per-SKU profit excludes them; the order total
+   * includes them. Null when there are none, or when the order has one SKU (they are then that
+   * SKU's), never a defaulted zero.
    */
   unattributedNetMinor: bigint | null;
   amazonNetMinor: bigint | null;
@@ -158,28 +201,21 @@ function relatedIdentifierValues(tx: FinTransactionWithBreakdowns, name: string)
 }
 
 /**
- * IDs of `DEFERRED_RELEASED` transactions explicitly linked to a release transaction that is
- * present: the deferred row names it (RELEASE_TRANSACTION_ID) or it names the deferred row
- * (DEFERRED_TRANSACTION_ID). An unlinked deferred row is kept, even if other rows are RELEASED.
+ * IDs of `DEFERRED_RELEASED` transactions explicitly linked, through a RELEASE_TRANSACTION_ID
+ * related identifier, to a release transaction that is present. Any other deferred row is kept,
+ * even when other rows are RELEASED.
  */
 export function supersededFinTransactionIds(
   transactions: readonly FinTransactionWithBreakdowns[],
 ): Set<string> {
   const txIds = new Set(transactions.map((tx) => tx.transactionId));
-  const referencedAsDeferred = new Set(
-    transactions
-      .filter((tx) => tx.transactionStatus !== "DEFERRED_RELEASED")
-      .flatMap((tx) => relatedIdentifierValues(tx, "DEFERRED_TRANSACTION_ID")),
-  );
   const superseded = new Set<string>();
   for (const tx of transactions) {
     if (tx.transactionStatus !== "DEFERRED_RELEASED") continue;
     const releasedPresent = relatedIdentifierValues(tx, "RELEASE_TRANSACTION_ID").some(
       (id) => id !== tx.transactionId && txIds.has(id),
     );
-    if (releasedPresent || referencedAsDeferred.has(tx.transactionId)) {
-      superseded.add(tx.transactionId);
-    }
+    if (releasedPresent) superseded.add(tx.transactionId);
   }
   return superseded;
 }
@@ -470,36 +506,116 @@ function compareProducts(
   return checks;
 }
 
+function itemReturnStates(
+  items: readonly OrderCostItemInput[],
+  isReturned: boolean,
+  returns: readonly ReportedReturn[],
+  orderTreatment: ReturnCostTreatment | null,
+  itemTreatments: ReadonlyMap<string, ItemCostTreatment>,
+): ItemReturnState[] {
+  // Returned units per SKU from the reports; null when any event for the SKU has no count.
+  const remaining = new Map<string, number | null>();
+  for (const ret of returns) {
+    const previous = remaining.has(ret.sku) ? (remaining.get(ret.sku) ?? null) : 0;
+    remaining.set(
+      ret.sku,
+      previous === null || ret.quantity === null ? null : previous + ret.quantity,
+    );
+  }
+  return items.map((item) => {
+    const sku = item.sku?.trim() || null;
+    const ordered = item.quantityOrdered;
+    const itemTreatment =
+      item.amazonOrderItemId === undefined
+        ? null
+        : (itemTreatments.get(item.amazonOrderItemId) ?? null);
+    let reportedQuantity: number | null = 0;
+    if (!isReturned) {
+      reportedQuantity = 0;
+    } else if (sku !== null && remaining.has(sku)) {
+      const left = remaining.get(sku) ?? null;
+      if (left === null || ordered === null) {
+        reportedQuantity = null;
+      } else {
+        // Several items with one SKU share the SKU's returned units in item order.
+        reportedQuantity = Math.min(left, ordered);
+        remaining.set(sku, left - reportedQuantity);
+      }
+    } else {
+      // Reports exist but not for this SKU: none of it came back. A Refund alone gives no count.
+      reportedQuantity = returns.length > 0 ? 0 : null;
+    }
+    const returnedQuantity =
+      reportedQuantity ??
+      itemTreatment?.returnedQuantity ??
+      (orderTreatment !== null && itemTreatment === null ? ordered : null);
+    const treatment = itemTreatment?.treatment ?? orderTreatment;
+    const returned = returnedQuantity === null ? null : Math.min(returnedQuantity, ordered ?? 0);
+    const needsMark = returned === null || (returned > 0 && treatment === null);
+    const chargedQuantity =
+      ordered === null || returned === null || needsMark
+        ? null
+        : ordered - returned + (treatment === "lost" ? returned : 0);
+    return {
+      orderItemId: item.orderItemId ?? null,
+      amazonOrderItemId: item.amazonOrderItemId ?? null,
+      sku,
+      quantityOrdered: ordered,
+      reportedQuantity,
+      returnedQuantity,
+      treatment,
+      itemTreatment,
+      needsMark,
+      chargedQuantity,
+    };
+  });
+}
+
 /**
  * Per-SKU and order profit: Amazon net (Finances API) - COGS - packing - GST, with every term
- * kept separately. Costs use the Orders API quantity of every item line for the SKU. GST is
- * `(COGS + packing) * rate` and deducted only in exclusive mode; in inclusive mode the included
- * portion `(COGS + packing) * rate / (1 + rate)` is shown but not deducted. A returned order needs
- * the seller's mark: "recovered" charges no COGS, packing or GST, "lost" charges them in full.
- * Profit is derived only from posted transactions with complete, agreeing data; otherwise it is
- * null and `reason` says why. Amazon's transaction totals are the order's net.
+ * kept separately. GST is `(COGS + packing) * rate` and deducted only in exclusive mode; in
+ * inclusive mode the included portion `(COGS + packing) * rate / (1 + rate)` is shown but not
+ * deducted. Costs are charged per order item for its kept units plus its returned units marked
+ * "lost"; returned units marked "recovered" are not charged. A returned item needs a returned
+ * count (from the returns reports or the seller) and a mark. On a one-SKU order the SKU's Amazon
+ * net is the order's settlement total, so SKU and order profit agree. Profit is derived only from
+ * posted transactions with complete, agreeing data; otherwise it is null and `reason` says why.
  */
 export function computeOrderProfit(input: {
   items: readonly OrderCostItemInput[];
   transactions: readonly FinTransactionWithBreakdowns[];
   finance: Pick<OrderFinanceSummary, "status" | "currency" | "netSettlementMinor">;
   skuCosts: ReadonlyMap<string, SkuCostLookup>;
+  /** The order-level mark; items without their own mark use it. */
   returnTreatment: ReturnCostTreatment | null;
-  /** True when the returns reports (order_returns) hold at least one return for the order. */
-  hasReportedReturn: boolean;
+  /** Per-item marks keyed by Amazon order item ID. */
+  itemTreatments?: ReadonlyMap<string, ItemCostTreatment>;
+  /** The order's rows in the returns reports (order_returns). */
+  returns: readonly ReportedReturn[];
 }): OrderProfit {
   const { items, finance, returnTreatment } = input;
   const active = activeFinTransactions(input.transactions);
   const currency = finance.currency;
   // Either source counts: the returns report can arrive before the refund posts to Finances.
   const isReturned =
-    input.hasReportedReturn || active.some((tx) => tx.transactionType === "Refund");
+    input.returns.length > 0 || active.some((tx) => tx.transactionType === "Refund");
+  const itemReturns = itemReturnStates(
+    items,
+    isReturned,
+    input.returns,
+    returnTreatment,
+    input.itemTreatments ?? new Map(),
+  );
   const productChecks = compareProducts(items, active, finance.status);
   const notApplicable = finance.status === "not_applicable";
   const flagged = new Set(
     productChecks.filter((c) => c.issue !== null).flatMap((c) => [c.orderSku, c.financeSku]),
   );
   const anyFlag = productChecks.some((c) => c.issue !== null);
+
+  const distinctSkus = new Set(items.map((item) => item.sku?.trim() || null));
+  const onlySku =
+    distinctSkus.size === 1 && !distinctSkus.has(null) ? ([...distinctSkus][0] ?? null) : null;
 
   let unattributedSum = 0n;
   let hasUnattributed = false;
@@ -520,17 +636,38 @@ export function computeOrderProfit(input: {
       }
     }
   }
+  // One SKU: every line is that SKU's, and its net is Amazon's settlement total.
+  if (onlySku !== null && active.length > 0 && finance.netSettlementMinor !== null) {
+    netBySku.set(onlySku, finance.netSettlementMinor);
+  }
+  const orderLevelMinor =
+    onlySku === null && hasUnattributed && currency !== null ? unattributedSum : null;
 
   const order: (string | null)[] = [];
-  const qtyBySku = new Map<string | null, number | null>();
-  for (const item of items) {
-    const sku = item.sku?.trim() || null;
-    if (!qtyBySku.has(sku)) order.push(sku);
-    const previous = qtyBySku.has(sku) ? (qtyBySku.get(sku) ?? null) : 0;
-    qtyBySku.set(
-      sku,
-      previous === null || item.quantityOrdered === null ? null : previous + item.quantityOrdered,
-    );
+  const bySku = new Map<
+    string | null,
+    { quantity: number | null; charged: number | null; returns: ItemReturnState[] }
+  >();
+  for (const state of itemReturns) {
+    const entry = bySku.get(state.sku);
+    if (!entry) {
+      order.push(state.sku);
+      bySku.set(state.sku, {
+        quantity: state.quantityOrdered,
+        charged: state.chargedQuantity,
+        returns: [state],
+      });
+      continue;
+    }
+    entry.quantity =
+      entry.quantity === null || state.quantityOrdered === null
+        ? null
+        : entry.quantity + state.quantityOrdered;
+    entry.charged =
+      entry.charged === null || state.chargedQuantity === null
+        ? null
+        : entry.charged + state.chargedQuantity;
+    entry.returns.push(state);
   }
 
   const financeReason: ProfitUnavailableReason | null =
@@ -541,7 +678,9 @@ export function computeOrderProfit(input: {
       : finance.status;
 
   const skus: SkuProfitRow[] = order.map((sku) => {
-    const quantity = qtyBySku.get(sku) ?? null;
+    const entry = bySku.get(sku);
+    const quantity = entry?.quantity ?? null;
+    const needsMark = entry?.returns.some((state) => state.needsMark) ?? false;
     const cost = sku === null ? undefined : input.skuCosts.get(sku);
     const usableCost = cost && (currency === null || cost.currency === currency) ? cost : undefined;
     const gstMode =
@@ -549,13 +688,17 @@ export function computeOrderProfit(input: {
         ? usableCost.gstMode
         : null;
     const gstRateBp = usableCost?.gstRateBp ?? null;
-    const qty = quantity === null || sku === null ? null : BigInt(quantity);
-    const recovered = isReturned && returnTreatment === "recovered";
+    const charged =
+      sku === null || entry?.charged === null || entry?.charged === undefined
+        ? null
+        : BigInt(entry.charged);
 
-    let cogsMinor: bigint | null =
-      qty !== null && usableCost?.cogsMinor != null ? qty * usableCost.cogsMinor : null;
-    let packingMinor: bigint | null =
-      qty !== null && usableCost?.packagingMinor != null ? qty * usableCost.packagingMinor : null;
+    const cogsMinor: bigint | null =
+      charged !== null && usableCost?.cogsMinor != null ? charged * usableCost.cogsMinor : null;
+    const packingMinor: bigint | null =
+      charged !== null && usableCost?.packagingMinor != null
+        ? charged * usableCost.packagingMinor
+        : null;
     const base = cogsMinor !== null && packingMinor !== null ? cogsMinor + packingMinor : null;
     let gstMinor: bigint | null = null;
     let gstIncludedMinor: bigint | null = null;
@@ -568,12 +711,12 @@ export function computeOrderProfit(input: {
         gstIncludedMinor = roundHalfUp(base * bp, 10000n + bp);
       }
     }
-    if (recovered) {
-      cogsMinor = cogsMinor === null ? null : 0n;
-      packingMinor = packingMinor === null ? null : 0n;
-      gstMinor = gstMinor === null ? null : 0n;
-    }
 
+    const returnedTreatments = new Set(
+      (entry?.returns ?? [])
+        .filter((state) => (state.returnedQuantity ?? 0) > 0)
+        .map((state) => state.treatment),
+    );
     const amazonNetMinor = sku === null ? null : (netBySku.get(sku) ?? null);
     const reason: ProfitUnavailableReason | null = notApplicable
       ? "not_applicable"
@@ -591,7 +734,7 @@ export function computeOrderProfit(input: {
                   ? "gst_mode_not_set"
                   : flagged.has(sku) || amazonNetMinor === null
                     ? (financeReason ?? "sku_mismatch")
-                    : isReturned && returnTreatment === null
+                    : needsMark
                       ? "return_unmarked"
                       : financeReason;
 
@@ -605,7 +748,7 @@ export function computeOrderProfit(input: {
       gstIncludedMinor,
       gstRateBp,
       gstMode,
-      returnTreatment: isReturned ? returnTreatment : null,
+      returnTreatment: returnedTreatments.size === 1 ? ([...returnedTreatments][0] ?? null) : null,
       profitMinor:
         reason === null && amazonNetMinor !== null && cogsMinor !== null && packingMinor !== null
           ? amazonNetMinor - cogsMinor - packingMinor - (gstMinor ?? 0n)
@@ -627,6 +770,7 @@ export function computeOrderProfit(input: {
   const totalPackingMinor = sumOf((r) => r.packingMinor);
   const totalGstMinor = sumOf((r) => r.gstMinor);
 
+  const anyNeedsMark = itemReturns.some((state) => state.needsMark);
   const costReason = COST_REASONS.find((r) => skus.some((row) => row.reason === r)) ?? null;
   const reason: ProfitUnavailableReason | null = notApplicable
     ? "not_applicable"
@@ -635,7 +779,7 @@ export function computeOrderProfit(input: {
       : (costReason ??
         (anyFlag
           ? (financeReason ?? "sku_mismatch")
-          : isReturned && returnTreatment === null
+          : anyNeedsMark
             ? "return_unmarked"
             : financeReason));
 
@@ -654,10 +798,11 @@ export function computeOrderProfit(input: {
     currency,
     isReturned,
     returnTreatment: isReturned ? returnTreatment : null,
+    itemReturns: isReturned ? itemReturns : [],
     productChecks,
     netByTransactionType: currency === null ? [] : mapToNamedAmounts(byType, currency),
     skus,
-    unattributedNetMinor: hasUnattributed && currency !== null ? unattributedSum : null,
+    unattributedNetMinor: orderLevelMinor,
     amazonNetMinor: finance.netSettlementMinor,
     totalCogsMinor,
     totalPackingMinor,
@@ -727,8 +872,10 @@ export interface OrderFinanceDetail {
   transactions: FinTransactionWithBreakdowns[];
   reconciliations: TransactionReconciliation[];
   profit: OrderProfit;
-  /** Saved seller inputs for the order's SKUs (absent SKU = nothing entered). */
+  /** The cost version each SKU uses for this order (in force at its purchase date). */
   skuCosts: Map<string, SkuCostLookup>;
+  /** The SKUs' current costs, which a save replaces (they can differ for older orders). */
+  currentSkuCosts: Map<string, SkuCostLookup>;
   /** Transactions excluded from net and profit as superseded deferred rows. */
   supersededTransactionIds: Set<string>;
 }
@@ -797,6 +944,59 @@ export async function setOrderCostTreatment(
     });
 }
 
+/**
+ * Saves the seller's recovered/lost mark for one order item; null removes it (the item then uses
+ * the order-level mark). `returnedQuantity` is the seller's count of returned units, used only
+ * when the returns reports give none.
+ */
+export async function setOrderItemCostTreatment(
+  db: Database,
+  sellerAccountId: string,
+  amazonOrderId: string,
+  amazonOrderItemId: string,
+  treatment: ReturnCostTreatment | null,
+  returnedQuantity: number | null,
+): Promise<void> {
+  if (returnedQuantity !== null && (!Number.isInteger(returnedQuantity) || returnedQuantity < 0)) {
+    throw new Error("Returned quantity must be a whole number, zero or more");
+  }
+  const [item] = await db
+    .select({ id: orderItems.id })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(
+      and(
+        eq(orders.sellerAccountId, sellerAccountId),
+        eq(orders.amazonOrderId, amazonOrderId),
+        eq(orderItems.amazonOrderItemId, amazonOrderItemId),
+      ),
+    )
+    .limit(1);
+  if (!item) {
+    throw new OrderNotFoundError();
+  }
+  const key = and(
+    eq(orderItemCostTreatments.sellerAccountId, sellerAccountId),
+    eq(orderItemCostTreatments.amazonOrderId, amazonOrderId),
+    eq(orderItemCostTreatments.amazonOrderItemId, amazonOrderItemId),
+  );
+  if (treatment === null) {
+    await db.delete(orderItemCostTreatments).where(key);
+    return;
+  }
+  await db
+    .insert(orderItemCostTreatments)
+    .values({ sellerAccountId, amazonOrderId, amazonOrderItemId, treatment, returnedQuantity })
+    .onConflictDoUpdate({
+      target: [
+        orderItemCostTreatments.sellerAccountId,
+        orderItemCostTreatments.amazonOrderId,
+        orderItemCostTreatments.amazonOrderItemId,
+      ],
+      set: { treatment, returnedQuantity, updatedAt: new Date() },
+    });
+}
+
 function toTreatment(value: string | undefined): ReturnCostTreatment | null {
   return value === "recovered" || value === "lost" ? value : null;
 }
@@ -813,36 +1013,77 @@ export async function getOrderFinanceDetail(
   fulfillmentStatus: string | null,
 ): Promise<OrderFinanceDetail> {
   const skus = [...new Set(items.map((item) => item.sku?.trim()).filter((s): s is string => !!s))];
-  const [transactions, costRows, returnTreatment, reportedReturns] = await Promise.all([
-    listOrderFinTransactions(db, sellerAccountId, amazonOrderId),
-    skus.length > 0
-      ? db
-          .select()
-          .from(skuCosts)
-          .where(and(eq(skuCosts.sellerAccountId, sellerAccountId), inArray(skuCosts.sku, skus)))
-      : Promise.resolve([]),
-    getOrderCostTreatment(db, sellerAccountId, amazonOrderId),
-    db
-      .select({ id: orderReturns.id })
-      .from(orderReturns)
-      .where(
-        and(
-          eq(orderReturns.sellerAccountId, sellerAccountId),
-          eq(orderReturns.amazonOrderId, amazonOrderId),
+  const [transactions, currentRows, versionRows, purchase, returnTreatment, itemMarks, returnRows] =
+    await Promise.all([
+      listOrderFinTransactions(db, sellerAccountId, amazonOrderId),
+      skus.length > 0
+        ? db
+            .select()
+            .from(skuCosts)
+            .where(and(eq(skuCosts.sellerAccountId, sellerAccountId), inArray(skuCosts.sku, skus)))
+        : Promise.resolve([]),
+      skus.length > 0
+        ? db
+            .select()
+            .from(skuCostVersions)
+            .where(
+              and(
+                eq(skuCostVersions.sellerAccountId, sellerAccountId),
+                inArray(skuCostVersions.sku, skus),
+              ),
+            )
+            .orderBy(asc(skuCostVersions.effectiveFrom), asc(skuCostVersions.createdAt))
+        : Promise.resolve([]),
+      db
+        .select({ createdTime: orders.createdTime })
+        .from(orders)
+        .where(
+          and(eq(orders.sellerAccountId, sellerAccountId), eq(orders.amazonOrderId, amazonOrderId)),
+        )
+        .limit(1),
+      getOrderCostTreatment(db, sellerAccountId, amazonOrderId),
+      db
+        .select()
+        .from(orderItemCostTreatments)
+        .where(
+          and(
+            eq(orderItemCostTreatments.sellerAccountId, sellerAccountId),
+            eq(orderItemCostTreatments.amazonOrderId, amazonOrderId),
+          ),
         ),
-      )
-      .limit(1),
-  ]);
+      db
+        .select({ sku: orderReturns.sku, quantity: orderReturns.quantity })
+        .from(orderReturns)
+        .where(
+          and(
+            eq(orderReturns.sellerAccountId, sellerAccountId),
+            eq(orderReturns.amazonOrderId, amazonOrderId),
+          ),
+        ),
+    ]);
+
+  const currentMap = new Map<string, SkuCostLookup>(currentRows.map((row) => [row.sku, row]));
+  const costMap = costVersionsAt(versionRows, purchase[0]?.createdTime ?? null);
+  const itemTreatments = new Map<string, ItemCostTreatment>();
+  for (const mark of itemMarks) {
+    const treatment = toTreatment(mark.treatment);
+    if (treatment !== null) {
+      itemTreatments.set(mark.amazonOrderItemId, {
+        treatment,
+        returnedQuantity: mark.returnedQuantity,
+      });
+    }
+  }
 
   const summary = summarizeOrderFinances(transactions, fulfillmentStatus);
-  const costMap = new Map<string, SkuCostLookup>(costRows.map((row) => [row.sku, row]));
   const profit = computeOrderProfit({
     items,
     transactions,
     finance: summary,
     skuCosts: costMap,
     returnTreatment,
-    hasReportedReturn: reportedReturns.length > 0,
+    itemTreatments,
+    returns: returnRows,
   });
   return {
     summary,
@@ -850,8 +1091,29 @@ export async function getOrderFinanceDetail(
     reconciliations: transactions.map(reconcileTransaction),
     profit,
     skuCosts: costMap,
+    currentSkuCosts: currentMap,
     supersededTransactionIds: supersededFinTransactionIds(transactions),
   };
+}
+
+/**
+ * The cost version each SKU uses for an order bought at `purchasedAt`: the latest version in
+ * force then, or the SKU's first version for orders bought before it. `versions` must be sorted by
+ * effective date.
+ */
+export function costVersionsAt(
+  versions: readonly (SkuCostLookup & { effectiveFrom: Date })[],
+  purchasedAt: Date | null,
+): Map<string, SkuCostLookup> {
+  const chosen = new Map<string, SkuCostLookup>();
+  for (const version of versions) {
+    const effective =
+      purchasedAt === null || version.effectiveFrom.getTime() <= purchasedAt.getTime();
+    if (!chosen.has(version.sku) || effective) {
+      chosen.set(version.sku, version);
+    }
+  }
+  return chosen;
 }
 
 export type FinanceFilterStatus = "all" | "settled" | "pending";

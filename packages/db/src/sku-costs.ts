@@ -7,6 +7,7 @@ import {
   listingItems,
   orderItems,
   sellerAccounts,
+  skuCostVersions,
   skuCosts,
   syncState,
 } from "./schema.ts";
@@ -244,10 +245,11 @@ export interface UpsertSkuCostInput {
 const SUPPORTED_COST_CURRENCIES = new Set(["INR"]);
 
 /**
- * Validates and upserts the seller's COGS and packaging cost for a SKU.
+ * Validates and upserts the seller's COGS and packaging cost for a SKU, and records the saved
+ * values as a new cost version effective from now (in the same transaction).
  */
 export async function upsertSkuCost(
-  db: Pick<Database, "select" | "selectDistinct" | "insert">,
+  db: Pick<Database, "select" | "selectDistinct" | "insert" | "transaction">,
   input: UpsertSkuCostInput,
   /** requireAmazonSku rejects a SKU that no listing, Orders API item or Finances line has. */
   options: { requireAmazonSku?: boolean } = {},
@@ -315,29 +317,43 @@ export async function upsertSkuCost(
     throw new Error(`SKU not found in Amazon data: ${sku}`);
   }
 
-  const now = new Date();
-  const [saved] = await db
-    .insert(skuCosts)
-    .values({
-      sellerAccountId,
-      sku,
-      ...fields,
-      currency,
-    })
-    .onConflictDoUpdate({
-      target: [skuCosts.sellerAccountId, skuCosts.sku],
-      set: {
+  const accountId = sellerAccountId;
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    const [saved] = await tx
+      .insert(skuCosts)
+      .values({
+        sellerAccountId: accountId,
+        sku,
         ...fields,
         currency,
-        updatedAt: now,
-      },
-    })
-    .returning();
+      })
+      .onConflictDoUpdate({
+        target: [skuCosts.sellerAccountId, skuCosts.sku],
+        set: {
+          ...fields,
+          currency,
+          updatedAt: now,
+        },
+      })
+      .returning();
 
-  if (!saved) {
-    throw new Error(`Failed to save cost for SKU ${sku}`);
-  }
-  return saved;
+    if (!saved) {
+      throw new Error(`Failed to save cost for SKU ${sku}`);
+    }
+    // Orders bought from now on use these values; earlier orders keep the version they had.
+    await tx.insert(skuCostVersions).values({
+      sellerAccountId: accountId,
+      sku,
+      cogsMinor: saved.cogsMinor,
+      packagingMinor: saved.packagingMinor,
+      gstRateBp: saved.gstRateBp,
+      gstMode: saved.gstMode,
+      currency: saved.currency,
+      effectiveFrom: now,
+    });
+    return saved;
+  });
 }
 
 /** SKUs Amazon returned for an account: listings, Orders API items and Finances ProductContext. */

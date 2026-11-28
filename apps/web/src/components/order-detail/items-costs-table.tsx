@@ -12,17 +12,23 @@ import {
 } from "@/components/ui/table";
 import { formatText } from "@/lib/format";
 import { ItemCostForm } from "./item-cost-form";
+import { ItemReturnMark } from "./item-return-mark";
 import type { ItemCostRow } from "./item-rows";
 
-const COLUMNS = 9;
+const COLUMNS = 10;
 
 /** Orders API items with the seller's per-SKU costs, editable inline (one form per SKU). */
 export function ItemsCostsTable({
   rows,
   sellerAccountId,
+  amazonOrderId,
+  orderLevelCharges,
 }: {
   rows: ItemCostRow[];
   sellerAccountId: string;
+  amazonOrderId: string;
+  /** Formatted order-level charges excluded from per-SKU profit (multi-SKU orders), or null. */
+  orderLevelCharges: string | null;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const flagged = rows.filter((row) => row.issue !== null).length;
@@ -53,6 +59,7 @@ export function ItemsCostsTable({
             <TableHead className="text-right">COGS / unit</TableHead>
             <TableHead className="text-right">Packing / unit</TableHead>
             <TableHead>GST</TableHead>
+            <TableHead className="text-right">Profit</TableHead>
             <TableHead>
               <span className="sr-only">Actions</span>
             </TableHead>
@@ -105,6 +112,9 @@ export function ItemsCostsTable({
                       </span>
                     ) : null}
                   </TableCell>
+                  <TableCell className="text-right font-semibold">
+                    {row.profit ?? (row.orderSku !== null ? "In row above" : null)}
+                  </TableCell>
                   <TableCell className="text-right">
                     {row.editsCosts && row.orderSku !== null ? (
                       <Button
@@ -123,6 +133,18 @@ export function ItemsCostsTable({
                     ) : null}
                   </TableCell>
                 </TableRow>
+                {row.returnState && row.orderSku !== null ? (
+                  <TableRow className="hover:bg-transparent">
+                    <TableCell colSpan={COLUMNS} className="whitespace-normal">
+                      <ItemReturnMark
+                        state={row.returnState}
+                        sku={row.orderSku}
+                        sellerAccountId={sellerAccountId}
+                        amazonOrderId={amazonOrderId}
+                      />
+                    </TableCell>
+                  </TableRow>
+                ) : null}
                 {open && row.orderSku !== null ? (
                   <TableRow id={formId} className="hover:bg-transparent">
                     <TableCell colSpan={COLUMNS} className="whitespace-normal">
@@ -142,8 +164,16 @@ export function ItemsCostsTable({
           })}
         </TableBody>
       </Table>
+      {orderLevelCharges !== null ? (
+        <p className="text-caption">
+          Order-level charges of <strong>{orderLevelCharges}</strong> have no SKU, so per-SKU profit
+          excludes them. The order&rsquo;s profit above includes them.
+        </p>
+      ) : null}
       <p className="text-caption text-muted-foreground">
-        Costs are your own inputs, saved once per SKU. Everything else is Amazon data.
+        Costs are your own inputs, saved once per SKU. The table shows the costs in force when this
+        order was bought; a save applies to orders bought from then on. Everything else is Amazon
+        data.
       </p>
     </div>
   );

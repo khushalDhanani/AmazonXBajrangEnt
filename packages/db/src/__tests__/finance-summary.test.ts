@@ -19,10 +19,13 @@ import {
   type FinanceTransactionInput,
   type FinTransactionWithBreakdowns,
   type OrderCostItemInput,
+  type ItemCostTreatment,
+  type ReportedReturn,
   type SkuCostLookup,
 } from "../index.ts";
 import {
   activeFinTransactions,
+  costVersionsAt,
   OrderNotFoundError,
   reconcileTransaction,
   supersededFinTransactionIds,
@@ -362,7 +365,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     skuCosts = costs(),
     returnTreatment: "recovered" | "lost" | null = null,
     orderItems: typeof items = items,
-    hasReportedReturn = false,
+    returns: ReportedReturn[] = [],
+    itemTreatments: Map<string, ItemCostTreatment> = new Map(),
   ) {
     const finance = summarizeTransactionBreakdowns(transactions);
     return computeOrderProfit({
@@ -371,7 +375,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       finance,
       skuCosts,
       returnTreatment,
-      hasReportedReturn,
+      returns,
+      itemTreatments,
     });
   }
 
@@ -515,7 +520,9 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
   });
 
   it("treats a return in the returns reports as returned before the refund posts", () => {
-    const unmarked = profitFor([sale()], costs(), null, items, true);
+    // The report counts all 5 units of SKU-A (both item lines); SKU-B was kept.
+    const reported = [{ sku: "SKU-A", quantity: 5 }];
+    const unmarked = profitFor([sale()], costs(), null, items, reported);
     expect(unmarked.isReturned).toBe(true);
     expect(unmarked.reason).toBe("return_unmarked");
     expect(unmarked.totalProfitMinor).toBeNull();
@@ -523,8 +530,11 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     // Without a report row and without a Refund, the same sale is a normal sale.
     expect(profitFor([sale()], costs(), "lost").isReturned).toBe(false);
 
-    expect(profitFor([sale()], costs(), "recovered", items, true).totalProfitMinor).toBe(100000n);
-    expect(profitFor([sale()], costs(), "lost", items, true).totalProfitMinor).toBe(
+    // Recovered: only the kept SKU-B unit is charged (COGS 2550, inclusive GST adds nothing).
+    expect(profitFor([sale()], costs(), "recovered", items, reported).totalProfitMinor).toBe(
+      100000n - 2550n,
+    );
+    expect(profitFor([sale()], costs(), "lost", items, reported).totalProfitMinor).toBe(
       100000n - 52555n - 495n - 6313n,
     );
   });
@@ -552,7 +562,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     ]);
     expect(supersededFinTransactionIds([missingRelease, releasedRefund]).size).toBe(0);
 
-    // Linked from the deferred row, or back from the released row: dropped once.
+    // Linked from the deferred row to a present release: dropped once.
     const forward = withLinks(deferredSale, [
       {
         relatedIdentifierName: "RELEASE_TRANSACTION_ID",
@@ -563,8 +573,9 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const backward = withLinks(releasedSale, [
       { relatedIdentifierName: "DEFERRED_TRANSACTION_ID", relatedIdentifierValue: "TX-TEST-sale" },
     ]);
-    expect([...supersededFinTransactionIds([deferredSale, backward])]).toEqual(["TX-TEST-sale"]);
-    expect(summarizeTransactionBreakdowns([deferredSale, backward]).netSettlementMinor).toBe(
+    // Only RELEASE_TRANSACTION_ID on the deferred row counts: a back-link alone keeps it.
+    expect(supersededFinTransactionIds([deferredSale, backward]).size).toBe(0);
+    expect(summarizeTransactionBreakdowns([forward, releasedSale]).netSettlementMinor).toBe(
       100000n,
     );
   });
@@ -624,6 +635,111 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(summary.currency).toBeNull();
     expect(summary.netSettlementMinor).toBeNull();
     expect(summary.transactionCount).toBe(1);
+  });
+
+  it("attributes SKU-less item lines to the only SKU, so SKU and order profit agree", () => {
+    const one = [{ ...A, orderItemId: "i-1", quantityOrdered: 1 }];
+    const sale1 = tx("sale1", "Shipment", "RELEASED", 70000n, [
+      line("sale1", "items/0/ProductCharges", 70000n, A),
+    ]);
+    // A ServiceFee posting whose item line has no ProductContext SKU (e.g. MFNPostageFee).
+    const postage = tx("postage", "ServiceFee", "RELEASED", -8850n, [
+      line("postage", "items/0/MFNPostageFee", -8850n),
+    ]);
+    const profit = profitFor([sale1, postage], costs(), null, one);
+    expect(profit.unattributedNetMinor).toBeNull();
+    expect(profit.skus[0]?.amazonNetMinor).toBe(70000n - 8850n);
+    expect(profit.skus[0]?.profitMinor).toBe(profit.totalProfitMinor);
+    expect(profit.totalProfitMinor).toBe(70000n - 8850n - 10001n - 99n - 1263n);
+  });
+
+  it("keeps SKU-less lines as order-level charges on a multi-SKU order", () => {
+    const postage = tx("postage", "ServiceFee", "RELEASED", -8850n, [
+      line("postage", "items/0/MFNPostageFee", -8850n),
+    ]);
+    const profit = profitFor([sale(), postage]);
+    expect(profit.unattributedNetMinor).toBe(-8850n);
+    // Per-SKU profit excludes the order-level charge; the order total includes it.
+    const perSku = profit.skus.reduce((sum, row) => sum + (row.profitMinor ?? 0n), 0n);
+    expect(profit.totalProfitMinor).toBe(perSku - 8850n);
+  });
+
+  it("charges kept units plus lost returned units on a partial return", () => {
+    const three = [{ ...A, amazonOrderItemId: "OI-A", quantityOrdered: 3 }];
+    const sale3 = tx("sale3", "Shipment", "RELEASED", 70000n, [
+      line("sale3", "items/0/ProductCharges", 70000n, A),
+    ]);
+    const oneBack = [{ sku: "SKU-A", quantity: 1 }];
+    // 3 ordered, 1 returned: recovered charges the 2 kept units, lost charges all 3.
+    const recovered = profitFor([sale3], costs(), "recovered", three, oneBack);
+    expect(recovered.itemReturns[0]).toMatchObject({
+      reportedQuantity: 1,
+      returnedQuantity: 1,
+      chargedQuantity: 2,
+      needsMark: false,
+    });
+    expect(recovered.skus[0]?.cogsMinor).toBe(2n * 10001n);
+    expect(profitFor([sale3], costs(), "lost", three, oneBack).skus[0]?.cogsMinor).toBe(
+      3n * 10001n,
+    );
+
+    // The item's own mark wins over the order-level mark.
+    const itemLost = new Map([["OI-A", { treatment: "lost" as const, returnedQuantity: null }]]);
+    expect(
+      profitFor([sale3], costs(), "recovered", three, oneBack, itemLost).skus[0]?.cogsMinor,
+    ).toBe(3n * 10001n);
+
+    // No mark at all: profit waits for one, and costs stay unknown.
+    const unmarked = profitFor([sale3], costs(), null, three, oneBack);
+    expect(unmarked.reason).toBe("return_unmarked");
+    expect(unmarked.skus[0]?.cogsMinor).toBeNull();
+  });
+
+  it("needs the seller's returned count when no report gives one", () => {
+    const three = [{ ...A, amazonOrderItemId: "OI-A", quantityOrdered: 3 }];
+    const sale3 = tx("sale3", "Shipment", "RELEASED", 70000n, [
+      line("sale3", "items/0/ProductCharges", 70000n, A),
+    ]);
+    const refund = tx("refund", "Refund", "RELEASED", -20000n, [
+      line("refund", "items/0/ProductCharges", -20000n, A),
+    ]);
+    // A Refund only: an item mark without a count still waits.
+    const markOnly = new Map([
+      ["OI-A", { treatment: "recovered" as const, returnedQuantity: null }],
+    ]);
+    expect(
+      profitFor([sale3, refund], costs(), null, three, [], markOnly).itemReturns[0],
+    ).toMatchObject({ returnedQuantity: null, needsMark: true });
+    // The seller counts 1 returned unit: 2 kept units are charged.
+    const counted = new Map([["OI-A", { treatment: "recovered" as const, returnedQuantity: 1 }]]);
+    const profit = profitFor([sale3, refund], costs(), null, three, [], counted);
+    expect(profit.itemReturns[0]?.chargedQuantity).toBe(2);
+    expect(profit.reason).toBeNull();
+    // A report row without a quantity is just as unknown.
+    expect(
+      profitFor([sale3], costs(), null, three, [{ sku: "SKU-A", quantity: null }]).itemReturns[0]
+        ?.needsMark,
+    ).toBe(true);
+  });
+
+  it("uses the cost version in force at the purchase date, else the first version", () => {
+    const version = (cogsMinor: bigint, effectiveFrom: string) => ({
+      sku: "SKU-A",
+      cogsMinor,
+      packagingMinor: 0n,
+      gstRateBp: 0,
+      gstMode: "exclusive",
+      currency: "INR",
+      effectiveFrom: new Date(effectiveFrom),
+    });
+    const versions = [version(100n, "2026-11-10T00:00:00Z"), version(200n, "2026-11-20T00:00:00Z")];
+    const at = (iso: string | null) =>
+      costVersionsAt(versions, iso === null ? null : new Date(iso)).get("SKU-A")?.cogsMinor;
+    expect(at("2026-11-01T00:00:00Z")).toBe(100n);
+    expect(at("2026-11-15T00:00:00Z")).toBe(100n);
+    expect(at("2026-11-20T00:00:00Z")).toBe(200n);
+    expect(at("2026-11-25T00:00:00Z")).toBe(200n);
+    expect(at(null)).toBe(200n);
   });
 
   it("derives no profit from deferred or missing finances", () => {
@@ -700,7 +816,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       finance,
       skuCosts: costs(),
       returnTreatment: null,
-      hasReportedReturn: false,
+      returns: [],
     });
     expect(profit.reason).toBe("not_applicable");
     expect(profit.skus[0]).toMatchObject({ reason: "not_applicable", profitMinor: null });
@@ -810,10 +926,27 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       detailOrder.items,
       detailOrder.fulfillmentStatus,
     );
-    expect(detailFin.profit.totalCogsMinor).toBe(60000n);
-    expect(detailFin.profit.totalPackingMinor).toBe(5000n);
+    // A Refund with no returns-report row: the returned count is unknown, so costs wait for a mark.
+    expect(detailFin.profit.itemReturns[0]).toMatchObject({
+      reportedQuantity: null,
+      returnedQuantity: null,
+      needsMark: true,
+    });
+    expect(detailFin.profit.totalCogsMinor).toBeNull();
     expect(detailFin.profit.totalProfitMinor).toBeNull();
     expect(detailFin.profit.reason).toBe("deferred");
+    // An order-level "lost" mark covers every unit, as before per-item marks existed.
+    await setOrderCostTreatment(db, account.id, "408-1000002-2222222", "lost");
+    const lostFin = await getOrderFinanceDetail(
+      db,
+      detailOrder.sellerAccountId,
+      detailOrder.amazonOrderId,
+      detailOrder.items,
+      detailOrder.fulfillmentStatus,
+    );
+    expect(lostFin.profit.totalCogsMinor).toBe(60000n);
+    expect(lostFin.profit.totalPackingMinor).toBe(5000n);
+    await setOrderCostTreatment(db, account.id, "408-1000002-2222222", null);
     // The fixture ProductContext has no ASIN: flagged, never silently matched.
     expect(detailFin.profit.productChecks[0]?.issue).toBe("ASIN missing in Finances");
     expect(detailFin.reconciliations.every((r) => r.itemDifferenceMinor === 0n)).toBe(true);

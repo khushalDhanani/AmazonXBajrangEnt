@@ -45,10 +45,10 @@ export function ReturnTreatment({
 
   return (
     <div className="space-y-2 rounded-lg border p-3">
-      <p className="font-medium">Returned order: COGS and packing</p>
+      <p className="font-medium">Returned order: COGS and packing (all items)</p>
       <p className="text-caption text-muted-foreground">
         {treatment === null
-          ? "Not marked. Profit is not calculated until you mark it."
+          ? "Not marked. Profit is not calculated until you mark it. A mark on an item above wins over this one."
           : treatment === "recovered"
             ? "Marked recovered: COGS, packing and GST are not charged."
             : "Marked lost: COGS, packing and GST are charged in full."}

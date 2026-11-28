@@ -92,7 +92,7 @@ function profitOf(status: string, total = 87100n, skuCosts = costs) {
     finance: summary,
     skuCosts,
     returnTreatment: null,
-    hasReportedReturn: false,
+    returns: [],
   });
   return { summary, profit };
 }
@@ -230,9 +230,9 @@ describe("buildItemCostRows", () => {
       finance: summary,
       skuCosts: costs,
       returnTreatment: null,
-      hasReportedReturn: false,
+      returns: [],
     });
-    const rows = buildItemCostRows({ items }, { profit, skuCosts: costs });
+    const rows = buildItemCostRows({ items }, { profit, skuCosts: costs, currentSkuCosts: costs });
     expect(rows.map((row) => [row.key, row.title, row.editsCosts])).toEqual([
       ["item-a", "First", true],
       ["item-a2", "First again", false],
@@ -243,6 +243,55 @@ describe("buildItemCostRows", () => {
     // SYN-SKU-B is not in the Finances lines, so only its row shows the Finances values.
     expect(rows[0]?.issue).toBeNull();
     expect(rows[2]?.issue).toBe("Not found in Finances ProductContext");
+  });
+});
+
+describe("buildItemCostRows returns and cost versions", () => {
+  it("adds return controls, per-SKU profit, and seeds the form from current costs", () => {
+    const transactions = [tx("RELEASED", 87100n, saleLines())];
+    const summary = summarizeTransactionBreakdowns(transactions);
+    const profit = computeOrderProfit({
+      items: [{ orderItemId: "item-a", amazonOrderItemId: "OI-A", ...A, quantityOrdered: 3 }],
+      transactions,
+      finance: summary,
+      skuCosts: costs,
+      returnTreatment: null,
+      returns: [{ sku: A.sku, quantity: 1 }],
+    });
+    const current = new Map(costs);
+    const applied = costs.get(A.sku);
+    if (!applied) throw new Error("expected cost");
+    current.set(A.sku, { ...applied, cogsMinor: 55500n });
+    const items = [
+      {
+        id: "item-a",
+        amazonOrderItemId: "OI-A",
+        sku: A.sku,
+        title: "Synthetic",
+        quantityOrdered: 3,
+        unitPriceMinor: 30000n,
+        currency: "INR",
+      },
+    ] as unknown as OrderDetail["items"];
+    const [row] = buildItemCostRows(
+      { items },
+      { profit, skuCosts: costs, currentSkuCosts: current },
+    );
+    expect(row?.returnState).toEqual({
+      amazonOrderItemId: "OI-A",
+      ordered: 3,
+      returned: 1,
+      source: "report",
+      needsCount: false,
+      treatment: null,
+      hasItemMark: false,
+      needsMark: true,
+      sellerCount: null,
+    });
+    expect(row?.profit).toBe("Mark returned costs");
+    // The table shows the version applied to this order; the form starts from current costs.
+    expect(row?.cogs).toBe("₹400.00");
+    expect(row?.cogsInput).toBe("555.00");
   });
 });
 

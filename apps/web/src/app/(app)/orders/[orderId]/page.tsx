@@ -16,6 +16,7 @@ import { ShipmentSection } from "@/components/order-detail/shipment-section";
 import { RefreshButton } from "@/components/refresh-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { formatStoredAmount } from "@/lib/format";
 import { getDb } from "@/server/db";
 import { marketplaceDisplayName } from "@/server/marketplace";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
@@ -42,6 +43,7 @@ const loadFinance = cache((order: LoadedOrder) =>
     order.amazonOrderId,
     order.items.map((item) => ({
       orderItemId: item.id,
+      amazonOrderItemId: item.amazonOrderItemId,
       sku: item.sku,
       asin: item.asin,
       quantityOrdered: item.quantityOrdered,
@@ -74,6 +76,15 @@ async function FinanceSections({ order }: { order: LoadedOrder }) {
           <ItemsCostsTable
             rows={buildItemCostRows(order, finance)}
             sellerAccountId={order.sellerAccountId}
+            amazonOrderId={order.amazonOrderId}
+            orderLevelCharges={
+              finance.profit.unattributedNetMinor === null
+                ? null
+                : formatStoredAmount(
+                    finance.profit.unattributedNetMinor,
+                    finance.profit.currency ?? "INR",
+                  )
+            }
           />
           {finance.profit.isReturned ? (
             <ReturnTreatment

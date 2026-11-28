@@ -86,12 +86,12 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(items).toContainText("Not marked. Profit is not calculated until you mark it.");
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
-      items.getByRole("button", { name: "Lost" }).click(),
+      items.getByRole("button", { name: "Lost", exact: true }).click(),
     ]);
     await expect(items).toContainText("Marked lost");
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
-      items.getByRole("button", { name: "Clear mark" }).click(),
+      items.getByRole("button", { name: "Clear mark", exact: true }).click(),
     ]);
     await expect(items).toContainText("Not marked.");
 
@@ -118,7 +118,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
     const items = page.getByRole("main").getByRole("region", { name: "Items and costs" });
-    const lost = items.getByRole("button", { name: "Lost" });
+    const lost = items.getByRole("button", { name: "Lost", exact: true });
     await lost.click();
     await expect(page.getByText(message)).toBeVisible();
     await expect(lost).toBeEnabled();
@@ -220,13 +220,38 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
     expect(await metrics.innerText()).toBe(financeBefore);
 
-    // The costs apply on the order page: COGS 2 × 300 = 600.00, packing 2 × 25 = 50.00.
+    // The costs apply on the order page. The returns report has 1 of the 2 units back, so costs
+    // wait for the seller's mark on that item.
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
-    const profit = page.getByRole("main").getByRole("region", { name: "Profit" });
-    await expect(profit).toContainText("₹600.00");
-    await expect(profit).toContainText("₹50.00");
+    const main = page.getByRole("main");
+    const profit = main.getByRole("region", { name: "Profit" });
+    const items = main.getByRole("region", { name: "Items and costs" });
+    await expect(items).toContainText("₹300.00");
+    await expect(items).toContainText("Returned: 1 of 2 (from the returns report)");
+    await expect(profit).not.toContainText("₹600.00");
+
+    // Lost: the kept unit and the lost returned unit are charged: COGS 2 × 300, packing 2 × 25.
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      items.getByRole("button", { name: "Mark KURTI-RD-L returned units lost" }).click(),
+    ]);
+    await expect(profit).toContainText("-₹600.00");
+    await expect(profit).toContainText("-₹50.00");
     await expect(profit).toContainText("GST % not set");
+
+    // Recovered: only the kept unit is charged.
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      items.getByRole("button", { name: "Mark KURTI-RD-L returned units recovered" }).click(),
+    ]);
+    await expect(profit).toContainText("-₹300.00");
+    await expect(profit).toContainText("-₹25.00");
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      items.getByRole("button", { name: "Clear the mark for KURTI-RD-L" }).click(),
+    ]);
+    await expect(profit).not.toContainText("-₹300.00");
   });
 
   test("SKU Costs lists Amazon SKUs with flags, and supports search, filter, bulk edit and CSV import", async ({
