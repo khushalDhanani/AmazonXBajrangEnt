@@ -31,6 +31,23 @@ Monorepo for the Amazon India seller dashboard (orders, shipping, fees, GST).
    pnpm install
    ```
 
+### Database outside Docker (managed Postgres)
+
+Migration `0008` runs `CREATE EXTENSION IF NOT EXISTS "pg_trgm"` (for order search). On a
+managed database the app's user may not be allowed to create extensions, so have a database
+admin create it once, before the first `pnpm db:migrate`:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+```
+
+Some providers must allow the extension first (on Azure, add `PG_TRGM` to the
+`azure.extensions` server parameter). The local Docker database needs none of this.
+
+Migration `0008` also fills `orders.display_status` for every existing order in one `UPDATE`.
+That is instant on a new or small database. Before migrating a large database that already has
+orders and has not applied `0008`, plan to run that fill as a separate batched script instead.
+
 ## Amazon SP-API (Orders API v2026-01-01)
 
 The integration lives in `packages/spapi` (client, LWA auth, HTTP, retries, rate limits) and
