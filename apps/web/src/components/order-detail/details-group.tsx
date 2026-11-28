@@ -1,0 +1,157 @@
+import type { OrderDetail, OrderFinanceDetail } from "@amazonxbaj/db";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { formatStoredAmount, formatText } from "@/lib/format";
+import { FinanceLedger } from "./finance-ledger";
+import { RawPayloadToggle } from "./raw-payload-toggle";
+import { formatStoredDateTime } from "./section";
+
+function itemLabel(order: OrderDetail, orderItemId: string | null): string {
+  if (orderItemId === null) return "Order";
+  return order.items.find((item) => item.id === orderItemId)?.amazonOrderItemId ?? orderItemId;
+}
+
+function ProceedsTable({ order }: { order: OrderDetail }) {
+  return (
+    <div className="space-y-1">
+      <h3 className="font-medium">Proceeds (as reported by the Orders API)</h3>
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>Applies to</TableHead>
+            <TableHead>Type</TableHead>
+            <TableHead>Subtype</TableHead>
+            <TableHead className="text-right">Amount</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {order.proceedsLines.map((line) => (
+            <TableRow key={line.id}>
+              <TableCell className="font-mono">{itemLabel(order, line.orderItemId)}</TableCell>
+              <TableCell>{line.type}</TableCell>
+              <TableCell>{formatText(line.subtype)}</TableCell>
+              <TableCell className="text-right">
+                {formatStoredAmount(line.amountMinor, line.currency)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+function ReturnsTable({ returns }: { returns: OrderDetail["returns"] }) {
+  return (
+    <div className="space-y-1">
+      <h3 className="font-medium">Returns (from returns reports)</h3>
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>Return date</TableHead>
+            <TableHead>SKU</TableHead>
+            <TableHead>ASIN</TableHead>
+            <TableHead className="text-right">Qty</TableHead>
+            <TableHead>Reason</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Type</TableHead>
+            <TableHead>RMA ID</TableHead>
+            <TableHead>Return event</TableHead>
+            <TableHead className="text-right">Refunded</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {returns.map((ret) => (
+            <TableRow key={ret.id}>
+              <TableCell>{formatStoredDateTime(ret.returnDate)}</TableCell>
+              <TableCell className="font-mono">{ret.sku}</TableCell>
+              <TableCell className="font-mono">{formatText(ret.asin)}</TableCell>
+              <TableCell className="text-right">{formatText(ret.quantity)}</TableCell>
+              <TableCell>{formatText(ret.reason)}</TableCell>
+              <TableCell>{formatText(ret.status)}</TableCell>
+              <TableCell>{ret.fulfillmentType}</TableCell>
+              <TableCell className="font-mono">{formatText(ret.rmaId)}</TableCell>
+              <TableCell className="font-mono">{ret.returnEventId}</TableCell>
+              <TableCell className="text-right">
+                {formatStoredAmount(ret.refundAmountMinor, ret.currency)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </div>
+  );
+}
+
+/**
+ * Everything secondary, collapsed: the order record, the finance ledger, proceeds and returns
+ * tables, one line naming what is empty, and the raw payload (loaded only when opened).
+ */
+export function DetailsGroup({
+  order,
+  finance,
+}: {
+  order: OrderDetail;
+  finance: OrderFinanceDetail;
+}) {
+  const empty = [
+    order.returns.length === 0 ? "No returns" : null,
+    order.proceedsLines.length === 0 ? "No proceeds lines" : null,
+    order.packages.length === 0 ? "No packages" : null,
+    finance.transactions.length === 0 ? "No Finances transactions" : null,
+    order.rawPayloadFetchedAt === null ? "No raw payload" : null,
+  ].filter((value): value is string => value !== null);
+
+  return (
+    <section aria-label="Details">
+      <details className="group rounded-xl border bg-card p-4">
+        <summary className="cursor-pointer rounded-sm text-lead font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+          <h2 className="inline">Details</h2>
+        </summary>
+        <div className="mt-3 space-y-4 text-body">
+          <dl className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
+            {(
+              [
+                ["Seller order ID", formatText(order.sellerOrderId)],
+                [
+                  "Order total (Orders API)",
+                  formatStoredAmount(order.grandTotalMinor, order.currency),
+                ],
+                ["Last updated by Amazon", formatStoredDateTime(order.lastUpdatedTime)],
+                ["Last saved by sync", formatStoredDateTime(order.updatedAt)],
+              ] as const
+            ).map(([label, value]) => (
+              <div key={label} className="flex gap-1">
+                <dt>{label}:</dt>
+                <dd className="font-medium text-foreground">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {empty.length > 0 ? <p className="text-muted-foreground">{empty.join(" · ")}</p> : null}
+          <FinanceLedger finance={finance} />
+          {order.proceedsLines.length > 0 ? <ProceedsTable order={order} /> : null}
+          {order.returns.length > 0 ? <ReturnsTable returns={order.returns} /> : null}
+          {order.rawPayloadFetchedAt !== null ? (
+            <div className="space-y-1">
+              <h3 className="font-medium">Raw SP-API payload</h3>
+              <RawPayloadToggle
+                orderId={order.id}
+                label={`Show raw JSON (saved ${formatStoredDateTime(order.rawPayloadFetchedAt)}, buyer data removed)`}
+              />
+            </div>
+          ) : null}
+          <p className="text-caption text-muted-foreground">
+            Buyer and shipping address: not available. This dashboard never requests buyer or
+            recipient data (includedData BUYER and RECIPIENT), so nothing is stored or shown.
+          </p>
+        </div>
+      </details>
+    </section>
+  );
+}

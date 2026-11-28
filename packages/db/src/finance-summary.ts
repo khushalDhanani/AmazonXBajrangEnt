@@ -123,6 +123,11 @@ export interface OrderProfit {
   totalPackingMinor: bigint | null;
   totalGstMinor: bigint | null;
   totalProfitMinor: bigint | null;
+  /**
+   * Profit from a deferred (not yet released) settlement, computed the same way. Null unless the
+   * only thing missing for a profit figure is the release; never counted in totals.
+   */
+  estimatedProfitMinor: bigint | null;
   reason: ProfitUnavailableReason | null;
 }
 
@@ -637,6 +642,14 @@ export function computeOrderProfit(input: {
   const byType = new Map<string, bigint>();
   for (const tx of active) addToMap(byType, tx.transactionType, tx.totalAmountMinor);
 
+  const costsAndNet =
+    finance.netSettlementMinor !== null &&
+    totalCogsMinor !== null &&
+    totalPackingMinor !== null &&
+    totalGstMinor !== null
+      ? finance.netSettlementMinor - totalCogsMinor - totalPackingMinor - totalGstMinor
+      : null;
+
   return {
     currency,
     isReturned,
@@ -649,14 +662,8 @@ export function computeOrderProfit(input: {
     totalCogsMinor,
     totalPackingMinor,
     totalGstMinor,
-    totalProfitMinor:
-      reason === null &&
-      finance.netSettlementMinor !== null &&
-      totalCogsMinor !== null &&
-      totalPackingMinor !== null &&
-      totalGstMinor !== null
-        ? finance.netSettlementMinor - totalCogsMinor - totalPackingMinor - totalGstMinor
-        : null,
+    totalProfitMinor: reason === null ? costsAndNet : null,
+    estimatedProfitMinor: reason === "deferred" ? costsAndNet : null,
     reason,
   };
 }

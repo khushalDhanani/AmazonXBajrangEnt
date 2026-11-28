@@ -634,6 +634,19 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       reason: "deferred",
     });
     expect(deferred.reason).toBe("deferred");
+    expect(deferred.totalProfitMinor).toBeNull();
+    // The deferred settlement still gives an estimate, computed exactly like profit.
+    expect(deferred.estimatedProfitMinor).toBe(100000n - 52555n - 495n - 6313n);
+    expect(profitFor([sale()]).estimatedProfitMinor).toBeNull();
+
+    // A missing seller input still wins: no estimate, and the reason names the input.
+    const noCogs = costs();
+    const skuA = noCogs.get("SKU-A");
+    if (!skuA) throw new Error("expected SKU-A cost");
+    noCogs.set("SKU-A", { ...skuA, cogsMinor: null });
+    const deferredNoCogs = profitFor([sale("DEFERRED")], noCogs);
+    expect(deferredNoCogs.reason).toBe("cogs_not_set");
+    expect(deferredNoCogs.estimatedProfitMinor).toBeNull();
 
     const pending = profitFor([]);
     expect(pending.productChecks[0]?.issue).toBe("No Finances transactions synced yet");
@@ -645,6 +658,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(pending.amazonNetMinor).toBeNull();
     expect(pending.unattributedNetMinor).toBeNull();
     expect(pending.reason).toBe("pending");
+    expect(pending.estimatedProfitMinor).toBeNull();
   });
 
   it("links costs by exact SKU only: never by case, whitespace variant or shared ASIN", () => {

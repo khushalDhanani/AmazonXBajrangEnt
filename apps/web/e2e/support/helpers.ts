@@ -53,6 +53,23 @@ export function sameOriginHeaders(): { origin: string } {
   return { origin: new URL(baseURL).origin };
 }
 
+/** Opens the order detail page's collapsed Details group; returns its region. */
+export async function openDetails(page: Page): Promise<Locator> {
+  const details = page.getByRole("main").getByRole("region", { name: "Details" });
+  await details.getByText("Details", { exact: true }).click();
+  await expect(details.getByText(/^Buyer and shipping address/)).toBeVisible();
+  return details;
+}
+
+/** Expands every Finances transaction in the ledger inside `details`. */
+export async function expandLedger(details: Locator): Promise<void> {
+  const summaries = details.getByText(/^[A-Za-z]+ · [A-Z_]+( \(superseded\))?$/);
+  const count = await summaries.count();
+  for (let index = 0; index < count; index += 1) {
+    await summaries.nth(index).click();
+  }
+}
+
 /** Signs into the E2E server using the real /api/auth/login endpoint. */
 export async function signIn(page: Page): Promise<void> {
   const response = await page.request.post("/api/auth/login", {

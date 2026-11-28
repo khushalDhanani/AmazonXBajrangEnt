@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { signIn } from "./support/helpers";
+import { expandLedger, openDetails, signIn } from "./support/helpers";
 
 test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => {
   test.beforeEach(async ({ page }) => {
@@ -52,47 +52,62 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByText("SyntheticUnknownCharge")).toBeVisible();
   });
 
-  test("order detail shows Amazon money lines, a separate items and costs panel, and profit terms", async ({
+  test("order detail shows one profit waterfall, the items and costs table, and a collapsed ledger", async ({
     page,
   }) => {
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
     const main = page.getByRole("main");
 
-    // Finances: money lines only, nested as returned, with reconciliation. No SKU shown.
-    const finances = main.getByRole("region", { name: "Finances" });
-    await expect(finances).toContainText("₹783.76");
-    await expect(finances).toContainText("SyntheticUnknownCharge");
-    await expect(finances).toContainText("OurPricePrincipal");
-    await expect(finances).toContainText("Reconciliation: item breakdowns − Amazon total");
-    await expect(finances).not.toContainText("KURTI-RD-L");
-
-    // Sale and refund are separate rows; deferred finances give no profit.
+    // Profit: one waterfall in calculation order; a missing seller input keeps profit null.
     const profit = main.getByRole("region", { name: "Profit" });
-    await expect(profit).toContainText("Amazon net: Shipment");
-    await expect(profit).toContainText("Amazon net: Refund");
-    // A missing seller input is reported before the (deferred) finance state.
+    for (const label of [
+      "Customer paid (product charges + tax)",
+      "Amazon fees",
+      "COGS",
+      "GST on costs",
+    ]) {
+      await expect(profit.getByText(label, { exact: true })).toBeVisible();
+    }
+    await expect(profit.getByText(/^Amazon settlement/)).toBeVisible();
+    await expect(profit).toContainText("₹783.76");
     await expect(profit).toContainText("COGS not set");
-    await expect(profit).not.toContainText("Amazon lines not linked to a SKU");
+    await expect(profit).not.toContainText("Amazon net:");
 
-    // Panel: the synthetic Finances ProductContext has no ASIN, so it is flagged.
-    const panel = main.getByRole("complementary", { name: "Items and your costs" });
-    await expect(panel).toContainText("KURTI-RD-L");
-    await expect(panel).toContainText("ASIN (Finances API)");
-    await expect(panel.getByText("ASIN missing in Finances").first()).toBeVisible();
+    // Items and costs: the Finances ProductContext has no ASIN, so the row is flagged and one
+    // summary alert says so.
+    const items = main.getByRole("region", { name: "Items and costs" });
+    await expect(items).toContainText("KURTI-RD-L");
+    await expect(items.getByText("ASIN missing in Finances").first()).toBeVisible();
+    await expect(items.getByText(/^Finances: /).first()).toBeVisible();
+    await expect(items.getByRole("alert")).toHaveCount(1);
 
     // Returned order: costs count only once the seller marks them.
-    await expect(panel).toContainText("Not marked. Profit is not calculated until you mark it.");
+    await expect(items).toContainText("Not marked. Profit is not calculated until you mark it.");
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
-      panel.getByRole("button", { name: "Lost" }).click(),
+      items.getByRole("button", { name: "Lost" }).click(),
     ]);
-    await expect(panel).toContainText("Marked lost");
+    await expect(items).toContainText("Marked lost");
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
-      panel.getByRole("button", { name: "Clear mark" }).click(),
+      items.getByRole("button", { name: "Clear mark" }).click(),
     ]);
-    await expect(panel).toContainText("Not marked.");
+    await expect(items).toContainText("Not marked.");
+
+    // Ledger: collapsed in Details, one accordion per transaction, item lines grouped by SKU.
+    const details = await openDetails(page);
+    await expect(details.getByText("SyntheticUnknownCharge")).toBeHidden();
+    await expandLedger(details);
+    // Sale and refund totals appear once each in the ledger; their net once, in Profit.
+    await expect(details).toContainText("₹1,634.16");
+    await expect(details).toContainText("-₹850.40");
+    await expect(details).not.toContainText("₹783.76");
+    await expect(details).toContainText("SyntheticUnknownCharge");
+    await expect(details).toContainText("OurPricePrincipal");
+    await expect(details.getByText("KURTI-RD-L", { exact: true }).first()).toBeVisible();
+    await expect(details.getByText(/^(Reconciled|Does not reconcile)$/).first()).toBeVisible();
+    await expect(details).not.toContainText("Item 1 breakdowns");
   });
 
   test("a network failure while saving re-enables the buttons and says why", async ({ page }) => {
@@ -102,21 +117,20 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
-    const panel = page
-      .getByRole("main")
-      .getByRole("complementary", { name: "Items and your costs" });
-    const lost = panel.getByRole("button", { name: "Lost" });
+    const items = page.getByRole("main").getByRole("region", { name: "Items and costs" });
+    const lost = items.getByRole("button", { name: "Lost" });
     await lost.click();
     await expect(page.getByText(message)).toBeVisible();
     await expect(lost).toBeEnabled();
-    await expect(panel).toContainText("Not marked.");
+    await expect(items).toContainText("Not marked.");
 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000001-1111111" }).click();
-    await panel.getByLabel("COGS for KURTI-BL-M").fill("250");
-    const save = panel.getByRole("button", { name: "Save costs for KURTI-BL-M" });
+    await items.getByRole("button", { name: "Edit costs for KURTI-BL-M" }).click();
+    await items.getByLabel("COGS for KURTI-BL-M").fill("250");
+    const save = items.getByRole("button", { name: "Save costs for KURTI-BL-M" });
     await save.click();
-    await expect(panel.getByText(message)).toBeVisible();
+    await expect(items.getByText(message)).toBeVisible();
     await expect(save).toBeEnabled();
   });
 
@@ -126,35 +140,40 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000001-1111111" }).click();
     const main = page.getByRole("main");
-    await expect(main).toContainText("No financial transactions posted yet");
+    const profit = main.getByRole("region", { name: "Profit" });
+    await expect(profit).toContainText("Pending: no Finances transactions synced yet");
 
-    const panel = main.getByRole("complementary", { name: "Items and your costs" });
-    await expect(panel.getByText("No Finances transactions synced yet").first()).toBeVisible();
-    // Static item flags are plain text, not alerts announced on page load.
-    await expect(panel.getByRole("alert")).toHaveCount(0);
-    await expect(panel).toContainText("COGS not set");
-    await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("");
-    await expect(panel.getByLabel("GST % for KURTI-BL-M")).toHaveValue("");
+    const items = main.getByRole("region", { name: "Items and costs" });
+    await expect(items.getByText("No Finances transactions synced yet").first()).toBeVisible();
+    // Flagged rows share one summary alert instead of one alert each.
+    await expect(items.getByRole("alert")).toHaveCount(1);
+    await expect(items).toContainText("COGS not set");
+    const edit = items.getByRole("button", { name: "Edit costs for KURTI-BL-M" });
+    await edit.click();
+    await expect(edit).toHaveAttribute("aria-expanded", "true");
+    await expect(items.getByLabel("COGS for KURTI-BL-M")).toHaveValue("");
+    await expect(items.getByLabel("GST % for KURTI-BL-M")).toHaveValue("");
 
-    await panel.getByLabel("COGS for KURTI-BL-M").fill("250");
-    await panel.getByLabel("Packing for KURTI-BL-M").fill("20");
-    await panel.getByLabel("GST % for KURTI-BL-M").fill("5");
-    await panel.getByLabel("GST mode for KURTI-BL-M").click();
+    await items.getByLabel("COGS for KURTI-BL-M").fill("250");
+    await items.getByLabel("Packing for KURTI-BL-M").fill("20");
+    await items.getByLabel("GST % for KURTI-BL-M").fill("5");
+    await items.getByLabel("GST mode for KURTI-BL-M").click();
     await page.getByRole("option", { name: "Exclusive" }).click();
     await Promise.all([
       page.waitForResponse(
         (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
       ),
-      panel.getByRole("button", { name: "Save costs for KURTI-BL-M" }).click(),
+      items.getByRole("button", { name: "Save costs for KURTI-BL-M" }).click(),
     ]);
 
     await page.reload();
-    await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("250.00");
-    await expect(panel).not.toContainText("COGS not set");
-    const profit = main.getByRole("region", { name: "Profit" });
-    // qty 1: COGS 250.00, packing 20.00, GST 5% exclusive of 270.00 = 13.50.
-    await expect(profit).toContainText("₹250.00");
-    await expect(profit).toContainText("₹13.50");
+    await expect(items).not.toContainText("COGS not set");
+    await expect(items).toContainText("₹250.00");
+    await items.getByRole("button", { name: "Edit costs for KURTI-BL-M" }).click();
+    await expect(items.getByLabel("COGS for KURTI-BL-M")).toHaveValue("250.00");
+    // qty 1: COGS 250.00, packing 20.00, GST 5% exclusive of 270.00 = 13.50, shown as costs.
+    await expect(profit).toContainText("-₹250.00");
+    await expect(profit).toContainText("-₹13.50");
     await expect(profit).toContainText("Pending finances");
   });
 

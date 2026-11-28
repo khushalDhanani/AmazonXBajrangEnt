@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { orderLinks, signIn } from "./support/helpers";
+import { openDetails, orderLinks, signIn } from "./support/helpers";
 
 // Synthetic return events (e2e/support/return-fixtures.ts) for orders in ORDER_FIXTURES.
 test.describe("returns and delivery: one displayed status (synthetic test fixtures)", () => {
@@ -59,8 +59,9 @@ test.describe("returns and delivery: one displayed status (synthetic test fixtur
     const main = page.getByRole("main");
 
     await expect(main.getByText("Partially returned", { exact: true })).toBeVisible();
-    await expect(main).toContainText("Amazon status (as synced)Shipped");
-    const returns = main
+    // Amazon's own status shows as secondary text only because it differs.
+    await expect(main.getByText(/Amazon: Shipped/)).toBeVisible();
+    const returns = (await openDetails(page))
       .getByRole("table")
       .filter({ has: page.getByRole("columnheader", { name: "Return event" }) });
     const event = returns.getByRole("row").filter({ hasText: "RMA-TEST-0001" });
@@ -73,6 +74,7 @@ test.describe("returns and delivery: one displayed status (synthetic test fixtur
     await page.getByRole("link", { name: "408-1000003-3333333" }).click();
     await expect(page).toHaveURL(/\/orders\/[^?]+$/);
     await expect(main.getByText("Returned", { exact: true })).toBeVisible();
+    await openDetails(page);
     // The FBA returns report has no refund amount: shown as not available, never as zero.
     const fbaEvent = main.getByRole("row").filter({ hasText: "LPN-TEST-0001" });
     await expect(fbaEvent).toContainText("Not available");
@@ -83,7 +85,9 @@ test.describe("returns and delivery: one displayed status (synthetic test fixtur
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000010-1010101" }).click();
     await expect(page).toHaveURL(/\/orders\/[^?]+$/);
-    await expect(page.getByRole("main")).toContainText("No returns recorded for this order.");
+    const details = await openDetails(page);
+    await expect(details.getByText(/No returns/)).toBeVisible();
+    await expect(details.getByRole("columnheader", { name: "Return event" })).toHaveCount(0);
     await expect(
       page.getByRole("main").getByText("Delivered", { exact: true }).first(),
     ).toBeVisible();
