@@ -1157,6 +1157,73 @@ export async function listOrdersAwaitingReturnMark(
   return waiting;
 }
 
+/** Why an order has no profit figure: its reason, with deferred split by whether an estimate exists. */
+export type DataQualityGroup =
+  Exclude<ProfitUnavailableReason, "deferred"> | "deferred_estimate" | "deferred_no_estimate";
+
+/** An order with no profit figure, in the one group its profit reason puts it in. */
+export interface OrderWithoutProfit {
+  id: string;
+  amazonOrderId: string;
+  createdTime: Date;
+  skus: string[];
+  group: DataQualityGroup;
+}
+
+/**
+ * Every order of the seller with no profit figure, newest first, grouped by the same reason the
+ * order page shows (one group per order).
+ */
+export async function listOrdersWithoutProfit(
+  db: Database,
+  sellerAccountId: string,
+): Promise<OrderWithoutProfit[]> {
+  const candidates = await db
+    .select({
+      id: orders.id,
+      amazonOrderId: orders.amazonOrderId,
+      createdTime: orders.createdTime,
+      fulfillmentStatus: orders.fulfillmentStatus,
+    })
+    .from(orders)
+    .where(eq(orders.sellerAccountId, sellerAccountId))
+    .orderBy(desc(orders.createdTime), asc(orders.id));
+
+  const result: OrderWithoutProfit[] = [];
+  // shortcut: one full finance detail per order (a few queries each); fine for hundreds of orders,
+  // move to a set-based query when the page gets slow.
+  for (const order of candidates) {
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+    const { profit } = await getOrderFinanceDetail(
+      db,
+      sellerAccountId,
+      order.amazonOrderId,
+      items.map((item) => ({
+        orderItemId: item.id,
+        amazonOrderItemId: item.amazonOrderItemId,
+        sku: item.sku,
+        asin: item.asin,
+        quantityOrdered: item.quantityOrdered,
+      })),
+      order.fulfillmentStatus,
+    );
+    if (profit.reason === null) continue;
+    result.push({
+      id: order.id,
+      amazonOrderId: order.amazonOrderId,
+      createdTime: order.createdTime,
+      skus: [...new Set(items.map((item) => item.sku).filter((sku): sku is string => !!sku))],
+      group:
+        profit.reason !== "deferred"
+          ? profit.reason
+          : profit.estimatedProfitMinor === null
+            ? "deferred_no_estimate"
+            : "deferred_estimate",
+    });
+  }
+  return result;
+}
+
 function toTreatment(value: string | undefined): ReturnCostTreatment | null {
   return value === "recovered" || value === "lost" ? value : null;
 }

@@ -52,4 +52,11 @@ test.describe("empty database (seller account, no synced orders)", () => {
       page.getByText("No returned orders are waiting for a mark", { exact: true }),
     ).toBeVisible();
   });
+
+  test("Data quality shows its empty state", async ({ page }) => {
+    const response = await page.goto("/data-quality");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Data quality" })).toBeVisible();
+    await expect(page.getByText("Every order has a profit figure", { exact: true })).toBeVisible();
+  });
 });

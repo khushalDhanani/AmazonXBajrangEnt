@@ -2,6 +2,7 @@
 
 import {
   Boxes,
+  ClipboardCheck,
   Landmark,
   LayoutDashboard,
   type LucideIcon,
@@ -37,6 +38,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Shipping", icon: Truck },
   { label: "Finance", icon: Wallet, href: "/finance" },
   { label: "Returns to mark", icon: Undo2, href: "/returns-to-mark" },
+  { label: "Data quality", icon: ClipboardCheck, href: "/data-quality" },
   { label: "SKU Costs", icon: Boxes, href: "/sku-costs" },
   { label: "GST and Tax", icon: Landmark },
   { label: "Settings", icon: Settings },
