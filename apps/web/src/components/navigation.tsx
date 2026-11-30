@@ -3,6 +3,7 @@
 import {
   Boxes,
   ClipboardCheck,
+  HeartPulse,
   Landmark,
   LayoutDashboard,
   type LucideIcon,
@@ -39,6 +40,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Finance", icon: Wallet, href: "/finance" },
   { label: "Returns to mark", icon: Undo2, href: "/returns-to-mark" },
   { label: "Data quality", icon: ClipboardCheck, href: "/data-quality" },
+  { label: "Sync health", icon: HeartPulse, href: "/sync-health" },
   { label: "SKU Costs", icon: Boxes, href: "/sku-costs" },
   { label: "GST and Tax", icon: Landmark },
   { label: "Settings", icon: Settings },
