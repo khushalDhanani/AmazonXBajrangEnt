@@ -190,4 +190,25 @@ describe("POST /api/sku-costs", () => {
     const unauth = await POST(jsonRequest({ sku: "KURTI-RD-L", cogs: "100", packaging: "5" }));
     expect(unauth.status).toBe(401);
   });
+
+  it("rejects a malformed or future effective date with 400 and saves nothing", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
+    const cases: [unknown, string][] = [
+      ["2026-13-01", "Effective date must be a date as YYYY-MM-DD"],
+      ["01/05/2026", "Effective date must be a date as YYYY-MM-DD"],
+      ["2999-01-01", "Effective date must be today or earlier"],
+    ];
+    for (const [effectiveFrom, error] of cases) {
+      const res = await POST(jsonRequest({ sku: "KURTI-RD-L", cogs: "100", effectiveFrom }));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error });
+    }
+    expect((await getSkuCostMapForAccount(testDb.db, account.id)).size).toBe(0);
+    const ok = await POST(
+      jsonRequest({ sku: "KURTI-RD-L", cogs: "100", effectiveFrom: "2026-05-01" }),
+    );
+    expect(ok.status).toBe(200);
+  });
 });

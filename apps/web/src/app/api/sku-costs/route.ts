@@ -2,6 +2,7 @@ import { SkuCostInputError, upsertSkuCost } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { parseGstRateInput, parseInrInput } from "@/lib/finance-query";
+import { parseEffectiveDate } from "@/lib/sku-cost-csv";
 import { getDb } from "@/server/db";
 import { parseJsonBody } from "@/server/json-body";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
@@ -21,6 +22,8 @@ const bodySchema = z.object({
     .enum(["inclusive", "exclusive"], "GST mode must be inclusive, exclusive or null")
     .nullable()
     .optional(),
+  // YYYY-MM-DD (Asia/Kolkata) the price starts; absent = now.
+  effectiveFrom: z.string("Effective date must be a date as YYYY-MM-DD").optional(),
   // Validated against the session by resolveApiSellerAccount.
   sellerAccountId: z.unknown().optional(),
 });
@@ -57,6 +60,14 @@ export async function POST(request: Request) {
     gstRateBp = parsedGst.bp;
   }
   const gstMode = body.gstMode;
+  let effectiveFrom: Date | undefined;
+  if (body.effectiveFrom !== undefined) {
+    const parsedDate = parseEffectiveDate(body.effectiveFrom);
+    if (!parsedDate.ok) {
+      return NextResponse.json({ error: parsedDate.error }, { status: 400 });
+    }
+    effectiveFrom = parsedDate.date;
+  }
 
   const db = getDb();
   try {
@@ -74,6 +85,7 @@ export async function POST(request: Request) {
         gstRateBp,
         gstMode,
         currency: "INR",
+        effectiveFrom,
       },
       { requireAmazonSku: true },
     );

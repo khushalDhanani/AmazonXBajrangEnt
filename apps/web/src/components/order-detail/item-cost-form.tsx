@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
+import { parseEffectiveDate } from "@/lib/sku-cost-csv";
 
 type GstModeInput = "inclusive" | "exclusive";
 
@@ -29,6 +30,8 @@ interface Draft {
   packing: string;
   gstRate: string;
   gstMode: GstModeInput | null;
+  /** YYYY-MM-DD or "" (from now). */
+  effectiveFrom: string;
   saving: boolean;
   error: string | null;
 }
@@ -54,6 +57,7 @@ export function ItemCostForm({
     packing: saved.packingInput,
     gstRate: saved.gstRateInput,
     gstMode: saved.gstMode,
+    effectiveFrom: "",
     saving: false,
     error: null,
   });
@@ -62,7 +66,16 @@ export function ItemCostForm({
     const cogs = parseInrInput(draft.cogs, "COGS");
     const packing = parseInrInput(draft.packing, "Packing");
     const gst = parseGstRateInput(draft.gstRate);
-    const error = !cogs.ok ? cogs.error : !packing.ok ? packing.error : !gst.ok ? gst.error : null;
+    const date = draft.effectiveFrom ? parseEffectiveDate(draft.effectiveFrom) : null;
+    const error = !cogs.ok
+      ? cogs.error
+      : !packing.ok
+        ? packing.error
+        : !gst.ok
+          ? gst.error
+          : date && !date.ok
+            ? date.error
+            : null;
     if (error) {
       setDraft((d) => ({ ...d, error }));
       return;
@@ -75,6 +88,7 @@ export function ItemCostForm({
       packaging: draft.packing.trim() || null,
       gstRate: draft.gstRate.trim() || null,
       gstMode: draft.gstMode,
+      ...(draft.effectiveFrom ? { effectiveFrom: draft.effectiveFrom } : {}),
     });
     if (!result.ok) {
       setDraft((d) => ({ ...d, saving: false, error: result.error }));
@@ -124,6 +138,23 @@ export function ItemCostForm({
             </SelectContent>
           </Select>
         </div>
+      </div>
+      <div className="grid max-w-60 gap-1">
+        <label htmlFor={`${id}-effectiveFrom`} className="text-caption font-medium">
+          Effective from (optional)
+        </label>
+        <Input
+          id={`${id}-effectiveFrom`}
+          type="date"
+          value={draft.effectiveFrom}
+          aria-label={`Effective from for ${sku}`}
+          aria-describedby={`${id}-effectiveFrom-hint`}
+          onChange={(e) => setDraft((d) => ({ ...d, effectiveFrom: e.target.value }))}
+        />
+        <p id={`${id}-effectiveFrom-hint`} className="text-caption text-muted-foreground">
+          Blank: from now. A past date applies to orders bought from that day until the next saved
+          price.
+        </p>
       </div>
       {draft.error ? (
         <p role="alert" className="text-caption text-status-danger-fg">

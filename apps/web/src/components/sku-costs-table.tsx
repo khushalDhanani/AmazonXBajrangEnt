@@ -68,6 +68,8 @@ export async function postSkuCost(payload: {
   packaging: string | null;
   gstRate?: string | null;
   gstMode?: GstModeInput | null;
+  /** YYYY-MM-DD; absent = from now. */
+  effectiveFrom?: string;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   let response: Response;
   try {
@@ -124,7 +126,13 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   const [query, setQuery] = useState("");
   const [onlyNotSet, setOnlyNotSet] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [bulk, setBulk] = useState({ cogs: "", packing: "", gstRate: "", gstMode: "" });
+  const [bulk, setBulk] = useState({
+    cogs: "",
+    packing: "",
+    gstRate: "",
+    gstMode: "",
+    effectiveFrom: "",
+  });
   const [bulkErrors, setBulkErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -225,7 +233,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
     }
     if (await saveBulkRows(byAccount)) {
       setSelected(new Set());
-      setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "" });
+      setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "", effectiveFrom: "" });
     }
   }
 
@@ -265,7 +273,11 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
           <CardDescription>
             Blank fields are left unchanged. CSV header: {SKU_COST_CSV_COLUMNS.join(",")} (sku
             required; amounts in ₹ per unit; gst_mode inclusive or exclusive). Nothing is saved if
-            any row is invalid or names a SKU Amazon never returned.
+            any row is invalid or names a SKU Amazon never returned.{" "}
+            <span id="effective-from-hint">
+              Effective from (effective_from, YYYY-MM-DD) is optional: blank means from now; a past
+              date applies to orders bought from that day until the next saved price.
+            </span>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -305,6 +317,19 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                 <option value="exclusive">Exclusive</option>
                 <option value="inclusive">Inclusive</option>
               </select>
+            </div>
+            <div className="grid gap-1">
+              <label htmlFor="bulk-effectiveFrom" className="text-caption font-medium">
+                Effective from
+              </label>
+              <Input
+                id="bulk-effectiveFrom"
+                type="date"
+                value={bulk.effectiveFrom}
+                onChange={(e) => setBulk((b) => ({ ...b, effectiveFrom: e.target.value }))}
+                aria-describedby="effective-from-hint"
+                className="h-touch md:h-8"
+              />
             </div>
             <Button
               type="button"

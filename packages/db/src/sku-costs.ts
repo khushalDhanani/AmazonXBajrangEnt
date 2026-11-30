@@ -1,6 +1,7 @@
+import { IST_OFFSET_MS, istDayStart } from "@amazonxbaj/shared";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import type { Database } from "./db.ts";
-import type { GstMode } from "./finance-summary.ts";
+import { costVersionsAt, type GstMode } from "./finance-summary.ts";
 import {
   catalogItems,
   finBreakdownLines,
@@ -240,6 +241,11 @@ export interface UpsertSkuCostInput {
   /** Undefined keeps the saved value; null clears it. */
   gstMode?: GstMode | null;
   currency?: string;
+  /**
+   * When the price starts; absent = now. A past date adds a version from that day: fields left out
+   * come from the version in force then, and later versions still win after their own dates.
+   */
+  effectiveFrom?: Date;
 }
 
 /** A SKU cost save was rejected because of its input (not a server failure). */
@@ -295,6 +301,15 @@ export async function upsertSkuCost(
     ...(input.gstMode !== undefined ? { gstMode: input.gstMode } : {}),
   };
 
+  if (input.effectiveFrom !== undefined) {
+    if (Number.isNaN(input.effectiveFrom.getTime())) {
+      throw new SkuCostInputError("Effective date is not a valid date");
+    }
+    if (input.effectiveFrom.getTime() > Date.now()) {
+      throw new SkuCostInputError("Effective date must be today or earlier");
+    }
+  }
+
   const currency = (input.currency ?? "INR").trim().toUpperCase();
   if (!SUPPORTED_COST_CURRENCIES.has(currency)) {
     throw new SkuCostInputError(`Unsupported currency: ${currency}`);
@@ -326,6 +341,50 @@ export async function upsertSkuCost(
   }
 
   const accountId = sellerAccountId;
+  // A date of today (IST) means "from now": its 00:00 start would lose to a version saved earlier today.
+  const todayStart = istDayStart(new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10));
+  const effectiveFrom =
+    input.effectiveFrom && input.effectiveFrom < todayStart ? input.effectiveFrom : undefined;
+  if (effectiveFrom !== undefined) {
+    return db.transaction(async (tx) => {
+      const versions = await tx
+        .select()
+        .from(skuCostVersions)
+        .where(and(eq(skuCostVersions.sellerAccountId, accountId), eq(skuCostVersions.sku, sku)))
+        .orderBy(asc(skuCostVersions.effectiveFrom), asc(skuCostVersions.createdAt));
+      const base = costVersionsAt(versions, effectiveFrom).get(sku);
+      const values = {
+        cogsMinor: base?.cogsMinor ?? null,
+        packagingMinor: base?.packagingMinor ?? null,
+        gstRateBp: base?.gstRateBp ?? null,
+        gstMode: base?.gstMode ?? null,
+        ...fields,
+        currency,
+      };
+      await tx
+        .insert(skuCostVersions)
+        .values({ sellerAccountId: accountId, sku, ...values, effectiveFrom });
+      // A later version is still in force today, so the current row keeps its values.
+      if (versions.some((v) => v.effectiveFrom.getTime() > effectiveFrom.getTime())) {
+        const [current] = await tx
+          .select()
+          .from(skuCosts)
+          .where(and(eq(skuCosts.sellerAccountId, accountId), eq(skuCosts.sku, sku)))
+          .limit(1);
+        if (current) return current;
+      }
+      const [saved] = await tx
+        .insert(skuCosts)
+        .values({ sellerAccountId: accountId, sku, ...values })
+        .onConflictDoUpdate({
+          target: [skuCosts.sellerAccountId, skuCosts.sku],
+          set: { ...values, updatedAt: new Date() },
+        })
+        .returning();
+      if (!saved) throw new Error(`Failed to save cost for SKU ${sku}`);
+      return saved;
+    });
+  }
   return db.transaction(async (tx) => {
     const now = new Date();
     const [saved] = await tx

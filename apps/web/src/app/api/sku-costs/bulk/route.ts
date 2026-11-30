@@ -2,7 +2,7 @@ import { bulkUpsertSkuCosts, SkuCostInputError } from "@amazonxbaj/db";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
-import { validateBulkRow } from "@/lib/sku-cost-csv";
+import { parseEffectiveDate, validateBulkRow } from "@/lib/sku-cost-csv";
 import { getDb } from "@/server/db";
 import { parseJsonBody } from "@/server/json-body";
 import { requireApiSession, resolveApiSellerAccount } from "@/server/session";
@@ -25,6 +25,7 @@ const rowSchema = z.object({
   packing: z.string().optional(),
   gstRate: z.string().optional(),
   gstMode: z.string().optional(),
+  effectiveFrom: z.string().optional(),
 });
 
 /**
@@ -62,12 +63,15 @@ export async function POST(request: Request) {
     const cogs = row.cogs === undefined ? undefined : parseInrInput(row.cogs, "COGS");
     const packing = row.packing === undefined ? undefined : parseInrInput(row.packing, "Packing");
     const gst = row.gstRate === undefined ? undefined : parseGstRateInput(row.gstRate);
+    const effective =
+      row.effectiveFrom === undefined ? undefined : parseEffectiveDate(row.effectiveFrom);
     rows.push({
       sku: row.sku,
       ...(cogs?.ok ? { cogsMinor: cogs.minor } : {}),
       ...(packing?.ok ? { packagingMinor: packing.minor } : {}),
       ...(gst?.ok ? { gstRateBp: gst.bp } : {}),
       ...(row.gstMode ? { gstMode: row.gstMode } : {}),
+      ...(effective?.ok ? { effectiveFrom: effective.date } : {}),
     });
   });
   if (errors.length > 0) {

@@ -169,6 +169,45 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(save).toBeEnabled();
   });
 
+  test("a backdated COGS applies to an earlier order without replacing the current cost", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000005-5555555" }).click();
+    const main = page.getByRole("main");
+    const profit = main.getByRole("region", { name: "Profit" });
+    const items = main.getByRole("region", { name: "Items and costs" });
+    // Only this test costs KURTI-GR-S (qty 1, bought 2026-11-22).
+    const sku = "KURTI-GR-S";
+    const save = async (cogs: string, effectiveFrom?: string) => {
+      await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+      await items.getByLabel(`COGS for ${sku}`).fill(cogs);
+      if (effectiveFrom) await items.getByLabel(`Effective from for ${sku}`).fill(effectiveFrom);
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().endsWith("/api/sku-costs") &&
+            res.request().method() === "POST" &&
+            res.status() === 200,
+        ),
+        items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+      ]);
+      await page.reload();
+    };
+
+    // Saved today: the order predates every version, so it falls back to this first one.
+    await save("100");
+    await expect(profit).toContainText("-₹100.00");
+    // Backdated before the order: it becomes the version in force on the purchase date.
+    await save("40", "2026-11-01");
+    await expect(profit).toContainText("-₹40.00");
+    await expect(profit).not.toContainText("-₹100.00");
+    // The current cost is still today's price.
+    await page.goto("/sku-costs");
+    const row = page.getByRole("row").filter({ hasText: sku });
+    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");
+  });
+
   test("order without finances: inputs start empty, save per SKU, and profit stays pending", async ({
     page,
   }) => {
