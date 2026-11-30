@@ -1,7 +1,7 @@
 import type { Database } from "@amazonxbaj/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const listSellerAccounts = vi.fn();
+const { listSellerAccounts } = vi.hoisted(() => ({ listSellerAccounts: vi.fn() }));
 vi.mock("@amazonxbaj/db", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@amazonxbaj/db")>()),
   listSellerAccounts: (...args: unknown[]) => listSellerAccounts(...args),
@@ -15,7 +15,9 @@ const failingQuery = (code: string) =>
   new Error("Failed query", { cause: Object.assign(new Error("x"), { code }) });
 
 describe("safeResolveSellerAccounts", () => {
-  beforeEach(() => listSellerAccounts.mockReset());
+  beforeEach(() => {
+    listSellerAccounts.mockReset();
+  });
 
   it("returns an empty context when the database is unreachable", async () => {
     listSellerAccounts.mockRejectedValue(failingQuery("ECONNREFUSED"));
