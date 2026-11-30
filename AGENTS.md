@@ -300,7 +300,9 @@ For changes to `packages/shared` or code used by multiple apps:
 # Worker Sync Rules
 
 - Never request `BUYER` or `RECIPIENT` in `includedData`.
-- The sync cursor moves only after a fully successful run (every page fetched, every order saved).
+- Cursor writes must not move a cursor backwards: `advanceSyncCursor` keeps the later time, and a successful returns run keeps the later of its end and the existing cursor (so a backfill of an older range never rewinds it). A successful orders run sets the cursor to its start time minus `SYNC_OVERLAP_MINUTES`.
+- Orders: the cursor moves past a time window only after every page of that window is fetched. A page-limit stop, an SP-API error or a temporary save error (deadlock, lost connection) fails the run and holds the cursor at the end of the last fully fetched window.
+- Orders: an order that fails validation or fails to save is recorded in `order_sync_failures`, retried on every run and quarantined after repeated failures; the cursor still moves forward, so one bad order never blocks the stream. Never drop a failed order without recording it.
 - Sync is idempotent: re-running it must leave the same rows.
 
 # Returns and Delivery Rules

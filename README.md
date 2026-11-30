@@ -142,7 +142,8 @@ access token, refreshes it 60 seconds before `expires_in` runs out, and sends it
   The first run backfills `SYNC_BACKFILL_DAYS` by created time. Later runs use
   `lastUpdatedAfter = cursor`, and the cursor is stored as the run start minus
   `SYNC_OVERLAP_MINUTES` so no update is missed. Saves are idempotent upserts keyed on the order
-  ID, and the cursor moves only after a fully successful run.
+  ID. The cursor moves past a time window only after all its pages are fetched; an order that
+  fails is kept in `order_sync_failures` and retried, and does not hold the cursor back.
 
 In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` from
 `@amazonxbaj/spapi` yields schema-validated orders across all pages.

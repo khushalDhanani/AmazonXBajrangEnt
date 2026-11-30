@@ -29,7 +29,7 @@ import {
 import { resolveAccountMarketplaceId } from "../account-marketplace.js";
 import type { WorkerLogger } from "../orders-sync.js";
 import { reportWindows, saveReturnsReportRows } from "../returns-sync.js";
-import { parseMfnReturnRow } from "./parsers.js";
+import { dedupeMfnRows, parseMfnReturnRow } from "./parsers.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Long enough for one report polled for about 30 minutes; renewed after every window. */
@@ -209,13 +209,24 @@ async function runReportType(
       }
 
       const rows = isTabDelimited(reportType) ? parseTabDelimitedReport(download.text) : [];
-      const mfnRows: ReturnsMfnInput[] = [];
+      const parsedMfnRows: ReturnsMfnInput[] = [];
       if (reportType === RETURNS_REPORT_TYPES.MFN) {
         for (const row of rows) {
           const parsed = parseMfnReturnRow(row);
-          if (parsed.ok) mfnRows.push(parsed.row);
+          if (parsed.ok) parsedMfnRows.push(parsed.row);
           else result.rowsSkipped += 1;
         }
+      }
+      const { rows: mfnRows, conflicts } = dedupeMfnRows(parsedMfnRows);
+      result.rowsSkipped += conflicts.length;
+      for (const conflict of conflicts) {
+        logger.warn(
+          { accountId, reportType, orderId: conflict.orderId, amazonRmaId: conflict.amazonRmaId },
+          "Two RMAs share one returns_mfn key; only the later row is stored in returns_mfn",
+        );
+        result.problems.push(
+          `${window.start.toISOString()}: order ${conflict.orderId} item ${conflict.orderItemId} has RMA ${conflict.amazonRmaId ?? "(none)"} and another RMA on the same request date; only the later row is in returns_mfn`,
+        );
       }
       result.rowsParsed += rows.length;
 

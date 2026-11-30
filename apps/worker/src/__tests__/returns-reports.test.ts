@@ -12,7 +12,7 @@ import {
   type ReportRequest,
 } from "@amazonxbaj/spapi";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { parseMfnReturnRow } from "../sync/returns-reports/parsers.js";
+import { dedupeMfnRows, parseMfnReturnRow } from "../sync/returns-reports/parsers.js";
 import {
   reportStream,
   syncAccountReturnsReports,
@@ -265,6 +265,35 @@ describe("parseMfnReturnRow (real header, synthetic values)", () => {
   });
 });
 
+describe("dedupeMfnRows (synthetic rows)", () => {
+  const parsed = (overrides: Record<string, string> = {}) => {
+    const result = parseMfnReturnRow(mfnRow(overrides));
+    if (!result.ok) throw new Error(result.reason);
+    return result.row;
+  };
+
+  it("merges plain repeats of one key into the last row, without a conflict", () => {
+    const first = parsed({ "Return request status": "Pending" });
+    const last = parsed({ "Return request status": "Approved" });
+    expect(dedupeMfnRows([first, last])).toEqual({ rows: [last], conflicts: [] });
+  });
+
+  it("reports a different RMA ID on the same key as a conflict and keeps the last row", () => {
+    const first = parsed({ "Amazon RMA ID": "SYNTHRMA1" });
+    const last = parsed({ "Amazon RMA ID": "SYNTHRMA2" });
+    expect(dedupeMfnRows([first, last])).toEqual({ rows: [last], conflicts: [first] });
+  });
+
+  it("keeps rows whose order item or request date differ", () => {
+    const rows = [
+      parsed(),
+      parsed({ "Order Item ID": "SYNTH-ITEM-2" }),
+      parsed({ "Return request date": "26-Nov-2026" }),
+    ];
+    expect(dedupeMfnRows(rows)).toEqual({ rows, conflicts: [] });
+  });
+});
+
 describe("returns report ingestion (mocked reports, synthetic rows)", () => {
   it("requests each type in ≤60-day windows and stores runs, raw files and rows", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
@@ -455,6 +484,38 @@ describe("returns report ingestion (mocked reports, synthetic rows)", () => {
       account.id,
     );
     expect(held.reportTypes[0]?.outcome).toBe("skipped_lease_held");
+  });
+
+  it("stores a report with repeated and conflicting MFN keys, reports the conflict and moves the cursor", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const report = tsv([
+      mfnRow({ "Return request status": "Pending" }),
+      mfnRow({ "Return request status": "Approved" }),
+      mfnRow({ "Amazon RMA ID": "SYNTHRMA2" }),
+    ]);
+    const result = await syncAccountReturnsReports(
+      deps(
+        fakeClient(() => done(report)),
+        { reportTypes: [MFN], range: { from: new Date("2026-11-01T00:00:00Z"), to: NOW } },
+      ),
+      account.id,
+    );
+
+    const mfn = result.reportTypes[0];
+    expect(mfn?.outcome).toBe("ok");
+    expect(mfn?.rowsParsed).toBe(3);
+    expect(mfn?.rowsSkipped).toBe(1);
+    expect(mfn?.problems).toEqual([expect.stringContaining("has RMA SYNTHRMA1 and another RMA")]);
+    const stored = await testDb.pool.query<{ amazon_rma_id: string }>(
+      "SELECT amazon_rma_id FROM returns_mfn",
+    );
+    expect(stored.rows).toEqual([{ amazon_rma_id: "SYNTHRMA2" }]);
+    // Both RMAs stay as separate return events for the dashboard.
+    expect((await counts()).order_returns).toBe(2);
+    expect((await readSyncCursor(testDb.db, account.id, reportStream(MFN)))?.toISOString()).toBe(
+      NOW.toISOString(),
+    );
   });
 
   it("a backfill of an older range never moves the high-water mark backwards", async (ctx) => {

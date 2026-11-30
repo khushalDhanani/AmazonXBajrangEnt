@@ -285,7 +285,7 @@ function buildOrderFilters(query: OrderListQuery): SQL | undefined {
     );
     if (searchCondition) conditions.push(searchCondition);
   }
-  return conditions.length > 0 ? and(...conditions) : undefined;
+  return and(...conditions);
 }
 
 /**
