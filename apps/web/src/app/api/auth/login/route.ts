@@ -53,7 +53,10 @@ export async function POST(request: Request) {
 
   if (!verifyCredentials(parsed.data.username, parsed.data.password, config)) {
     loginRateLimiter.recordFailure(client);
-    const lockedFor = loginRateLimiter.retryAfterSeconds(client);
+    const lockedFor = Math.max(
+      loginRateLimiter.retryAfterSeconds(client),
+      loginRateLimiter.globalRetryAfterSeconds(),
+    );
     if (lockedFor > 0) return tooManyAttempts(lockedFor);
     return NextResponse.json({ error: "Invalid username or password" }, { status: 401 });
   }
