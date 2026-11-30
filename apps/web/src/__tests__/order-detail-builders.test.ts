@@ -58,13 +58,17 @@ function tx(
 const A = { sku: "SYN-SKU-A", asin: "B0SYNTHA01" };
 const B = { sku: "SYN-SKU-B", asin: "B0SYNTHB01" };
 
-// Sale of 1000.00: product 900.00, tax 100.00, fee -120.00, TCS -9.00 => settlement 871.00.
+// Sale of 1000.00: product 900.00, tax 100.00, fee -120.00 (base -101.70, GST -18.30), TCS -9.00
+// => settlement 871.00. Net GST payable = 10000 - 1830 - 0 = 8170; TCS is added back.
 function saleLines(): Line[] {
   return [
     line("p", "items/0/ProductCharges", 90000n, A),
     line("pp", "items/0/ProductCharges/OurPricePrincipal", 90000n, { ...A, parentId: "p" }),
     line("t", "items/0/Tax", 10000n, A),
     line("f", "items/0/AmazonFees", -12000n, A),
+    line("fc", "items/0/AmazonFees/FixedClosingFee", -12000n, { parentId: "f" }),
+    line("fb", "items/0/AmazonFees/FixedClosingFee/Base", -10170n, { parentId: "fc" }),
+    line("ft", "items/0/AmazonFees/FixedClosingFee/Tax", -1830n, { parentId: "fc" }),
     line("c", "items/0/TaxCollectedAtSource", -900n, A),
   ];
 }
@@ -109,7 +113,9 @@ describe("buildProfitWaterfall", () => {
       ["COGS", -40000n],
       ["Packing", -1000n],
       ["GST on costs", -0n],
-      ["Profit", 46100n],
+      ["Net GST payable", -8170n],
+      ["TCS added back (claimable)", 900n],
+      ["Profit", 38830n],
     ]);
   });
 
@@ -125,7 +131,7 @@ describe("buildProfitWaterfall", () => {
     expect(rows.find((r) => r.kind === "subtotal")?.label).toBe("Amazon settlement (deferred)");
     expect(rows.at(-1)).toEqual({
       label: "Estimate: settlement deferred until delivery",
-      amountMinor: 46100n,
+      amountMinor: 38830n,
       note: null,
       kind: "result",
     });
@@ -150,7 +156,7 @@ describe("buildLedgerView", () => {
     expect(view.byItem?.[0]?.nodes.map((node) => node.label)).toEqual([
       "ProductCharges › OurPricePrincipal",
       "Tax",
-      "AmazonFees",
+      "AmazonFees › FixedClosingFee",
       "TaxCollectedAtSource",
     ]);
     expect(view.byItem?.[0]?.nodes[0]?.children).toEqual([]);

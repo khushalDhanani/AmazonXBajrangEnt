@@ -328,13 +328,32 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     { ...B, quantityOrdered: 1 },
     { ...A, quantityOrdered: 2 },
   ];
+  // ProductCharges with its Tax sibling, as in every real stored payload. Zero output GST keeps the
+  // SKU/return tests below independent of the GST terms, which have their own tests.
+  const charge = (
+    txId: string,
+    index: number,
+    amountMinor: bigint,
+    product: { sku?: string | null; asin?: string | null },
+  ) => [
+    line(txId, `items/${index}/ProductCharges`, amountMinor, product),
+    line(txId, `items/${index}/Tax`, 0n, product),
+  ];
   const sale = (status = "RELEASED") =>
     tx("sale", "Shipment", status, 100000n, [
-      line("sale", "items/0/ProductCharges", 70000n, A),
-      line("sale", "items/1/ProductCharges", 30000n, B),
+      ...charge("sale", 0, 70000n, A),
+      ...charge("sale", 1, 30000n, B),
     ]);
-  const fee = () =>
-    tx("fee", "ServiceFee", "RELEASED", -5000n, [line("fee", "items/0/AmazonFees", -5000n)]);
+  const fee = () => {
+    const root = line("fee", "items/0/AmazonFees", -5000n);
+    const closing = line("fee", "items/0/AmazonFees/FixedClosingFee", -5000n, {}, root.id);
+    return tx("fee", "ServiceFee", "RELEASED", -5000n, [
+      root,
+      closing,
+      line("fee", "items/0/AmazonFees/FixedClosingFee/Base", -5000n, {}, closing.id),
+      line("fee", "items/0/AmazonFees/FixedClosingFee/Tax", 0n, {}, closing.id),
+    ]);
+  };
   const costs = () =>
     new Map<string, SkuCostLookup>([
       [
@@ -385,7 +404,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(profit.reason).toBeNull();
     expect(profit.productChecks.every((c) => c.issue === null)).toBe(true);
     // SKU-A: qty 3 + 2 = 5. COGS 5 * 10001 = 50005, packing 5 * 99 = 495, GST exclusive 12.5% of
-    // 50500 = 6312.5 -> 6313 (half up, once per SKU), profit 70000 - 50005 - 495 - 6313 = 13187.
+    // 50500 = 6312.5 -> 6313 (half up, once per SKU). Output GST 0, so net GST payable = -6313
+    // (input credit): profit 70000 - 50005 - 495 - 6313 + 6313 = 19500.
     expect(profit.skus[0]).toMatchObject({
       sku: "SKU-A",
       quantity: 5,
@@ -394,21 +414,25 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       packingMinor: 495n,
       gstMinor: 6313n,
       gstIncludedMinor: null,
-      profitMinor: 13187n,
+      netGstPayableMinor: -6313n,
+      tcsMinor: 0n,
+      profitMinor: 19500n,
       reason: null,
     });
-    // SKU-B inclusive 5%: nothing deducted; 2550 * 5 / 105 = 121.43 -> 121 shown as included.
+    // SKU-B inclusive 5%: 2550 * 5 / 105 = 121.43 -> 121 included, credited: 30000 - 2550 + 121.
     expect(profit.skus[1]).toMatchObject({
       sku: "SKU-B",
       quantity: 1,
       gstMinor: 0n,
       gstIncludedMinor: 121n,
-      profitMinor: 27450n,
+      netGstPayableMinor: -121n,
+      profitMinor: 27571n,
     });
     expect(profit.unattributedNetMinor).toBe(-5000n);
     expect(profit.amazonNetMinor).toBe(95000n);
-    // 95000 - (50005 + 2550) - 495 - 6313 = 35637 = 13187 + 27450 - 5000.
-    expect(profit.totalProfitMinor).toBe(35637n);
+    // 95000 - (50005 + 2550) - 495 - 6313 - (0 - 6434) = 42071 = 19500 + 27571 - 5000.
+    expect(profit.netGstPayableMinor).toBe(-6434n);
+    expect(profit.totalProfitMinor).toBe(42071n);
     expect(profit.netByTransactionType).toEqual([
       { breakdownType: "ServiceFee", amountMinor: -5000n, currency: "INR" },
       { breakdownType: "Shipment", amountMinor: 100000n, currency: "INR" },
@@ -424,7 +448,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       profitMinor: null,
       reason: "cogs_not_set",
     });
-    expect(missing.skus[0]?.profitMinor).toBe(13187n);
+    expect(missing.skus[0]?.profitMinor).toBe(19500n);
     expect(missing.totalCogsMinor).toBeNull();
     expect(missing.totalProfitMinor).toBeNull();
     expect(missing.reason).toBe("cogs_not_set");
@@ -444,6 +468,17 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       expect(result.totalProfitMinor).toBeNull();
     }
 
+    // A missing SKU is missing item data too, never matched to another SKU's cost (UT-18).
+    const noSku = profitFor([sale(), fee()], costs(), null, [
+      { ...A, sku: null, quantityOrdered: 1 },
+    ]);
+    expect(noSku.skus[0]).toMatchObject({
+      sku: null,
+      reason: "missing_item_data",
+      profitMinor: null,
+    });
+    expect(noSku.totalProfitMinor).toBeNull();
+
     // Unknown quantity is missing item data, never quantity one.
     const noQty = profitFor([sale(), fee()], costs(), null, [{ ...A, quantityOrdered: null }]);
     expect(noQty.skus[0]).toMatchObject({
@@ -455,9 +490,9 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
   it("flags SKU/ASIN disagreements and skips their profit", () => {
     const wrongAsin = tx("sale", "Shipment", "RELEASED", 100000n, [
-      line("sale", "items/0/ProductCharges", 70000n, { sku: "SKU-A", asin: "B0OTHER0001" }),
-      line("sale", "items/1/ProductCharges", 30000n, B),
-      line("sale", "items/2/ProductCharges", 0n, { sku: "SKU-Z", asin: "B0TESTZ0001" }),
+      ...charge("sale", 0, 70000n, { sku: "SKU-A", asin: "B0OTHER0001" }),
+      ...charge("sale", 1, 30000n, B),
+      ...charge("sale", 2, 0n, { sku: "SKU-Z", asin: "B0TESTZ0001" }),
     ]);
     const profit = profitFor([wrongAsin]);
     expect(profit.productChecks[0]).toMatchObject({
@@ -471,16 +506,12 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       issue: "Not in Orders API items",
     });
     expect(profit.skus[0]).toMatchObject({ reason: "sku_mismatch", profitMinor: null });
-    expect(profit.skus[1]?.profitMinor).toBe(27450n);
+    expect(profit.skus[1]?.profitMinor).toBe(27571n);
     expect(profit.totalProfitMinor).toBeNull();
     expect(profit.reason).toBe("sku_mismatch");
 
     const noFinanceAsin = profitFor(
-      [
-        tx("sale", "Shipment", "RELEASED", 70000n, [
-          line("sale", "items/0/ProductCharges", 70000n, { sku: "SKU-A" }),
-        ]),
-      ],
+      [tx("sale", "Shipment", "RELEASED", 70000n, charge("sale", 0, 70000n, { sku: "SKU-A" }))],
       costs(),
       null,
       [{ ...A, quantityOrdered: 1 }],
@@ -490,9 +521,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
   });
 
   it("needs the seller's mark on returned orders and keeps sale and refund separate", () => {
-    const refund = tx("refund", "Refund", "RELEASED", -60000n, [
-      line("refund", "items/0/ProductCharges", -60000n, A),
-    ]);
+    const refund = tx("refund", "Refund", "RELEASED", -60000n, charge("refund", 0, -60000n, A));
     const unmarked = profitFor([sale(), refund]);
     expect(unmarked.isReturned).toBe(true);
     expect(unmarked.netByTransactionType).toEqual([
@@ -515,8 +544,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(recovered.totalProfitMinor).toBe(40000n);
 
     const lost = profitFor([sale(), refund], costs(), "lost");
-    expect(lost.skus[0]?.profitMinor).toBe(10000n - 50005n - 495n - 6313n);
-    expect(lost.totalProfitMinor).toBe(40000n - 52555n - 495n - 6313n);
+    expect(lost.skus[0]?.profitMinor).toBe(10000n - 50005n - 495n - 6313n + 6313n);
+    expect(lost.totalProfitMinor).toBe(40000n - 52555n - 495n - 6313n + 6313n + 121n);
   });
 
   it("treats a return in the returns reports as returned before the refund posts", () => {
@@ -532,10 +561,10 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
     // Recovered: only the kept SKU-B unit is charged (COGS 2550, inclusive GST adds nothing).
     expect(profitFor([sale()], costs(), "recovered", items, reported).totalProfitMinor).toBe(
-      100000n - 2550n,
+      100000n - 2550n + 121n,
     );
     expect(profitFor([sale()], costs(), "lost", items, reported).totalProfitMinor).toBe(
-      100000n - 52555n - 495n - 6313n,
+      100000n - 52555n - 495n - 6313n + 6313n + 121n,
     );
   });
 
@@ -545,9 +574,13 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       links: { relatedIdentifierName: string; relatedIdentifierValue: string }[],
     ): FinTransactionWithBreakdowns => ({ ...t, relatedIdentifiers: links });
     const deferredSale = sale("DEFERRED_RELEASED");
-    const releasedRefund = tx("refund", "Refund", "RELEASED", -60000n, [
-      line("refund", "items/0/ProductCharges", -60000n, A),
-    ]);
+    const releasedRefund = tx(
+      "refund",
+      "Refund",
+      "RELEASED",
+      -60000n,
+      charge("refund", 0, -60000n, A),
+    );
     const releasedSale = { ...sale(), id: "sale-rel", transactionId: "TX-TEST-sale-rel" };
 
     // An unrelated RELEASED refund does not supersede the deferred sale.
@@ -582,16 +615,14 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
   it("keeps a DEFERRED_RELEASED sale in profit when no linked release is present", () => {
     // The refund is RELEASED but is not the sale's release: the sale must still count.
-    const refund = tx("refund", "Refund", "RELEASED", -60000n, [
-      line("refund", "items/0/ProductCharges", -60000n, A),
-    ]);
+    const refund = tx("refund", "Refund", "RELEASED", -60000n, charge("refund", 0, -60000n, A));
     const unlinked = profitFor([sale("DEFERRED_RELEASED"), refund], costs(), "lost");
     expect(unlinked.netByTransactionType).toEqual([
       { breakdownType: "Refund", amountMinor: -60000n, currency: "INR" },
       { breakdownType: "Shipment", amountMinor: 100000n, currency: "INR" },
     ]);
     expect(unlinked.amazonNetMinor).toBe(40000n);
-    expect(unlinked.totalProfitMinor).toBe(40000n - 52555n - 495n - 6313n);
+    expect(unlinked.totalProfitMinor).toBe(40000n - 52555n - 495n - 6313n + 6313n + 121n);
   });
 
   it("labels a saved cost in another currency as a currency mismatch", () => {
@@ -653,9 +684,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
   it("attributes SKU-less item lines to the only SKU, so SKU and order profit agree", () => {
     const one = [{ ...A, orderItemId: "i-1", quantityOrdered: 1 }];
-    const sale1 = tx("sale1", "Shipment", "RELEASED", 70000n, [
-      line("sale1", "items/0/ProductCharges", 70000n, A),
-    ]);
+    const sale1 = tx("sale1", "Shipment", "RELEASED", 70000n, charge("sale1", 0, 70000n, A));
     // A ServiceFee posting whose item line has no ProductContext SKU (e.g. MFNPostageFee).
     const postage = tx("postage", "ServiceFee", "RELEASED", -8850n, [
       line("postage", "items/0/MFNPostageFee", -8850n),
@@ -664,7 +693,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(profit.unattributedNetMinor).toBeNull();
     expect(profit.skus[0]?.amazonNetMinor).toBe(70000n - 8850n);
     expect(profit.skus[0]?.profitMinor).toBe(profit.totalProfitMinor);
-    expect(profit.totalProfitMinor).toBe(70000n - 8850n - 10001n - 99n - 1263n);
+    // 12.5% of 10100 = 1262.5 -> 1263 paid on top, then credited (no output GST).
+    expect(profit.totalProfitMinor).toBe(70000n - 8850n - 10001n - 99n - 1263n + 1263n);
   });
 
   it("keeps SKU-less lines as order-level charges on a multi-SKU order", () => {
@@ -680,9 +710,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
   it("charges kept units plus lost returned units on a partial return", () => {
     const three = [{ ...A, amazonOrderItemId: "OI-A", quantityOrdered: 3 }];
-    const sale3 = tx("sale3", "Shipment", "RELEASED", 70000n, [
-      line("sale3", "items/0/ProductCharges", 70000n, A),
-    ]);
+    const sale3 = tx("sale3", "Shipment", "RELEASED", 70000n, charge("sale3", 0, 70000n, A));
     const oneBack = [{ sku: "SKU-A", quantity: 1 }];
     // 3 ordered, 1 returned: recovered charges the 2 kept units, lost charges all 3.
     const recovered = profitFor([sale3], costs(), "recovered", three, oneBack);
@@ -711,12 +739,8 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
 
   it("needs the seller's returned count when no report gives one", () => {
     const three = [{ ...A, amazonOrderItemId: "OI-A", quantityOrdered: 3 }];
-    const sale3 = tx("sale3", "Shipment", "RELEASED", 70000n, [
-      line("sale3", "items/0/ProductCharges", 70000n, A),
-    ]);
-    const refund = tx("refund", "Refund", "RELEASED", -20000n, [
-      line("refund", "items/0/ProductCharges", -20000n, A),
-    ]);
+    const sale3 = tx("sale3", "Shipment", "RELEASED", 70000n, charge("sale3", 0, 70000n, A));
+    const refund = tx("refund", "Refund", "RELEASED", -20000n, charge("refund", 0, -20000n, A));
     // A Refund only: an item mark without a count still waits.
     const markOnly = new Map([
       ["OI-A", { treatment: "recovered" as const, returnedQuantity: null }],
@@ -766,7 +790,7 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(deferred.reason).toBe("deferred");
     expect(deferred.totalProfitMinor).toBeNull();
     // The deferred settlement still gives an estimate, computed exactly like profit.
-    expect(deferred.estimatedProfitMinor).toBe(100000n - 52555n - 495n - 6313n);
+    expect(deferred.estimatedProfitMinor).toBe(100000n - 52555n - 495n - 6313n + 6313n + 121n);
     expect(profitFor([sale()]).estimatedProfitMinor).toBeNull();
 
     // A missing seller input still wins: no estimate, and the reason names the input.
@@ -835,6 +859,277 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(profit.reason).toBe("not_applicable");
     expect(profit.skus[0]).toMatchObject({ reason: "not_applicable", profitMinor: null });
     expect(profit.productChecks[0]?.issue).toBe("No Finances transactions (order cancelled)");
+  });
+
+  // GST-correct profit. Synthetic amounts; shapes copied from real stored payloads (items/ tree,
+  // each fee with Base and Tax children, MFNPostageFee Tax sometimes split into an IGST child).
+  const STOLE = { sku: "STOLE-BG-OS", asin: "B0TESTS0001" };
+  function feeTree(
+    txId: string,
+    prefix: string,
+    name: string,
+    base: bigint,
+    tax: bigint | null,
+    product: { sku?: string | null; asin?: string | null } = {},
+    igstSplit = false,
+  ): Line[] {
+    const root = line(txId, `${prefix}/AmazonFees`, base + (tax ?? 0n), product);
+    const feeLine = line(txId, `${prefix}/AmazonFees/${name}`, base + (tax ?? 0n), {}, root.id);
+    const lines = [root, feeLine, line(txId, `${feeLine.path}/Base`, base, {}, feeLine.id)];
+    if (tax !== null) {
+      const taxLine = line(txId, `${feeLine.path}/Tax`, tax, {}, feeLine.id);
+      lines.push(taxLine);
+      if (igstSplit) lines.push(line(txId, `${taxLine.path}/IGST`, tax, {}, taxLine.id));
+    }
+    return lines;
+  }
+  function stoleSale(
+    status: string,
+    principal: bigint,
+    tax: bigint,
+    tcs: bigint | null,
+    product: { sku?: string | null; asin?: string | null } = STOLE,
+  ) {
+    const lines = [
+      line("w-sale", "items/0/ProductCharges", principal, product),
+      line("w-sale", "items/0/Tax", tax, product),
+      ...(tcs === null ? [] : [line("w-sale", "items/0/TaxCollectedAtSource", tcs, product)]),
+      ...feeTree("w-sale", "items/0", "FixedClosingFee", -4800n, -864n, product),
+    ];
+    return tx("w-sale", "Shipment", status, principal + tax + (tcs ?? 0n) - 5664n, lines);
+  }
+  // MFNPostageFee arrives as its own ServiceFee transaction with no SKU (real data).
+  const postage = (status = "RELEASED", id = "w-post") =>
+    tx(
+      id,
+      "ServiceFee",
+      status,
+      -8850n,
+      feeTree(id, "items/0", "MFNPostageFee", -7500n, -1350n, {}, true),
+    );
+  const stoleCost = (cogsMinor: bigint, gstMode: "exclusive" | "inclusive", gstRateBp = 1800) =>
+    new Map<string, SkuCostLookup>([
+      [
+        "STOLE-BG-OS",
+        { sku: "STOLE-BG-OS", cogsMinor, packagingMinor: 0n, gstRateBp, gstMode, currency: "INR" },
+      ],
+    ]);
+  const stoleItems = (quantity: number): OrderCostItemInput[] => [
+    { ...STOLE, quantityOrdered: quantity },
+  ];
+  const w1 = (status = "RELEASED") => [stoleSale(status, 67627n, 12173n, -338n), postage(status)];
+
+  it("W1 exclusive: net GST payable 1112 and TCS kept out of profit (UT-01, UT-02, UT-05)", () => {
+    const profit = profitFor(w1(), stoleCost(24576n, "exclusive"), null, stoleItems(2));
+    expect(profit.amazonNetMinor).toBe(64948n);
+    // Purchase GST 49152 * 18% = 8847.36 -> 8847; fee GST -864 - 1350 (IGST child counted once).
+    // Net GST payable = 12173 - 2214 - 8847 = 1112.
+    expect(profit.totalGstMinor).toBe(8847n);
+    expect(profit.netGstPayableMinor).toBe(1112n);
+    expect(profit.tcsMinor).toBe(-338n);
+    // 64948 - 49152 - 8847 - 1112 + 338 = 6175 (5837 if TCS were a cost).
+    expect(profit.totalProfitMinor).toBe(6175n);
+    expect((profit.totalProfitMinor ?? 0n) + (profit.tcsMinor ?? 0n)).toBe(5837n);
+    expect(profit.skus[0]?.profitMinor).toBe(6175n);
+    // Old formula 64948 - 49152 - 8847 = 6949: new = old - net GST payable + TCS add-back.
+    expect(profit.totalProfitMinor).toBe(6949n - 1112n + 338n);
+  });
+
+  it("W2 inclusive: same order at a 290.00 GST-inclusive cost differs by at most 1 paisa (UT-03)", () => {
+    const inclusive = profitFor(w1(), stoleCost(29000n, "inclusive"), null, stoleItems(2));
+    // Included GST 58000 * 1800 / 11800 = 8847.46 -> 8847; net GST 1112; 64948 - 58000 - 1112 + 338.
+    expect(inclusive.skus[0]?.gstIncludedMinor).toBe(8847n);
+    expect(inclusive.netGstPayableMinor).toBe(1112n);
+    expect(inclusive.totalProfitMinor).toBe(6174n);
+    const exclusive = profitFor(w1(), stoleCost(24576n, "exclusive"), null, stoleItems(2));
+    const diff = (exclusive.totalProfitMinor ?? 0n) - (inclusive.totalProfitMinor ?? 0n);
+    expect(diff >= -1n && diff <= 1n).toBe(true);
+  });
+
+  it("W3 and W4: two prices on the same cost, with an accrual cross-check (UT-04, UT-06)", () => {
+    const one = (principal: bigint, tax: bigint) =>
+      profitFor(
+        [stoleSale("RELEASED", principal, tax, null), postage()],
+        stoleCost(29000n, "inclusive"),
+        null,
+        stoleItems(1),
+      );
+    // W3: settlement 40174 + 7231 - 14514 = 32891; net GST 7231 - 4424 - 2214 = 593.
+    const w3 = one(40174n, 7231n);
+    expect(w3.amazonNetMinor).toBe(32891n);
+    expect(w3.netGstPayableMinor).toBe(593n);
+    expect(w3.totalProfitMinor).toBe(3298n);
+    // W4: settlement 54900 - 14514 = 40386; net GST 8375 - 4424 - 2214 = 1737.
+    const w4 = one(46525n, 8375n);
+    expect(w4.netGstPayableMinor).toBe(1737n);
+    expect(w4.totalProfitMinor).toBe(9649n);
+    // Accrual: revenue ex-GST - COGS ex-GST - fees ex-GST, within one paisa (one rounded term).
+    for (const [result, revenue] of [
+      [w3, 40174n],
+      [w4, 46525n],
+    ] as const) {
+      const accrual = revenue - (29000n - 4424n) - 12300n;
+      const gap = (result.totalProfitMinor ?? 0n) - accrual;
+      expect(gap >= -1n && gap <= 1n).toBe(true);
+    }
+    const w1Profit = profitFor(w1(), stoleCost(24576n, "exclusive"), null, stoleItems(2));
+    expect(w1Profit.totalProfitMinor).toBe(67627n - 49152n - 12300n);
+  });
+
+  it("reads fee GST only from the items/ copy, never the duplicate breakdowns/ tree", () => {
+    const [sale1, post] = w1();
+    if (!sale1 || !post) throw new Error("expected W1 transactions");
+    const duplicated = {
+      ...sale1,
+      breakdownLines: [
+        ...sale1.breakdownLines,
+        line("w-sale", "breakdowns/Sales", 79800n),
+        ...feeTree("w-sale", "breakdowns/Expenses", "FixedClosingFee", -4800n, -864n),
+      ],
+    };
+    const profit = profitFor(
+      [duplicated, post],
+      stoleCost(24576n, "exclusive"),
+      null,
+      stoleItems(2),
+    );
+    expect(profit.netGstPayableMinor).toBe(1112n);
+    expect(profit.totalProfitMinor).toBe(6175n);
+  });
+
+  it("keeps profit null when Amazon's GST lines are missing, never zero (UT-07, UT-08)", () => {
+    const cost = stoleCost(24576n, "exclusive");
+    const noTax = stoleSale("RELEASED", 67627n, 0n, -338n);
+    noTax.breakdownLines = noTax.breakdownLines.filter(
+      (l) => l.breakdownType !== "Tax" || l.parentId !== null,
+    );
+    const noTaxProfit = profitFor([noTax, postage()], cost, null, stoleItems(2));
+    expect(noTaxProfit).toMatchObject({
+      reason: "tax_lines_missing",
+      totalProfitMinor: null,
+      netGstPayableMinor: null,
+      estimatedProfitMinor: null,
+    });
+    expect(noTaxProfit.skus[0]).toMatchObject({ reason: "tax_lines_missing", profitMinor: null });
+
+    // A fee without its Tax child: no 18/118 estimate, profit null.
+    const untaxedFee = tx(
+      "w-post",
+      "ServiceFee",
+      "RELEASED",
+      -8850n,
+      feeTree("w-post", "items/0", "MFNPostageFee", -8850n, null),
+    );
+    const feeProfit = profitFor(
+      [stoleSale("DEFERRED", 67627n, 12173n, -338n), untaxedFee],
+      cost,
+      null,
+      stoleItems(2),
+    );
+    expect(feeProfit.reason).toBe("tax_lines_missing");
+    expect(feeProfit.estimatedProfitMinor).toBeNull();
+
+    // A non-zero transaction with no item lines cannot show its GST either.
+    const bare = tx("bare", "ServiceFee", "RELEASED", -100n, [
+      line("bare", "breakdowns/Expenses", -100n),
+    ]);
+    expect(profitFor([...w1(), bare], cost, null, stoleItems(2)).reason).toBe("tax_lines_missing");
+    // A zero-value Shipment with no item lines (seen in real data) carries no GST: not flagged.
+    const empty = tx("empty", "Shipment", "RELEASED", 0n, [
+      line("empty", "breakdowns/Sales", 0n),
+      line("empty", "breakdowns/Expenses", 0n),
+    ]);
+    expect(profitFor([...w1(), empty], cost, null, stoleItems(2)).totalProfitMinor).toBe(6175n);
+  });
+
+  it("handles a 0% GST rate and input credit above output GST without flooring (UT-09, UT-10)", () => {
+    const zero = profitFor(w1(), stoleCost(24576n, "exclusive", 0), null, stoleItems(2));
+    expect(zero.totalGstMinor).toBe(0n);
+    expect(zero.netGstPayableMinor).toBe(12173n - 2214n);
+
+    // Output GST 1000, fee GST 2214, purchase GST 8847: net -10061, carried forward, not floored.
+    const credit = profitFor(
+      [stoleSale("RELEASED", 67627n, 1000n, -338n), postage()],
+      stoleCost(24576n, "exclusive"),
+      null,
+      stoleItems(2),
+    );
+    expect(credit.netGstPayableMinor).toBe(1000n - 2214n - 8847n);
+    expect(credit.totalProfitMinor).toBe(
+      (credit.amazonNetMinor ?? 0n) - 49152n - 8847n - (1000n - 2214n - 8847n) + 338n,
+    );
+  });
+
+  it("estimates a deferred order with the same formula and never posts it (UT-13)", () => {
+    const deferred = profitFor(w1("DEFERRED"), stoleCost(24576n, "exclusive"), null, stoleItems(2));
+    expect(deferred.reason).toBe("deferred");
+    expect(deferred.totalProfitMinor).toBeNull();
+    expect(deferred.estimatedProfitMinor).toBe(6175n);
+  });
+
+  it("reverses output GST, fee GST and TCS on a full refund (real refund shape, UT-16)", () => {
+    // Refund: product and Tax reversed, TCS positive, the closing fee refunded with a positive Tax.
+    const refund = tx("w-rfnd", "Refund", "RELEASED", -67627n - 12173n + 338n + 5664n, [
+      line("w-rfnd", "items/0/ProductCharges", -67627n, STOLE),
+      line("w-rfnd", "items/0/Tax", -12173n, STOLE),
+      line("w-rfnd", "items/0/TaxCollectedAtSource", 338n, STOLE),
+      ...feeTree("w-rfnd", "items/0", "FixedClosingFee", 4800n, 864n, STOLE),
+    ]);
+    const profit = profitFor(
+      [...w1(), refund],
+      stoleCost(24576n, "exclusive"),
+      "recovered",
+      stoleItems(2),
+      [{ sku: "STOLE-BG-OS", quantity: 2 }],
+    );
+    // Sale Tax + refund Tax = 0, TCS nets to 0, recovered units charge no cost. Only the postage
+    // remains: settlement -8850, its GST -1350 is an input credit, so profit = -7500 (ex-GST).
+    expect(profit.amazonNetMinor).toBe(-8850n);
+    expect(profit.totalCogsMinor).toBe(0n);
+    expect(profit.tcsMinor).toBe(0n);
+    expect(profit.netGstPayableMinor).toBe(-1350n);
+    expect(profit.totalProfitMinor).toBe(-7500n);
+  });
+
+  it("keeps order-level fee GST out of SKU rows and reconciles the order total (multi-SKU)", () => {
+    const S2 = { sku: "SKU-TWO", asin: "B0TESTT0001" };
+    const sale2 = tx("m-sale", "Shipment", "RELEASED", 0n, [
+      line("m-sale", "items/0/ProductCharges", 67627n, STOLE),
+      line("m-sale", "items/0/Tax", 12173n, STOLE),
+      line("m-sale", "items/0/TaxCollectedAtSource", -338n, STOLE),
+      ...feeTree("m-sale", "items/0", "FixedClosingFee", -4800n, -864n, STOLE),
+      line("m-sale", "items/1/ProductCharges", 20000n, S2),
+      line("m-sale", "items/1/Tax", 1000n, S2),
+      ...feeTree("m-sale", "items/1", "FixedClosingFee", -2000n, -360n, S2),
+    ]);
+    sale2.totalAmountMinor = sale2.breakdownLines
+      .filter((l) => l.parentId === null)
+      .reduce((sum, l) => sum + l.amountMinor, 0n);
+    const cost = stoleCost(24576n, "exclusive");
+    cost.set("SKU-TWO", {
+      sku: "SKU-TWO",
+      cogsMinor: 10000n,
+      packagingMinor: 0n,
+      gstRateBp: 500,
+      gstMode: "exclusive",
+      currency: "INR",
+    });
+    const profit = profitFor([sale2, postage()], cost, null, [
+      { ...STOLE, quantityOrdered: 2 },
+      { ...S2, quantityOrdered: 1 },
+    ]);
+    // Per SKU: each SKU's own Tax and fee Tax only; the postage (no SKU) is order-level.
+    expect(profit.skus[0]?.netGstPayableMinor).toBe(12173n - 864n - 8847n);
+    expect(profit.skus[1]?.netGstPayableMinor).toBe(1000n - 360n - 500n);
+    expect(profit.unattributedNetMinor).toBe(-8850n);
+    expect(profit.netGstPayableMinor).toBe(
+      (profit.skus[0]?.netGstPayableMinor ?? 0n) +
+        (profit.skus[1]?.netGstPayableMinor ?? 0n) -
+        1350n,
+    );
+    // Order total = SKU profits + the order-level net with its fee GST credited (-8850 + 1350).
+    const perSku = profit.skus.reduce((sum, row) => sum + (row.profitMinor ?? 0n), 0n);
+    expect(profit.totalProfitMinor).toBe(perSku - 8850n + 1350n);
   });
 
   it("reconciles Amazon lines against the transaction total", () => {
@@ -1000,6 +1295,84 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     );
   });
 
+  it("counts a sale once when it is released between two syncs (WK-03, IT-03)", async () => {
+    const { db } = database();
+    const account = await ensureSellerAccount(db, "My store");
+    const orderId = "408-1000010-1010101";
+    // Run 1: Amazon returns the DEFERRED sale and postage.
+    await saveFinTransactions(db, account.id, fixtureTxs(orderId));
+    const first = summarizeTransactionBreakdowns(
+      await listOrderFinTransactions(db, account.id, orderId),
+    );
+    expect(first).toMatchObject({ status: "deferred", netSettlementMinor: 64948n });
+
+    // Run 2: each row is now DEFERRED_RELEASED and linked to its RELEASED copy (real shape:
+    // RELEASE_TRANSACTION_ID on the deferred row, DEFERRED_TRANSACTION_ID on the release).
+    const link = (tx: FinanceTransactionInput, name: string, value: string) => ({
+      ...tx,
+      relatedIdentifiers: [
+        ...((tx.relatedIdentifiers as unknown[] | null | undefined) ?? []),
+        { relatedIdentifierName: name, relatedIdentifierValue: value },
+      ],
+    });
+    // Synthetic ASIN on the ProductContext so the Orders and Finances products agree.
+    const withAsin = (tx: FinanceTransactionInput): FinanceTransactionInput => ({
+      ...tx,
+      items: tx.items?.map((item) => ({
+        ...item,
+        contexts: item.contexts?.map((c) =>
+          c.sku === "STOLE-BG-OS" ? { ...c, asin: "B0TESTS0001" } : c,
+        ),
+      })),
+    });
+    const second = fixtureTxs(orderId)
+      .map(withAsin)
+      .flatMap((tx) => {
+        const id = String(tx.transactionId);
+        return [
+          link(
+            { ...tx, transactionStatus: "DEFERRED_RELEASED" },
+            "RELEASE_TRANSACTION_ID",
+            `${id}-REL`,
+          ),
+          link(
+            { ...tx, transactionId: `${id}-REL`, transactionStatus: "RELEASED" },
+            "DEFERRED_TRANSACTION_ID",
+            id,
+          ),
+        ];
+      }) as FinanceTransactionInput[];
+    await saveFinTransactions(db, account.id, second);
+    const stored = await listOrderFinTransactions(db, account.id, orderId);
+    expect(stored).toHaveLength(4);
+    expect(activeFinTransactions(stored)).toHaveLength(2);
+    const released = summarizeTransactionBreakdowns(stored);
+    expect(released).toMatchObject({ status: "posted", netSettlementMinor: 64948n });
+
+    // The same profit as W1, posted once, not doubled.
+    const profit = computeOrderProfit({
+      items: [{ sku: "STOLE-BG-OS", asin: "B0TESTS0001", quantityOrdered: 2 }],
+      transactions: stored,
+      finance: released,
+      skuCosts: new Map([
+        [
+          "STOLE-BG-OS",
+          {
+            sku: "STOLE-BG-OS",
+            cogsMinor: 24576n,
+            packagingMinor: 0n,
+            gstRateBp: 1800,
+            gstMode: "exclusive",
+            currency: "INR",
+          },
+        ],
+      ]),
+      returnTreatment: null,
+      returns: [],
+    });
+    expect(profit.totalProfitMinor).toBe(6175n);
+  });
+
   it("derives posted profit, keeps SKU costs and Amazon transactions independent", async () => {
     const { db } = database();
     const account = await ensureSellerAccount(db, "My store");
@@ -1115,13 +1488,17 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
       gstRateBp: 0,
       gstMode: "exclusive",
     });
-    // Total cost = 2*(15000+2000) + 2*(30000+2500) + 1*(80000+5000) = 184000n
-    // Net profit = 137660 - 184000 = -46340n
-    expect(await totalProfit()).toBe(-46340n);
+    // GST 0% on costs, so net GST payable = output Tax + fee Tax; TCS is added back.
+    // 0010: 64948 - 34000 - (12173 - 864 - 1350) + 338 = 21327
+    // 0002: 78376 - 65000 - (25902 - 12951 - 864) + (720 - 360) = 1649
+    // 0003: -5664 - 85000 - (38120 - 38120 - 864) + 0 = -89800
+    expect(await totalProfit()).toBe(21327n + 1649n - 89800n);
     expect(await profitOf("408-1000002-2222222")).toMatchObject({
       totalCogsMinor: 60000n,
       totalPackingMinor: 5000n,
-      totalProfitMinor: 13376n,
+      netGstPayableMinor: 12087n,
+      tcsMinor: -360n,
+      totalProfitMinor: 1649n,
     });
     // Amazon (Finance page) totals are unchanged by SKU costs.
     const after = await listFinanceOrders(db, { limit: 50 });
@@ -1138,11 +1515,11 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     const costsBefore = (await listSkuCatalog(db)).rows;
     await syncFinances();
     expect((await listSkuCatalog(db)).rows).toEqual(costsBefore);
-    expect(await totalProfit()).toBe(-46340n);
+    expect(await totalProfit()).toBe(21327n + 1649n - 89800n);
 
     // Marking order 0003 recovered drops its 85000 cost; clearing the mark withholds profit.
     await setOrderCostTreatment(db, account.id, "408-1000003-3333333", "recovered");
-    expect(await totalProfit()).toBe(-46340n + 85000n);
+    expect(await totalProfit()).toBe(21327n + 1649n - 89800n + 85000n);
     await setOrderCostTreatment(db, account.id, "408-1000003-3333333", null);
     expect((await profitOf("408-1000003-3333333")).reason).toBe("return_unmarked");
     expect(await totalProfit()).toBeNull();

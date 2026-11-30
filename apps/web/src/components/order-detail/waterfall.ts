@@ -21,7 +21,7 @@ function sumKnown(values: readonly (bigint | null)[]): bigint | null {
 
 /**
  * The order's money in calculation order, each figure once: what the customer paid, Amazon's
- * deductions, Amazon's settlement, the seller's costs, then profit (or a labelled estimate while
+ * deductions, Amazon's settlement, the seller's costs, net GST payable and the TCS add-back, then profit (or a labelled estimate while
  * the settlement is deferred). Steps that do not add up to Amazon's settlement total get an
  * "Unreconciled" row instead of being hidden. Costs are shown as negative amounts.
  */
@@ -91,6 +91,21 @@ export function buildProfitWaterfall(
     { label: "COGS", amountMinor: negate(profit.totalCogsMinor), note: null, kind: "cost" },
     { label: "Packing", amountMinor: negate(profit.totalPackingMinor), note: null, kind: "cost" },
     { label: "GST on costs", amountMinor: negate(profit.totalGstMinor), note: null, kind: "cost" },
+    {
+      label: "Net GST payable",
+      amountMinor: negate(profit.netGstPayableMinor),
+      note:
+        profit.netGstPayableMinor !== null && profit.netGstPayableMinor < 0n
+          ? "Input GST exceeds output GST: carried forward, not refunded"
+          : null,
+      kind: "cost",
+    },
+    {
+      label: "TCS added back (claimable)",
+      amountMinor: negate(profit.tcsMinor),
+      note: null,
+      kind: "cost",
+    },
   );
 
   if (profit.totalProfitMinor !== null) {

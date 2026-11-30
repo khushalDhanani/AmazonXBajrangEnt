@@ -46,7 +46,8 @@ export interface OrderFinanceSummary {
  * missing, a returned order has no recovered/lost mark, Finances transactions are pending (none
  * synced) or deferred (not yet released), the transactions could not be summarised in one
  * currency, the saved cost is in a different currency than the order, or the order is cancelled
- * with no transactions.
+ * with no transactions, or Amazon's GST lines are incomplete (a product charge with no Tax line, a
+ * fee with no Tax child, or a non-zero transaction with no item lines).
  */
 export type ProfitUnavailableReason =
   | "cogs_not_set"
@@ -60,6 +61,7 @@ export type ProfitUnavailableReason =
   | "deferred"
   | "finance_unavailable"
   | "currency_mismatch"
+  | "tax_lines_missing"
   | "not_applicable";
 
 export type GstMode = "inclusive" | "exclusive";
@@ -134,8 +136,12 @@ export interface SkuProfitRow {
   packingMinor: bigint | null;
   /** GST deducted from profit (exclusive mode only). */
   gstMinor: bigint | null;
-  /** GST already inside COGS + packing (inclusive mode), displayed only, never deducted. */
+  /** GST already inside COGS + packing (inclusive mode); credited as input GST, not deducted again. */
   gstIncludedMinor: bigint | null;
+  /** Amazon output GST + fee GST (negative = input credit) - purchase GST. Negative carries forward. */
+  netGstPayableMinor: bigint | null;
+  /** Amazon's TCS lines; claimable through the GST cash ledger, so added back to profit. */
+  tcsMinor: bigint | null;
   gstRateBp: number | null;
   gstMode: GstMode | null;
   returnTreatment: ReturnCostTreatment | null;
@@ -165,6 +171,10 @@ export interface OrderProfit {
   totalCogsMinor: bigint | null;
   totalPackingMinor: bigint | null;
   totalGstMinor: bigint | null;
+  /** Order-wide net GST payable, including order-level (no SKU) fee GST. */
+  netGstPayableMinor: bigint | null;
+  /** Order-wide TCS (Amazon's sign), excluded from profit. */
+  tcsMinor: bigint | null;
   totalProfitMinor: bigint | null;
   /**
    * Profit from a deferred (not yet released) settlement, computed the same way. Null unless the
@@ -417,6 +427,10 @@ function isItemRoot(line: FinTransactionWithBreakdowns["breakdownLines"][number]
   return line.parentId === null && /^items\/\d+\//.test(line.path);
 }
 
+function itemPrefix(line: FinTransactionWithBreakdowns["breakdownLines"][number]): string {
+  return line.path.split("/", 2).join("/");
+}
+
 const COST_REASONS: readonly ProfitUnavailableReason[] = [
   "missing_item_data",
   "cogs_not_set",
@@ -571,11 +585,20 @@ function itemReturnStates(
   });
 }
 
+/** GST terms read from Amazon's `items/` lines (never the duplicate `breakdowns/` copy). */
+interface GstTerms {
+  outputTaxMinor: bigint;
+  feeTaxMinor: bigint;
+  tcsMinor: bigint;
+}
+
 /**
- * Per-SKU and order profit: Amazon net (Finances API) - COGS - packing - GST, with every term
- * kept separately. GST is `(COGS + packing) * rate` and deducted only in exclusive mode; in
- * inclusive mode the included portion `(COGS + packing) * rate / (1 + rate)` is shown but not
- * deducted. Costs are charged per order item for its kept units plus its returned units marked
+ * Per-SKU and order profit (cash basis, input GST claimed):
+ * Amazon net - COGS - packing - purchase GST paid on top (exclusive mode) - net GST payable, with
+ * TCS added back (claimable). Net GST payable = Amazon output Tax + fee Tax (each fee's `Tax`
+ * child, negative = input credit) - purchase GST, where purchase GST is `(COGS + packing) * rate`
+ * (exclusive) or `(COGS + packing) * rate / (1 + rate)` (inclusive). Order-level lines with no
+ * SKU on a multi-SKU order stay out of SKU rows and count in the order total only. Costs are charged per order item for its kept units plus its returned units marked
  * "lost"; returned units marked "recovered" are not charged. A returned item needs a returned
  * count (from the returns reports or the seller) and a mark. On a one-SKU order the SKU's Amazon
  * net is the order's settlement total, so SKU and order profit agree. Profit is derived only from
@@ -620,12 +643,38 @@ export function computeOrderProfit(input: {
   let unattributedSum = 0n;
   let hasUnattributed = false;
   const netBySku = new Map<string, bigint>();
+  // Keyed by SKU; null = order-level. On a one-SKU order every line is that SKU's.
+  const gstByKey = new Map<string | null, GstTerms>();
+  let taxLinesMissing = false;
   for (const tx of active) {
     const roots = tx.breakdownLines.filter(isItemRoot);
     if (roots.length === 0) {
       unattributedSum += tx.totalAmountMinor;
       hasUnattributed = true;
+      if (tx.totalAmountMinor !== 0n) taxLinesMissing = true;
       continue;
+    }
+    const childrenOf = (id: string) => tx.breakdownLines.filter((line) => line.parentId === id);
+    const taxedItems = new Set(roots.filter((r) => r.breakdownType === "Tax").map(itemPrefix));
+    for (const root of roots) {
+      const key = onlySku ?? root.sku;
+      const terms = gstByKey.get(key) ?? { outputTaxMinor: 0n, feeTaxMinor: 0n, tcsMinor: 0n };
+      gstByKey.set(key, terms);
+      if (root.breakdownType === "Tax") terms.outputTaxMinor += root.amountMinor;
+      if (root.breakdownType === "TaxCollectedAtSource") terms.tcsMinor += root.amountMinor;
+      if (root.breakdownType === "ProductCharges" && !taxedItems.has(itemPrefix(root))) {
+        taxLinesMissing = true;
+      }
+      if (root.breakdownType === "AmazonFees") {
+        const fees = childrenOf(root.id);
+        if (fees.length === 0) taxLinesMissing = true;
+        for (const fee of fees) {
+          // The Tax child's own amount; its IGST/CGST children are a split of it, not extra.
+          const taxes = childrenOf(fee.id).filter((line) => line.breakdownType === "Tax");
+          if (taxes.length === 0) taxLinesMissing = true;
+          for (const tax of taxes) terms.feeTaxMinor += tax.amountMinor;
+        }
+      }
     }
     for (const root of roots) {
       if (root.sku === null) {
@@ -670,12 +719,20 @@ export function computeOrderProfit(input: {
     entry.returns.push(state);
   }
 
-  const financeReason: ProfitUnavailableReason | null =
+  const settlementReason: ProfitUnavailableReason | null =
     finance.status === "posted"
       ? finance.netSettlementMinor === null
         ? "finance_unavailable"
         : null
       : finance.status;
+  const financeReason: ProfitUnavailableReason | null =
+    taxLinesMissing && (settlementReason === null || settlementReason === "deferred")
+      ? "tax_lines_missing"
+      : settlementReason;
+  const gstOf = (terms: GstTerms | undefined, purchaseGstMinor: bigint | null) =>
+    terms === undefined || purchaseGstMinor === null || taxLinesMissing
+      ? null
+      : terms.outputTaxMinor + terms.feeTaxMinor - purchaseGstMinor;
 
   const skus: SkuProfitRow[] = order.map((sku) => {
     const entry = bySku.get(sku);
@@ -718,6 +775,9 @@ export function computeOrderProfit(input: {
         .map((state) => state.treatment),
     );
     const amazonNetMinor = sku === null ? null : (netBySku.get(sku) ?? null);
+    const terms = sku === null ? undefined : gstByKey.get(sku);
+    const netGstPayableMinor = gstOf(terms, gstIncludedMinor ?? gstMinor);
+    const tcsMinor = terms === undefined ? null : terms.tcsMinor;
     const reason: ProfitUnavailableReason | null = notApplicable
       ? "not_applicable"
       : sku === null || quantity === null
@@ -746,12 +806,20 @@ export function computeOrderProfit(input: {
       packingMinor,
       gstMinor,
       gstIncludedMinor,
+      netGstPayableMinor,
+      tcsMinor,
       gstRateBp,
       gstMode,
       returnTreatment: returnedTreatments.size === 1 ? ([...returnedTreatments][0] ?? null) : null,
       profitMinor:
-        reason === null && amazonNetMinor !== null && cogsMinor !== null && packingMinor !== null
-          ? amazonNetMinor - cogsMinor - packingMinor - (gstMinor ?? 0n)
+        reason === null &&
+        amazonNetMinor !== null &&
+        cogsMinor !== null &&
+        packingMinor !== null &&
+        gstMinor !== null &&
+        netGstPayableMinor !== null &&
+        tcsMinor !== null
+          ? amazonNetMinor - cogsMinor - packingMinor - gstMinor - netGstPayableMinor - tcsMinor
           : null,
       reason,
     };
@@ -769,6 +837,16 @@ export function computeOrderProfit(input: {
   const totalCogsMinor = sumOf((r) => r.cogsMinor);
   const totalPackingMinor = sumOf((r) => r.packingMinor);
   const totalGstMinor = sumOf((r) => r.gstMinor);
+  const totalPurchaseGstMinor = sumOf((r) => r.gstIncludedMinor ?? r.gstMinor);
+  const orderTerms: GstTerms = { outputTaxMinor: 0n, feeTaxMinor: 0n, tcsMinor: 0n };
+  for (const terms of gstByKey.values()) {
+    orderTerms.outputTaxMinor += terms.outputTaxMinor;
+    orderTerms.feeTaxMinor += terms.feeTaxMinor;
+    orderTerms.tcsMinor += terms.tcsMinor;
+  }
+  const netGstPayableMinor =
+    active.length === 0 || currency === null ? null : gstOf(orderTerms, totalPurchaseGstMinor);
+  const tcsMinor = active.length === 0 || currency === null ? null : orderTerms.tcsMinor;
 
   const anyNeedsMark = itemReturns.some((state) => state.needsMark);
   const costReason = COST_REASONS.find((r) => skus.some((row) => row.reason === r)) ?? null;
@@ -790,8 +868,15 @@ export function computeOrderProfit(input: {
     finance.netSettlementMinor !== null &&
     totalCogsMinor !== null &&
     totalPackingMinor !== null &&
-    totalGstMinor !== null
-      ? finance.netSettlementMinor - totalCogsMinor - totalPackingMinor - totalGstMinor
+    totalGstMinor !== null &&
+    netGstPayableMinor !== null &&
+    tcsMinor !== null
+      ? finance.netSettlementMinor -
+        totalCogsMinor -
+        totalPackingMinor -
+        totalGstMinor -
+        netGstPayableMinor -
+        tcsMinor
       : null;
 
   return {
@@ -807,6 +892,8 @@ export function computeOrderProfit(input: {
     totalCogsMinor,
     totalPackingMinor,
     totalGstMinor,
+    netGstPayableMinor,
+    tcsMinor,
     totalProfitMinor: reason === null ? costsAndNet : null,
     estimatedProfitMinor: reason === "deferred" ? costsAndNet : null,
     reason,

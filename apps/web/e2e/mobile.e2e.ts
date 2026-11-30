@@ -28,6 +28,22 @@ test.describe("360px wide screen", () => {
     await expectNoPageHorizontalScroll(page);
   });
 
+  test("the profit card's Net GST payable and TCS rows fit the screen (E2E-09)", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000010-1010101" }).click();
+    const profit = page.getByRole("main").getByRole("region", { name: "Profit" });
+    for (const label of ["Net GST payable", "TCS added back (claimable)"]) {
+      const row = profit.getByText(label, { exact: true });
+      await row.scrollIntoViewIfNeeded();
+      await expect(row).toBeInViewport();
+      const box = await row.boundingBox();
+      expect(box && box.x >= 0 && box.x + box.width <= 360).toBe(true);
+    }
+    await expectNoPageHorizontalScroll(page);
+  });
+
   test("the sidebar is replaced by a drawer that works with the keyboard", async ({ page }) => {
     await page.goto("/");
     await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeHidden();

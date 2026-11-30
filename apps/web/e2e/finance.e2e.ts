@@ -110,6 +110,41 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(details).not.toContainText("Item 1 breakdowns");
   });
 
+  test("profit is GST-correct: net GST payable shown, TCS added back (golden W1)", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000010-1010101" }).click();
+    const main = page.getByRole("main");
+    const profit = main.getByRole("region", { name: "Profit" });
+    const items = main.getByRole("region", { name: "Items and costs" });
+    const sku = "STOLE-BG-OS";
+    // Only this test costs STOLE-BG-OS: the first saved cost version applies to this earlier order,
+    // so a later edit (the inclusive W2 case) cannot change it here; UT-03 covers W2.
+    await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+    await items.getByLabel(`COGS for ${sku}`).fill("245.76");
+    await items.getByLabel(`Packing for ${sku}`).fill("0");
+    await items.getByLabel(`GST % for ${sku}`).fill("18");
+    await items.getByLabel(`GST mode for ${sku}`).click();
+    await page.getByRole("option", { name: "Exclusive" }).click();
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
+      ),
+      items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+    ]);
+    await page.reload();
+
+    // W1: qty 2 at 245.76 exclusive 18%. Net GST 12173 - 2214 - 8847 = 11.12; the deferred
+    // estimate is 649.48 - 491.52 - 88.47 - 11.12 + 3.38 (TCS) = 61.75.
+    await expect(profit).toContainText("₹649.48");
+    await expect(profit.getByText("Net GST payable", { exact: true })).toBeVisible();
+    await expect(profit).toContainText("-₹11.12");
+    await expect(profit.getByText("TCS added back (claimable)", { exact: true })).toBeVisible();
+    await expect(profit).toContainText("Estimate: settlement deferred until delivery");
+    await expect(profit).toContainText("₹61.75");
+  });
+
   test("a network failure while saving re-enables the buttons and says why", async ({ page }) => {
     const message = "Could not reach the server. Check your connection and try again.";
     await page.route("**/api/order-cost-treatment", (route) => route.abort("failed"));
@@ -193,8 +228,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await kurtiRow.getByRole("button", { name: "Save" }).click();
     await expect(kurtiRow.getByRole("alert")).toContainText("at most 2 decimal places");
 
+    // STOLE-BG-OS is costed only by the GST profit test, whose golden figures need its first version.
     const entries: [string, string, string][] = [
-      ["STOLE-BG-OS", "150", "20"],
       ["KURTI-RD-L", "300", "25"],
       ["SAREE-SLK-MR", "800", "50"],
     ];

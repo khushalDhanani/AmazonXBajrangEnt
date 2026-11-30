@@ -32,6 +32,7 @@ export const PROFIT_UNAVAILABLE_LABELS: Record<ProfitUnavailableReason, string> 
   deferred: "Deferred, not yet released",
   finance_unavailable: "Not available",
   currency_mismatch: "Cost currency differs from order",
+  tax_lines_missing: "GST lines missing",
   not_applicable: "Not applicable",
 };
 
