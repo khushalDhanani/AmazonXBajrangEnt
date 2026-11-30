@@ -9,6 +9,7 @@ import {
   type Database,
 } from "@amazonxbaj/db";
 import { SpApiAuthError, type SpApiClient } from "@amazonxbaj/spapi";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import { syncCatalogTitles } from "./catalog-sync.js";
 import type { WorkerLogger } from "./orders-sync.js";
 
@@ -23,9 +24,10 @@ export type ListingsClient = Pick<SpApiClient, "searchAllListingsItems" | "getCa
 
 export interface ListingsSyncDeps {
   db: Database;
-  createClient: (sellerAccountId: string) => ListingsClient;
+  createClient: (sellerAccountId: string, marketplaceId?: string) => ListingsClient;
   logger: WorkerLogger;
-  marketplaceId: string;
+  /** Optional fallback when seller_accounts.marketplace_id is absent (unused when set in DB). */
+  marketplaceId?: string;
   trigger: ListingsSyncTrigger;
   now?: () => Date;
   signal?: AbortSignal;
@@ -56,8 +58,9 @@ function errorMessage(error: unknown): string {
 export async function syncAccountListings(
   deps: ListingsSyncDeps,
   accountId: string,
+  accountMarketplaceId?: string,
 ): Promise<ListingsSyncResult> {
-  const { db, logger, marketplaceId } = deps;
+  const { db, logger } = deps;
   const startedMs = performance.now();
   const syncStartedAt = (deps.now ?? (() => new Date()))();
   const result: ListingsSyncResult = {
@@ -81,12 +84,18 @@ export async function syncAccountListings(
 
   let status: ListingsSyncStatus;
   try {
-    const client = deps.createClient(accountId);
+    const marketplaceId = await resolveAccountMarketplaceId(
+      db,
+      accountId,
+      accountMarketplaceId,
+      deps.marketplaceId,
+    );
+    const client = deps.createClient(accountId, marketplaceId);
     logger.info(
       { accountId, trigger: deps.trigger, operation: "searchListingsItems", marketplaceId },
       "Calling Amazon SP-API: searchListingsItems (all pages)",
     );
-    const items = await client.searchAllListingsItems();
+    const items = await client.searchAllListingsItems({ marketplaceId });
     for (const item of items) {
       await saveRawPayload(db, {
         sellerAccountId: accountId,
@@ -163,7 +172,7 @@ export async function syncAllAccountsListings(
   deps: ListingsSyncDeps,
 ): Promise<ListingsSyncResult[]> {
   const accounts = await deps.db
-    .select({ id: sellerAccounts.id })
+    .select({ id: sellerAccounts.id, marketplaceId: sellerAccounts.marketplaceId })
     .from(sellerAccounts)
     .orderBy(sellerAccounts.createdAt);
 
@@ -182,7 +191,7 @@ export async function syncAllAccountsListings(
       });
       continue;
     }
-    const accountResult = await syncAccountListings(deps, account.id);
+    const accountResult = await syncAccountListings(deps, account.id, account.marketplaceId);
     results.push(accountResult);
     if (accountResult.status === "auth_failed") authFailed = true;
   }

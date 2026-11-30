@@ -1,4 +1,11 @@
-import { listOrderMarketplaces, listOrders, listOrdersSyncStatus } from "@amazonxbaj/db";
+import {
+  countOrderSyncFailures,
+  InvalidOrderCursorError,
+  listOrderMarketplaces,
+  listOrders,
+  listOrdersSyncStatus,
+  type OrderSyncFailureCounts,
+} from "@amazonxbaj/db";
 import { Search } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -40,6 +47,7 @@ import {
   type OrdersPageState,
 } from "@/lib/orders-query";
 import { getDb } from "@/server/db";
+import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 import type { OrderListRow, OrderSortField } from "@amazonxbaj/db";
 
 export const metadata: Metadata = { title: "Orders · Amazon India Seller Dashboard" };
@@ -233,18 +241,31 @@ function Pagination({
   state,
   total,
   shown,
+  nextCursor,
+  prevCursor,
 }: {
   state: OrdersPageState;
   total: number;
   shown: number;
+  nextCursor: string | null;
+  prevCursor: string | null;
 }) {
   const first = total === 0 || shown === 0 ? 0 : (state.page - 1) * state.size + 1;
   const last = first === 0 ? 0 : first + shown - 1;
-  const hasPrevious = state.page > 1;
-  const hasNext = state.page * state.size < total;
+  const hasPrevious = state.page > 1 || Boolean(state.after) || Boolean(prevCursor);
+  const hasNext = Boolean(nextCursor) && state.page * state.size < total;
   const sizeHrefs = Object.fromEntries(
     PAGE_SIZES.map((size) => [String(size), ordersHref(state, { size, page: 1 })]),
   );
+  const prevHref =
+    state.page <= 2 || !prevCursor
+      ? ordersHref(state, { page: 1, after: null, before: null })
+      : ordersHref(state, { page: state.page - 1, after: null, before: prevCursor });
+  const nextHref = ordersHref(state, {
+    page: state.page + 1,
+    after: nextCursor,
+    before: null,
+  });
 
   return (
     <nav aria-label="Orders pages" className="flex flex-wrap items-center justify-between gap-3">
@@ -255,7 +276,7 @@ function Pagination({
         <PageSizeSelect value={state.size} hrefs={sizeHrefs} />
         {hasPrevious ? (
           <Button asChild variant="outline" className="h-touch md:h-8">
-            <Link href={ordersHref(state, { page: state.page - 1 })}>Previous</Link>
+            <Link href={prevHref}>Previous</Link>
           </Button>
         ) : (
           <Button variant="outline" disabled className="h-touch md:h-8">
@@ -264,7 +285,7 @@ function Pagination({
         )}
         {hasNext ? (
           <Button asChild variant="outline" className="h-touch md:h-8">
-            <Link href={ordersHref(state, { page: state.page + 1 })}>Next</Link>
+            <Link href={nextHref}>Next</Link>
           </Button>
         ) : (
           <Button variant="outline" disabled className="h-touch md:h-8">
@@ -276,6 +297,35 @@ function Pagination({
   );
 }
 
+async function loadOrdersListSafe(
+  db: ReturnType<typeof getDb>,
+  state: OrdersPageState,
+  sellerAccountId: string,
+) {
+  try {
+    return await listOrders(db, { ...toOrderListQuery(state), sellerAccountId });
+  } catch (error: unknown) {
+    if (error instanceof InvalidOrderCursorError) {
+      const resetState: OrdersPageState = { ...state, page: 1, after: null, before: null };
+      return listOrders(db, { ...toOrderListQuery(resetState), sellerAccountId });
+    }
+    throw error;
+  }
+}
+
+/** Dead-letter orders in words, e.g. "2 orders quarantined (skipped until Amazon updates them)". */
+function syncFailureText({ quarantined, retrying }: OrderSyncFailureCounts): string {
+  const orders = (n: number) => `${n} ${n === 1 ? "order" : "orders"}`;
+  return [
+    quarantined > 0
+      ? `${orders(quarantined)} quarantined (skipped until Amazon updates ${quarantined === 1 ? "it" : "them"})`
+      : null,
+    retrying > 0 ? `${orders(retrying)} failed to sync and will be retried` : null,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+}
+
 export default async function OrdersPage({
   searchParams,
 }: {
@@ -283,13 +333,18 @@ export default async function OrdersPage({
 }) {
   // Orders come from the database that the worker keeps in sync; render per request.
   await connection();
+  const session = await requirePageSession();
   const state = parseOrdersPageState(await searchParams);
   const db = getDb();
-  const [list, syncStatus, marketplaces] = await Promise.all([
-    listOrders(db, toOrderListQuery(state)),
-    listOrdersSyncStatus(db),
-    listOrderMarketplaces(db),
-  ]);
+  const { activeAccount } = await resolveActiveSellerAccount(db, session);
+  const [list, syncStatus, marketplaces, syncFailures] = activeAccount
+    ? await Promise.all([
+        loadOrdersListSafe(db, state, activeAccount.id),
+        listOrdersSyncStatus(db, activeAccount.id),
+        listOrderMarketplaces(db, activeAccount.id),
+        countOrderSyncFailures(db, activeAccount.id),
+      ])
+    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, [], [], null];
   const filtered = hasActiveFilters(state);
 
   return (
@@ -316,6 +371,9 @@ export default async function OrdersPage({
                 </li>
               ))
             )}
+            {syncFailures && (syncFailures.quarantined > 0 || syncFailures.retrying > 0) ? (
+              <li className="text-status-warning-fg">{syncFailureText(syncFailures)}</li>
+            ) : null}
           </ul>
         }
         actions={
@@ -370,7 +428,13 @@ export default async function OrdersPage({
       ) : (
         <section aria-label="Orders" className="space-y-3">
           <OrdersTable rows={list.rows.map(toTableRow)} sorts={columnSorts(state)} />
-          <Pagination state={state} total={list.total} shown={list.rows.length} />
+          <Pagination
+            state={state}
+            total={list.total}
+            shown={list.rows.length}
+            nextCursor={list.nextCursor}
+            prevCursor={list.prevCursor}
+          />
         </section>
       )}
     </>

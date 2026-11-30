@@ -1,8 +1,15 @@
-import { assertNoPendingMigrations, createDb } from "@amazonxbaj/db";
+import {
+  assertNoPendingMigrations,
+  createDb,
+  pruneResolvedOrderSyncFailures,
+  pruneSupersededRawPayloads,
+} from "@amazonxbaj/db";
 import {
   createSpApiClient,
   createSpApiLogger,
+  FBA_RETURNS_REPORT_TYPES,
   loadSpApiConfig,
+  RETURNS_REPORT_TYPES,
   sellerIdProblem,
   RedisRateLimiter,
   type SpApiClient,
@@ -14,7 +21,10 @@ import {
   type AccountSyncResult,
   type WorkerLogger,
 } from "./sync/orders-sync.js";
-import { syncAllAccountsReturns, type ReturnsSyncResult } from "./sync/returns-sync.js";
+import {
+  syncAllAccountsReturnsReports,
+  type ReturnsReportsResult,
+} from "./sync/returns-reports/run.js";
 import { syncAllAccountsCatalogTitles, type CatalogTitlesResult } from "./sync/catalog-sync.js";
 import { syncAllAccountsFinances, type FinancesSyncResult } from "./sync/finances-sync.js";
 import {
@@ -23,13 +33,34 @@ import {
   type ListingsSyncTrigger,
 } from "./sync/listings-sync.js";
 
+export interface ReturnsRunOptions {
+  /** Report types to request instead of the configured ones (backfill --types). */
+  reportTypes?: readonly string[];
+  /** Explicit range instead of each report type's high-water mark to now. */
+  range?: { from: Date; to: Date };
+  /** Request and parse, write nothing. */
+  dryRun?: boolean;
+}
+
+/** The returns report types a scheduled run requests, from the worker config. */
+export function configuredReturnsReportTypes(config: WorkerConfig): string[] {
+  return [
+    RETURNS_REPORT_TYPES.MFN,
+    ...config.returnsOptionalMfnReports,
+    ...(config.returnsFbaEnabled ? FBA_RETURNS_REPORT_TYPES : []),
+  ];
+}
+
 export interface WorkerRuntime {
   config: WorkerConfig;
   logger: WorkerLogger;
   /** Why the listings sync cannot run (SPAPI_SELLER_ID missing or a placeholder), or null. */
   listingsConfigProblem: string | null;
   runOrdersSync(signal?: AbortSignal): Promise<AccountSyncResult[]>;
-  runReturnsSync(signal?: AbortSignal): Promise<ReturnsSyncResult[]>;
+  runReturnsSync(
+    signal?: AbortSignal,
+    options?: ReturnsRunOptions,
+  ): Promise<ReturnsReportsResult[]>;
   runFinancesSync(signal?: AbortSignal): Promise<FinancesSyncResult[]>;
   runListingsSync(
     trigger: ListingsSyncTrigger,
@@ -66,15 +97,27 @@ export function createWorkerRuntime(): WorkerRuntime {
     });
   }
 
+  const rateLimiters = new Map<string, RedisRateLimiter>();
+  const getRateLimiter = (sellerAccountId: string): RedisRateLimiter | undefined => {
+    if (!redis) return undefined;
+    const existing = rateLimiters.get(sellerAccountId);
+    if (existing) return existing;
+    const limiter = new RedisRateLimiter({ redis, sellerAccountId });
+    rateLimiters.set(sellerAccountId, limiter);
+    return limiter;
+  };
+
   const clients = new Map<string, SpApiClient>();
-  const createClient = (sellerAccountId: string): SpApiClient => {
-    const existing = clients.get(sellerAccountId);
+  const createClient = (sellerAccountId: string, marketplaceId?: string): SpApiClient => {
+    const resolvedMarketplaceId = marketplaceId?.trim() || spApiConfig.marketplaceId;
+    const cacheKey = `${sellerAccountId}:${resolvedMarketplaceId}`;
+    const existing = clients.get(cacheKey);
     if (existing) return existing;
     const client = createSpApiClient({
-      config: spApiConfig,
-      rateLimiter: redis ? new RedisRateLimiter({ redis, sellerAccountId }) : undefined,
+      config: { ...spApiConfig, marketplaceId: resolvedMarketplaceId },
+      rateLimiter: getRateLimiter(sellerAccountId),
     });
-    clients.set(sellerAccountId, client);
+    clients.set(cacheKey, client);
     return client;
   };
 
@@ -84,25 +127,70 @@ export function createWorkerRuntime(): WorkerRuntime {
     config,
     logger,
     listingsConfigProblem: sellerIdProblem(spApiConfig),
-    runOrdersSync: (signal) =>
-      syncAllAccountsOrders({
+    runOrdersSync: async (signal) => {
+      const results = await syncAllAccountsOrders({
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         backfillDays: config.syncBackfillDays,
         overlapMinutes: config.syncOverlapMinutes,
         signal,
-      }),
-    runReturnsSync: (signal) =>
-      syncAllAccountsReturns({
+      });
+      if (!signal?.aborted) {
+        try {
+          const deleted = await pruneSupersededRawPayloads(db, {
+            retentionDays: config.rawPayloadRetentionDays,
+          });
+          if (deleted > 0) {
+            logger.info(
+              { deleted, retentionDays: config.rawPayloadRetentionDays },
+              "Pruned superseded raw_payloads rows",
+            );
+          }
+        } catch (error: unknown) {
+          logger.error(
+            { error: error instanceof Error ? error.message : String(error) },
+            "Failed to prune superseded raw_payloads rows",
+          );
+        }
+        try {
+          const deleted = await pruneResolvedOrderSyncFailures(db, {
+            retentionDays: config.orderSyncFailureRetentionDays,
+          });
+          if (deleted > 0) {
+            logger.info(
+              { deleted, retentionDays: config.orderSyncFailureRetentionDays },
+              "Pruned resolved order_sync_failures rows",
+            );
+          }
+        } catch (error: unknown) {
+          logger.error(
+            { error: error instanceof Error ? error.message : String(error) },
+            "Failed to prune resolved order_sync_failures rows",
+          );
+        }
+      }
+      return results;
+    },
+    runReturnsSync: async (signal, options = {}) => {
+      if (spApiConfig.mode === "mock") {
+        // Mock mode has no data and makes no Amazon calls, so there is nothing to request.
+        logger.info("Returns reports skipped: SPAPI_MODE is mock");
+        return [];
+      }
+      return syncAllAccountsReturnsReports({
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
-        lookbackDays: config.returnsLookbackDays,
+        reportTypes: options.reportTypes ?? configuredReturnsReportTypes(config),
+        overlapDays: config.returnsOverlapDays,
+        initialLookbackDays: config.returnsLookbackDays,
+        range: options.range,
+        dryRun: options.dryRun,
+        forcedCharset: config.reportsCharset,
         signal,
-      }),
+      });
+    },
     runFinancesSync: (signal) =>
       syncAllAccountsFinances({
         db,
@@ -116,7 +204,6 @@ export function createWorkerRuntime(): WorkerRuntime {
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         trigger,
         signal,
       }),
@@ -125,7 +212,6 @@ export function createWorkerRuntime(): WorkerRuntime {
         db,
         createClient,
         logger,
-        marketplaceId: spApiConfig.marketplaceId,
         signal,
       }),
     assertSchemaUpToDate: () => assertNoPendingMigrations(databaseUrl),

@@ -44,6 +44,7 @@ import {
 import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
 import { PAGE_SIZES } from "@/lib/orders-query";
 import { getDb } from "@/server/db";
+import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
 export const metadata: Metadata = { title: "Finance · Amazon India Seller Dashboard" };
 
@@ -216,13 +217,43 @@ export default async function FinancePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   await connection();
+  const session = await requirePageSession();
   const state = parseFinancePageState(await searchParams);
   const db = getDb();
+  const { activeAccount } = await resolveActiveSellerAccount(db, session);
 
-  const [financeData, syncStatus] = await Promise.all([
-    listFinanceOrders(db, toFinanceOrdersQuery(state)),
-    listFinancesSyncStatus(db),
-  ]);
+  const [financeData, syncStatus] = activeAccount
+    ? await Promise.all([
+        listFinanceOrders(db, {
+          ...toFinanceOrdersQuery(state),
+          sellerAccountId: activeAccount.id,
+        }),
+        listFinancesSyncStatus(db, activeAccount.id),
+      ])
+    : [
+        {
+          rows: [],
+          total: 0,
+          aggregates: {
+            totalMatchingOrders: 0,
+            postedOrdersCount: 0,
+            deferredOrdersCount: 0,
+            pendingOrdersCount: 0,
+            deferredCurrency: null,
+            deferredNetMinor: null,
+            currency: null,
+            productChargesMinor: null,
+            taxMinor: null,
+            tcsMinor: null,
+            amazonFeesMinor: null,
+            promoRebatesMinor: null,
+            otherChargesMinor: null,
+            netSettlementMinor: null,
+            unclassifiedTotals: [],
+          },
+        },
+        [],
+      ];
 
   const { aggregates } = financeData;
   const filtered = hasActiveFinanceFilters(state);

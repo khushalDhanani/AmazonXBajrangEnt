@@ -8,8 +8,14 @@ describe("loadWorkerConfig", () => {
       syncBackfillDays: 30,
       syncOverlapMinutes: 5,
       returnsLookbackDays: 60,
+      returnsOverlapDays: 2,
+      returnsOptionalMfnReports: [],
+      returnsFbaEnabled: false,
+      reportsCharset: undefined,
       financesSyncIntervalMinutes: 60,
       financesLookbackDays: 30,
+      rawPayloadRetentionDays: 90,
+      orderSyncFailureRetentionDays: 30,
       syncScheduleEnabled: false,
       listingsSyncOnStart: false,
     });
@@ -25,14 +31,22 @@ describe("loadWorkerConfig", () => {
         RETURNS_LOOKBACK_DAYS: "90",
         FINANCES_SYNC_INTERVAL_MINUTES: "120",
         FINANCES_LOOKBACK_DAYS: "45",
+        RAW_PAYLOAD_RETENTION_DAYS: "30",
+        ORDER_SYNC_FAILURE_RETENTION_DAYS: "14",
       }),
     ).toEqual({
       syncIntervalMinutes: 10,
       syncBackfillDays: 7,
       syncOverlapMinutes: 0,
       returnsLookbackDays: 90,
+      returnsOverlapDays: 2,
+      returnsOptionalMfnReports: [],
+      returnsFbaEnabled: false,
+      reportsCharset: undefined,
       financesSyncIntervalMinutes: 120,
       financesLookbackDays: 45,
+      rawPayloadRetentionDays: 30,
+      orderSyncFailureRetentionDays: 14,
       syncScheduleEnabled: false,
       listingsSyncOnStart: false,
     });
@@ -66,6 +80,34 @@ describe("loadWorkerConfig", () => {
     expect(() => loadWorkerConfig({ FINANCES_LOOKBACK_DAYS: "0" })).toThrow(
       /FINANCES_LOOKBACK_DAYS/,
     );
+    expect(() => loadWorkerConfig({ RAW_PAYLOAD_RETENTION_DAYS: "0" })).toThrow(
+      /RAW_PAYLOAD_RETENTION_DAYS/,
+    );
     expect(() => loadWorkerConfig({ SYNC_INTERVAL_MINUTES: "abc" })).toThrow();
+  });
+
+  it("reads the returns report settings and rejects unknown report types", () => {
+    expect(
+      loadWorkerConfig({
+        RETURNS_OVERLAP_DAYS: "0",
+        RETURNS_OPTIONAL_MFN_REPORTS:
+          " GET_XML_RETURNS_DATA_BY_RETURN_DATE , GET_CSV_MFN_PRIME_RETURNS_REPORT,GET_XML_RETURNS_DATA_BY_RETURN_DATE",
+        RETURNS_FBA_ENABLED: "true",
+        REPORTS_CHARSET: " windows-1252 ",
+      }),
+    ).toMatchObject({
+      returnsOverlapDays: 0,
+      returnsOptionalMfnReports: [
+        "GET_XML_RETURNS_DATA_BY_RETURN_DATE",
+        "GET_CSV_MFN_PRIME_RETURNS_REPORT",
+      ],
+      returnsFbaEnabled: true,
+      reportsCharset: "windows-1252",
+    });
+    expect(() =>
+      loadWorkerConfig({
+        RETURNS_OPTIONAL_MFN_REPORTS: "GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE",
+      }),
+    ).toThrow("RETURNS_OPTIONAL_MFN_REPORTS has unknown report types");
   });
 });

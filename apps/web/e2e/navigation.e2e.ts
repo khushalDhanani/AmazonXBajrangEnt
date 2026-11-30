@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { orderLinks } from "./support/helpers";
+import { orderLinks, signIn } from "./support/helpers";
 
 test.describe("navigation", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("Dashboard → Orders → order detail → back to Orders", async ({ page }) => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: "Main" });

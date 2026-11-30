@@ -20,10 +20,26 @@ import {
 import { formatDateTime, formatRelativeDeadline, formatText } from "@/lib/format";
 import { getServerNow } from "@/server/clock";
 import { getDb } from "@/server/db";
+import type { SessionPayload } from "@/server/auth";
+import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
-async function safeDashboardSummary(now: Date): Promise<DashboardSummary | null> {
+async function safeDashboardSummary(
+  now: Date,
+  session: SessionPayload,
+): Promise<DashboardSummary | null> {
   try {
-    return await getDashboardSummary(getDb(), now);
+    const db = getDb();
+    const { activeAccount } = await resolveActiveSellerAccount(db, session);
+    if (!activeAccount) {
+      return {
+        toShipCount: 0,
+        lateRiskCount: 0,
+        inTransitCount: 0,
+        feesPendingCount: 0,
+        toShipOrders: [],
+      };
+    }
+    return await getDashboardSummary(db, now, 10, activeAccount.id);
   } catch {
     return null;
   }
@@ -31,8 +47,9 @@ async function safeDashboardSummary(now: Date): Promise<DashboardSummary | null>
 
 export default async function DashboardPage() {
   await connection();
+  const session = await requirePageSession();
   const now = getServerNow();
-  const summary = await safeDashboardSummary(now);
+  const summary = await safeDashboardSummary(now, session);
 
   return (
     <>

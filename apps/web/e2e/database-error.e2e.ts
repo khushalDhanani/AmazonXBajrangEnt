@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { signInWithoutDatabase } from "./support/helpers";
 
 test.describe("database unavailable", () => {
+  test.beforeEach(async ({ page }) => {
+    // Signing in needs the database (it stores the session), so place a signed cookie instead.
+    await signInWithoutDatabase(page);
+  });
   test("Orders shows the error state with a retry action and no internal details", async ({
     page,
   }) => {

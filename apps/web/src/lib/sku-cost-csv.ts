@@ -1,3 +1,4 @@
+import { parseIstDay } from "@amazonxbaj/shared";
 import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
 
 /** One SKU's inputs for a bulk save. An absent field is left unchanged. */
@@ -7,9 +8,34 @@ export interface BulkSkuCostRow {
   packing?: string;
   gstRate?: string;
   gstMode?: "inclusive" | "exclusive";
+  /** YYYY-MM-DD (Asia/Kolkata) the price starts; absent = now. */
+  effectiveFrom?: string;
 }
 
-export const SKU_COST_CSV_COLUMNS = ["sku", "cogs", "packing", "gst_percent", "gst_mode"] as const;
+export const SKU_COST_CSV_COLUMNS = [
+  "sku",
+  "cogs",
+  "packing",
+  "gst_percent",
+  "gst_mode",
+  "effective_from",
+] as const;
+
+/** Parses an effective date (YYYY-MM-DD, Asia/Kolkata day start); today or earlier only. */
+export function parseEffectiveDate(
+  value: string,
+): { ok: true; date: Date } | { ok: false; error: string } {
+  let date: Date;
+  try {
+    date = parseIstDay(value.trim());
+  } catch {
+    return { ok: false, error: "Effective date must be a date as YYYY-MM-DD" };
+  }
+  if (date.getTime() > Date.now()) {
+    return { ok: false, error: "Effective date must be today or earlier" };
+  }
+  return { ok: true, date };
+}
 
 /** Splits CSV text into rows of cells (RFC 4180 quoting: "a,b" and "" inside quotes). */
 function splitCsv(text: string): string[][] {
@@ -60,6 +86,7 @@ export function validateBulkRow(input: {
   packing?: string;
   gstRate?: string;
   gstMode?: string;
+  effectiveFrom?: string;
 }): { ok: true; row: BulkSkuCostRow } | { ok: false; error: string } {
   const sku = input.sku.trim();
   if (!sku) return { ok: false, error: "SKU is empty" };
@@ -91,6 +118,12 @@ export function validateBulkRow(input: {
   }
   if (Object.keys(row).length === 1) {
     return { ok: false, error: "No values to save (all cells blank)" };
+  }
+  const effectiveFrom = input.effectiveFrom?.trim();
+  if (effectiveFrom) {
+    const parsed = parseEffectiveDate(effectiveFrom);
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    row.effectiveFrom = effectiveFrom;
   }
   return { ok: true, row };
 }
@@ -132,6 +165,7 @@ export function parseSkuCostCsv(
       packing: cell("packing"),
       gstRate: cell("gst_percent"),
       gstMode: cell("gst_mode"),
+      effectiveFrom: cell("effective_from"),
     });
     if (!result.ok) {
       errors.push(`Line ${line}: ${result.error}`);

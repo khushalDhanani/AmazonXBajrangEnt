@@ -245,4 +245,52 @@ describe("finances sync", () => {
     expect(state?.cursor_time).toBeNull();
     expect(state?.lease_until).toBeNull();
   });
+
+  it("passes each account's marketplace_id to createClient and listOrderTransactions", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const first = await ensureSellerAccount(db, "India store");
+    const second = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      second.id,
+    ]);
+    const targetOrder = ORDER_FIXTURES[0];
+    if (!targetOrder) throw new Error("Expected ORDER_FIXTURES[0]");
+    await saveOrder(db, first.id, targetOrder);
+    await saveOrder(db, second.id, targetOrder);
+
+    const calls: { accountId: string; clientMarketplace?: string; queryMarketplace?: string }[] =
+      [];
+    const results = await syncAllAccountsFinances({
+      db,
+      createClient: (accountId, clientMarketplace) => ({
+        async listOrderTransactions(_orderId, options) {
+          calls.push({
+            accountId,
+            clientMarketplace,
+            queryMarketplace: options?.marketplaceId,
+          });
+          return [];
+        },
+      }),
+      logger: silentLogger,
+      lookbackDays: 30,
+      now: () => RUN_AT,
+    });
+
+    expect(results.map((r) => r.status)).toEqual(["success", "success"]);
+    expect(calls).toEqual([
+      {
+        accountId: first.id,
+        clientMarketplace: "A21TJRUUN4KGV",
+        queryMarketplace: "A21TJRUUN4KGV",
+      },
+      {
+        accountId: second.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        queryMarketplace: "A1F83G8C2ARO7P",
+      },
+    ]);
+  });
 });

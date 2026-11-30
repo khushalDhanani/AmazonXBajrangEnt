@@ -159,6 +159,19 @@ export const searchOrdersResponseSchema: z.ZodType<SearchOrdersResponse> = z
   })
   .passthrough();
 
+/** The searchOrders page without its orders; each order is validated on its own. */
+export const searchOrdersEnvelopeSchema = z
+  .object({
+    orders: z.array(z.unknown()),
+    pagination: z
+      .object({
+        nextToken: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
 export const getOrderApiResponseSchema = z.union([
   z
     .object({

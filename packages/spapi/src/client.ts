@@ -14,8 +14,9 @@ import { createSpApiLogger } from "./logger.js";
 import { TokenBucketRateLimiter, type RateLimiter } from "./rate-limiter.js";
 import {
   createReportResponseSchema,
-  decodeReportDocument,
+  decodeReportBytes,
   parseTabDelimitedReport,
+  REPORT_IN_PROGRESS_STATUSES,
   reportDocumentSchema,
   reportSchema,
   type Report,
@@ -23,7 +24,7 @@ import {
   type ReportRequest,
   type ReportRow,
 } from "./reports.js";
-import { getOrderApiResponseSchema, searchOrdersResponseSchema } from "./schemas.js";
+import { getOrderApiResponseSchema, orderSchema, searchOrdersEnvelopeSchema } from "./schemas.js";
 import { LwaTokenClient } from "./token-client.js";
 
 const TWO_MINUTES_MS = 2 * 60 * 1000;
@@ -74,8 +75,29 @@ export interface GetOrderOptions {
   includedData?: OrdersIncludedData[];
 }
 
+/** An order on a searchOrders page that failed schema validation (strict mode). */
+export interface InvalidOrderPayload {
+  /** Position on the page. */
+  index: number;
+  /** Amazon's order ID when the payload has one; needed to dead-letter the order. */
+  orderId: string | null;
+  lastUpdatedTime: string | null;
+  payload: unknown;
+  issues: SpApiSchemaError["issues"];
+}
+
+/** A searchOrders page: valid orders, plus the ones that failed validation. */
+export interface SearchOrdersPage extends SearchOrdersResponse {
+  invalidOrders: InvalidOrderPayload[];
+}
+
 export interface SearchAllOrdersOptions {
   maxPages?: number;
+}
+
+export interface MarketplaceQueryOptions {
+  /** Overrides config.marketplaceId for this request (multi-marketplace worker accounts). */
+  marketplaceId?: string;
 }
 
 export interface FetchReportRowsOptions {
@@ -87,6 +109,39 @@ export interface FetchReportRowsOptions {
 
 const DEFAULT_REPORT_POLL_INTERVAL_MS = 30_000;
 const DEFAULT_REPORT_MAX_POLLS = 60;
+
+export interface DownloadReportOptions {
+  /** Called with Amazon's reportId right after createReport, before any polling. */
+  onCreated?: (reportId: string) => Promise<void> | void;
+  /** Wait after poll `n` (1-based) that is still in progress; default exponential backoff with
+   * jitter (5 s doubling up to 60 s). */
+  pollDelayMs?: (poll: number) => number;
+  /** Polls before giving up with outcome TIMED_OUT (default 60). */
+  maxPolls?: number;
+  /** Charset that overrides the download's Content-Type (e.g. a configured REPORTS_CHARSET). */
+  forcedCharset?: string;
+}
+
+/**
+ * The result of one report request. `DONE` carries the document exactly as downloaded plus its
+ * decoded text; `TERMINAL` is any other final status Amazon sent (CANCELLED, FATAL or a value not
+ * in the documented list); `TIMED_OUT` means it was still in progress after the last poll.
+ */
+export type ReportDownload =
+  | {
+      outcome: "DONE";
+      reportId: string;
+      documentId: string;
+      bytes: Uint8Array;
+      compression: "GZIP" | null;
+      charset: string;
+      text: string;
+    }
+  | { outcome: "TERMINAL"; reportId: string; status: string }
+  | { outcome: "TIMED_OUT"; reportId: string; status: string };
+
+const REPORT_POLL_MIN_MS = 5_000;
+const REPORT_POLL_MAX_MS = 60_000;
 
 export interface SpApiClientDependencies {
   config?: SpApiConfig;
@@ -176,6 +231,7 @@ export class SpApiClient {
   private readonly httpClient: SpApiHttpClient | null;
   private readonly fetchFn: typeof fetch;
   private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly randomFn: () => number;
 
   constructor(deps: SpApiClientDependencies = {}) {
     this.config = deps.config ?? loadSpApiConfig();
@@ -183,6 +239,7 @@ export class SpApiClient {
     this.fetchFn = deps.fetchFn ?? fetch;
     this.sleepFn =
       deps.sleepFn ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.randomFn = deps.randomFn ?? Math.random;
     this.strictSchema = deps.strictSchema ?? this.config.strictSchema;
     this.logger = deps.logger ?? createSpApiLogger();
     this.rateLimiter =
@@ -232,12 +289,12 @@ export class SpApiClient {
   /**
    * Calls GET /orders/2026-01-01/orders. In mock mode returns an empty page without any request.
    */
-  async searchOrders(params: SearchOrdersParams): Promise<SearchOrdersResponse> {
+  async searchOrders(params: SearchOrdersParams): Promise<SearchOrdersPage> {
     validateSearchOrdersParams(params, this.nowFn());
     await this.rateLimiter.acquire("searchOrders");
 
     if (!this.httpClient) {
-      return { orders: [] };
+      return { orders: [], invalidOrders: [] };
     }
 
     const { data, requestId } = await this.httpClient.requestWithMeta<unknown>(
@@ -303,10 +360,14 @@ export class SpApiClient {
    * following nextToken (same arguments) until it is absent. Data can lag up to 48 hours, so an
    * empty result means "not posted yet", never zero. In mock mode returns no transactions.
    */
-  async listOrderTransactions(amazonOrderId: string): Promise<FinanceTransaction[]> {
+  async listOrderTransactions(
+    amazonOrderId: string,
+    options: MarketplaceQueryOptions = {},
+  ): Promise<FinanceTransaction[]> {
     if (!amazonOrderId.trim()) {
       throw new SpApiValidationError("amazonOrderId must be a non-empty string");
     }
+    const marketplaceId = this.resolveMarketplaceId(options.marketplaceId);
     if (!this.httpClient) return [];
     const transactions: FinanceTransaction[] = [];
     let nextToken: string | undefined;
@@ -320,7 +381,7 @@ export class SpApiClient {
             relatedIdentifierName: "ORDER_ID",
             relatedIdentifierValue: amazonOrderId,
             // Without marketplaceId the API returns US MFN data.
-            marketplaceId: this.config.marketplaceId,
+            marketplaceId,
             nextToken,
           },
         },
@@ -337,17 +398,18 @@ export class SpApiClient {
 
   /**
    * GET /listings/2021-08-01/items/{sellerId} with `includedData=summaries` and the maximum
-   * `pageSize` (20) for the configured marketplace, following `pagination.nextToken` (all other
-   * parameters unchanged) until it is absent. Throws instead of returning a partial list. Not
-   * available in mock mode (an empty list would wrongly mark every SKU as unlisted).
+   * `pageSize` (20) for the configured or overridden marketplace, following `pagination.nextToken`
+   * (all other parameters unchanged) until it is absent. Throws instead of returning a partial list.
+   * Not available in mock mode (an empty list would wrongly mark every SKU as unlisted).
    */
-  async searchAllListingsItems(): Promise<ListingItem[]> {
+  async searchAllListingsItems(options: MarketplaceQueryOptions = {}): Promise<ListingItem[]> {
     const httpClient = this.requireHttpClient("searchListingsItems");
     const problem = sellerIdProblem(this.config);
     const sellerId = this.config.sellerId;
     if (problem || !sellerId) {
       throw new SpApiValidationError(problem ?? "SPAPI_SELLER_ID is not set.");
     }
+    const marketplaceId = this.resolveMarketplaceId(options.marketplaceId);
     const items: ListingItem[] = [];
     let pageToken: string | undefined;
     for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
@@ -359,7 +421,7 @@ export class SpApiClient {
           {
             operation: "searchListingsItems",
             query: {
-              marketplaceIds: this.config.marketplaceId,
+              marketplaceIds: marketplaceId,
               includedData: "summaries",
               pageSize: "20",
               pageToken,
@@ -390,13 +452,17 @@ export class SpApiClient {
   }
 
   /**
-   * GET /catalog/2022-04-01/items/{asin} with `includedData=summaries` for the configured
-   * marketplace. Returns null when Amazon answers 404 (no catalog item for that ASIN).
+   * GET /catalog/2022-04-01/items/{asin} with `includedData=summaries` for the configured or
+   * overridden marketplace. Returns null when Amazon answers 404 (no catalog item for that ASIN).
    */
-  async getCatalogItem(asin: string): Promise<CatalogItem | null> {
+  async getCatalogItem(
+    asin: string,
+    options: MarketplaceQueryOptions = {},
+  ): Promise<CatalogItem | null> {
     if (!asin.trim()) {
       throw new SpApiValidationError("asin must be a non-empty string");
     }
+    const marketplaceId = this.resolveMarketplaceId(options.marketplaceId);
     const httpClient = this.requireHttpClient("getCatalogItem");
     await this.rateLimiter.acquire("getCatalogItem");
     try {
@@ -404,7 +470,7 @@ export class SpApiClient {
         `/catalog/2022-04-01/items/${encodeURIComponent(asin)}`,
         {
           operation: "getCatalogItem",
-          query: { marketplaceIds: this.config.marketplaceId, includedData: "summaries" },
+          query: { marketplaceIds: marketplaceId, includedData: "summaries" },
         },
       );
       return catalogItemSchema.parse(data);
@@ -449,38 +515,45 @@ export class SpApiClient {
   }
 
   /**
-   * createReport, then poll getReport until DONE, then getReportDocument, then download, decompress
-   * and parse the tab-delimited document. FATAL and CANCELLED throw SpApiReportError (the docs I
-   * checked do not say CANCELLED means "no data", so it is not treated as an empty report).
-   * In mock mode there is no data: returns [] without any request.
+   * createReport, then poll getReport (exponential backoff with jitter) until it leaves IN_QUEUE /
+   * IN_PROGRESS, then on DONE getReportDocument and download the presigned URL at once (it
+   * expires after five minutes). Never throws for CANCELLED, FATAL or a timeout: the outcome is
+   * returned so the caller can record it. Extension point: a REPORT_PROCESSING_FINISHED (SQS)
+   * consumer could hand over the reportId and document instead of this polling.
    */
-  async fetchReportRows(
+  async downloadReport(
     request: ReportRequest,
-    options: FetchReportRowsOptions = {},
-  ): Promise<ReportRow[]> {
-    if (!this.httpClient) {
-      return [];
-    }
-    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REPORT_POLL_INTERVAL_MS;
+    options: DownloadReportOptions = {},
+  ): Promise<ReportDownload> {
     const maxPolls = options.maxPolls ?? DEFAULT_REPORT_MAX_POLLS;
+    const pollDelayMs =
+      options.pollDelayMs ??
+      ((poll: number) => {
+        const base = Math.min(REPORT_POLL_MAX_MS, REPORT_POLL_MIN_MS * 2 ** (poll - 1));
+        return Math.ceil(base * (0.5 + this.randomFn() * 0.5));
+      });
 
     const reportId = await this.createReport(request);
+    await options.onCreated?.(reportId);
     let report: Report | null = null;
     for (let poll = 1; poll <= maxPolls; poll += 1) {
       report = await this.getReport(reportId);
-      if (report.processingStatus === "DONE" || report.processingStatus === "FATAL") break;
-      if (report.processingStatus === "CANCELLED") break;
-      await this.sleepFn(pollIntervalMs);
+      if (!REPORT_IN_PROGRESS_STATUSES.includes(report.processingStatus)) break;
+      await this.sleepFn(pollDelayMs(poll));
     }
 
-    const status = report?.processingStatus;
-    if (status !== "DONE" || !report?.reportDocumentId) {
+    const status = report?.processingStatus ?? "IN_QUEUE";
+    if (REPORT_IN_PROGRESS_STATUSES.includes(status)) {
+      return { outcome: "TIMED_OUT", reportId, status };
+    }
+    if (status !== "DONE") {
+      return { outcome: "TERMINAL", reportId, status };
+    }
+    if (!report?.reportDocumentId) {
       throw new SpApiReportError(
         reportId,
         status,
-        status === "DONE"
-          ? `Report ${reportId} is DONE but has no reportDocumentId`
-          : `Report ${reportId} ended with status ${status ?? "unknown"} after polling`,
+        `Report ${reportId} is DONE but has no reportDocumentId`,
       );
     }
 
@@ -494,12 +567,60 @@ export class SpApiClient {
         `Report document download failed with HTTP ${response.status}`,
       );
     }
-    const text = decodeReportDocument(
-      new Uint8Array(await response.arrayBuffer()),
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const decoded = decodeReportBytes(
+      bytes,
       document.compressionAlgorithm,
       response.headers.get("content-type"),
+      options.forcedCharset,
     );
-    return parseTabDelimitedReport(text);
+    return {
+      outcome: "DONE",
+      reportId,
+      documentId: document.reportDocumentId,
+      bytes,
+      compression: document.compressionAlgorithm ?? null,
+      charset: decoded.charset,
+      text: decoded.text,
+    };
+  }
+
+  /**
+   * Requests a report and returns its tab-delimited rows (see `downloadReport`). Any outcome other
+   * than DONE throws SpApiReportError (the docs do not say CANCELLED means "no data", so it is not
+   * treated as an empty report). In mock mode there is no data: returns [] without any request.
+   */
+  async fetchReportRows(
+    request: ReportRequest,
+    options: FetchReportRowsOptions = {},
+  ): Promise<ReportRow[]> {
+    if (!this.httpClient) {
+      return [];
+    }
+    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_REPORT_POLL_INTERVAL_MS;
+    const result = await this.downloadReport(request, {
+      pollDelayMs: () => pollIntervalMs,
+      maxPolls: options.maxPolls ?? DEFAULT_REPORT_MAX_POLLS,
+    });
+    if (result.outcome !== "DONE") {
+      throw new SpApiReportError(
+        result.reportId,
+        result.status,
+        `Report ${result.reportId} ended with status ${result.status} after polling`,
+      );
+    }
+    return parseTabDelimitedReport(result.text);
+  }
+
+  private resolveMarketplaceId(override?: string): string {
+    if (override !== undefined) {
+      const trimmed = override.trim();
+      if (!trimmed) {
+        throw new SpApiValidationError("marketplaceId must be a non-empty string");
+      }
+      return trimmed;
+    }
+    return this.config.marketplaceId;
   }
 
   private requireHttpClient(operation: string): SpApiHttpClient {
@@ -519,7 +640,7 @@ export class SpApiClient {
   async *searchAllOrderPages(
     params: SearchOrdersParams,
     options: SearchAllOrdersOptions = {},
-  ): AsyncGenerator<SearchOrdersResponse> {
+  ): AsyncGenerator<SearchOrdersPage> {
     const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
     if (!Number.isInteger(maxPages) || maxPages < 1) {
       throw new SpApiValidationError("maxPages must be an integer >= 1");
@@ -545,42 +666,89 @@ export class SpApiClient {
   }
 
   /**
-   * Iterates across all searchOrders pages, yielding individual orders.
+   * Iterates across all searchOrders pages, yielding individual orders. It cannot dead-letter
+   * orders, so in strict mode a page with an invalid order throws SpApiSchemaError.
    */
   async *searchAllOrders(
     params: SearchOrdersParams,
     options: SearchAllOrdersOptions = {},
   ): AsyncGenerator<Order> {
     for await (const page of this.searchAllOrderPages(params, options)) {
+      const [invalid] = page.invalidOrders;
+      if (invalid) {
+        throw new SpApiSchemaError({ requestId: page.requestId, issues: invalid.issues });
+      }
       yield* page.orders;
     }
   }
 
+  /**
+   * Validates the page envelope, then each order on its own. In strict mode an invalid order is
+   * returned in `invalidOrders` (so the caller can dead-letter it) instead of failing the page; a
+   * malformed envelope still throws. Without strict mode an invalid order is passed through raw.
+   */
   private validateSearchOrdersResponse(
     raw: unknown,
     requestId: string | undefined,
-  ): SearchOrdersResponse {
-    const parsed = searchOrdersResponseSchema.safeParse(raw);
-    if (parsed.success) {
-      return parsed.data;
+  ): SearchOrdersPage {
+    const envelope = searchOrdersEnvelopeSchema.safeParse(raw);
+    if (!envelope.success) {
+      if (this.strictSchema) {
+        throw new SpApiSchemaError({ requestId, issues: envelope.error.issues });
+      }
+      this.logger.warn(
+        { operation: "searchOrders", requestId, issues: envelope.error.issues },
+        "SearchOrdersResponse failed schema validation; returning raw body",
+      );
+      const body = (
+        typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw : {}
+      ) as SearchOrdersResponse;
+      return {
+        ...body,
+        orders: body.orders ?? [],
+        invalidOrders: [],
+        ...(requestId ? { requestId } : {}),
+      };
     }
 
-    if (this.strictSchema) {
-      throw new SpApiSchemaError({
-        requestId,
+    const orders: Order[] = [];
+    const invalidOrders: InvalidOrderPayload[] = [];
+    envelope.data.orders.forEach((candidate, index) => {
+      const parsed = orderSchema.safeParse(candidate);
+      if (parsed.success) {
+        orders.push(parsed.data);
+        return;
+      }
+      if (!this.strictSchema) {
+        this.logger.warn(
+          { operation: "searchOrders", requestId, index, issues: parsed.error.issues },
+          "Order failed schema validation; passing it through raw",
+        );
+        orders.push(candidate as Order);
+        return;
+      }
+      const record =
+        typeof candidate === "object" && candidate !== null && !Array.isArray(candidate)
+          ? (candidate as Record<string, unknown>)
+          : {};
+      invalidOrders.push({
+        index,
+        orderId:
+          typeof record.orderId === "string" && record.orderId.trim() !== ""
+            ? record.orderId
+            : null,
+        lastUpdatedTime: typeof record.lastUpdatedTime === "string" ? record.lastUpdatedTime : null,
+        payload: candidate,
         issues: parsed.error.issues,
       });
-    }
+    });
 
-    this.logger.warn(
-      {
-        operation: "searchOrders",
-        requestId,
-        issues: parsed.error.issues,
-      },
-      "SearchOrdersResponse failed schema validation; returning raw body",
-    );
-    return raw as SearchOrdersResponse;
+    return {
+      ...envelope.data,
+      orders,
+      invalidOrders,
+      ...(requestId ? { requestId } : {}),
+    } as SearchOrdersPage;
   }
 
   private validateOrderPayload(raw: unknown, requestId: string | undefined): Order {

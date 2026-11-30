@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { SEEDED_ORDER_COUNT } from "./support/helpers";
+import { openDetails, SEEDED_ORDER_COUNT, signIn } from "./support/helpers";
 
 /** Labels StatusBadge shows for the order statuses present in the synthetic test fixtures. */
 const ORDER_STATUS_LABELS = new Set([
@@ -13,6 +13,9 @@ const ORDER_STATUS_LABELS = new Set([
 ]);
 
 test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("lists every synced order with a status label and no fake ₹0.00 totals", async ({
     page,
   }) => {
@@ -55,7 +58,8 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("408-1000012-1212121");
     const main = page.getByRole("main");
     await expect(main.getByText("26 Nov 2026, 9:30 am", { exact: true })).toBeVisible();
-    await expect(main.getByText("26 Nov 2026, 11:00 am", { exact: true })).toBeVisible();
+    const details = await openDetails(page);
+    await expect(details.getByText("26 Nov 2026, 11:00 am", { exact: true })).toBeVisible();
   });
 
   test("order detail shows items, proceeds and package with formatted INR", async ({ page }) => {
@@ -64,12 +68,11 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("408-1000002-2222222");
 
     const main = page.getByRole("main");
-    const summaryCard = main.locator('[data-slot="card"]').filter({ hasText: "Order total" });
-    await expect(summaryCard.getByText("Order total", { exact: true })).toBeVisible();
-    await expect(summaryCard.getByText("Not available", { exact: true })).toBeVisible();
-    await expect(summaryCard).not.toContainText("₹0.00");
+    const details = await openDetails(page);
+    // A missing Orders API total shows as not available, never as zero.
+    await expect(details).toContainText("Order total (Orders API):Not available");
 
-    const proceeds = main
+    const proceeds = details
       .getByRole("table")
       .filter({ has: page.getByRole("columnheader", { name: "Applies to" }) });
     await expect(proceeds.getByRole("row").filter({ hasText: "ITEM" }).first()).toContainText(
@@ -79,9 +82,7 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
       "-₹100.00",
     );
 
-    const packages = main
-      .getByRole("table")
-      .filter({ has: page.getByRole("columnheader", { name: "Tracking number" }) });
+    const packages = main.getByRole("region", { name: "Shipment" }).getByRole("table");
     await expect(packages).toContainText("pkg-1000002-1");
     await expect(packages).toContainText("In transit");
     // Shipped 2026-11-21T14:00:00Z.

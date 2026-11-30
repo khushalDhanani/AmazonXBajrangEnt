@@ -9,6 +9,8 @@ export { runMigrations } from "./migrate.ts";
 export { toMinorUnits } from "./money.ts";
 export {
   getOrderDetail,
+  getOrderRawPayload,
+  InvalidOrderCursorError,
   listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
@@ -24,12 +26,25 @@ export {
   type SortDirection,
 } from "./order-queries.ts";
 export {
+  DEFAULT_RAW_PAYLOAD_RETENTION_DAYS,
+  pruneSupersededRawPayloads,
   redactPii,
   saveRawPayload,
+  saveRawPayloads,
+  type PruneRawPayloadsOptions,
   type SaveRawPayloadInput,
   type SaveRawPayloadResult,
 } from "./redact.ts";
-export { saveOrder, type SaveOrderResult } from "./save-order.ts";
+export {
+  OrderValidationError,
+  saveOrder,
+  saveOrders,
+  type SaveOrderOptions,
+  type SaveOrderResult,
+  type SaveOrdersInputItem,
+  type SaveOrdersItemResult,
+  type SaveOrdersOptions,
+} from "./save-order.ts";
 export {
   getDashboardSummary,
   IN_TRANSIT_PACKAGE_STATUSES,
@@ -52,7 +67,10 @@ export {
 export {
   computeOrderProfit,
   getOrderCostTreatment,
+  OrderNotFoundError,
   setOrderCostTreatment,
+  setOrderItemCostTreatment,
+  costVersionsAt,
   getOrderFinanceDetail,
   getPendingFinancesCount,
   listFinanceOrders,
@@ -66,7 +84,10 @@ export {
   type NamedBreakdownAmount,
   type GstMode,
   type OrderCostItemInput,
+  type ItemCostTreatment,
+  type ItemReturnState,
   type OrderProfit,
+  type ReportedReturn,
   type ProductCheck,
   type ReturnCostTreatment,
   type SkuProfitRow,
@@ -80,6 +101,7 @@ export {
 export {
   bulkUpsertSkuCosts,
   getSkuCostMapForAccount,
+  SkuCostInputError,
   listSkuCatalog,
   upsertSkuCost,
   type ListingsSyncInfo,
@@ -99,13 +121,45 @@ export {
   type OrderReturnInput,
   type StoredReportRow,
 } from "./order-returns.ts";
-export { ensureSellerAccount, type SellerAccountRef } from "./seller-accounts.ts";
+export {
+  ensureSellerAccount,
+  listSellerAccounts,
+  type SellerAccountRef,
+} from "./seller-accounts.ts";
 export {
   acquireLease,
+  advanceSyncCursor,
+  readSyncCursor,
   markSyncFailure,
   markSyncSuccess,
   releaseLease,
   renewLease,
   type SyncLease,
 } from "./sync-state.ts";
+export {
+  countOrderSyncFailures,
+  listUnresolvedOrderSyncFailures,
+  pruneResolvedOrderSyncFailures,
+  type OrderSyncFailureCounts,
+  recordOrderSyncFailure,
+  resolveOrderSyncFailure,
+  type OrderSyncFailureRecord,
+  type RecordOrderSyncFailureInput,
+} from "./order-sync-failures.ts";
+export {
+  finishReportRun,
+  listReturnsMfnDistinctValues,
+  saveFbaReportRows,
+  saveRawReportFile,
+  setReportRunAmazonId,
+  startReportRun,
+  upsertReturnsMfn,
+  type ReturnsMfnInput,
+} from "./returns-reports.ts";
+export {
+  createWebSession,
+  isWebSessionActive,
+  pruneWebSessions,
+  revokeWebSession,
+} from "./web-sessions.ts";
 export * from "./schema.ts";

@@ -7,6 +7,7 @@ import { SkuCostsTable, type SkuCostRowView } from "@/components/sku-costs-table
 import { formatGstRateInput, formatPaiseInput } from "@/lib/finance-query";
 import { formatDateTime } from "@/lib/format";
 import { getDb } from "@/server/db";
+import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
 export const metadata: Metadata = { title: "SKU Costs · Amazon India Seller Dashboard" };
 
@@ -40,7 +41,12 @@ function toView(row: SkuCatalogRow): SkuCostRowView {
 
 export default async function SkuCostsPage() {
   await connection();
-  const { syncs, rows } = await listSkuCatalog(getDb());
+  const session = await requirePageSession();
+  const db = getDb();
+  const { activeAccount } = await resolveActiveSellerAccount(db, session);
+  const { syncs, rows } = activeAccount
+    ? await listSkuCatalog(db, activeAccount.id)
+    : { syncs: [], rows: [] };
 
   return (
     <>

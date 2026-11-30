@@ -34,6 +34,7 @@ export default defineConfig({
     {
       name: "desktop",
       testMatch: [
+        "auth.e2e.ts",
         "routes.e2e.ts",
         "navigation.e2e.ts",
         "orders.e2e.ts",

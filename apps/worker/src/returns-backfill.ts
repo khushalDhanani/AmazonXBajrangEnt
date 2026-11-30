@@ -1,96 +1,82 @@
 /**
- * Backfills order_returns from returns report rows already saved raw by the returns sync.
+ * Requests the returns reports for a past range (in windows of at most 60 days) and stores them,
+ * exactly like the scheduled run. Safe to re-run: upserts are idempotent.
  *
- *   pnpm --filter @amazonxbaj/worker returns:backfill            # dry run: writes nothing
- *   pnpm --filter @amazonxbaj/worker returns:backfill --apply    # upsert (safe to re-run)
+ *   pnpm --filter @amazonxbaj/worker returns:backfill --from 2026-06-01 --to 2026-11-30 \
+ *     --types mfn,fba [--dry-run]
  *
- * Makes no Amazon calls. Prints counts and every order whose displayed status changes.
+ * --from/--to are Asia/Kolkata calendar days, --to inclusive. --types: mfn (the flat-file
+ * returns report plus any RETURNS_OPTIONAL_MFN_REPORTS) and/or fba (FBA customer returns,
+ * replacements and reimbursements). --dry-run requests and parses but writes nothing.
  */
-import {
-  assertNoPendingMigrations,
-  createDb,
-  listOrders,
-  listStoredReportRows,
-  saveOrderReturns,
-  type Database,
-  type OrderReturnInput,
-} from "@amazonxbaj/db";
-import { RETURNS_REPORT_TYPES, type ReportRow } from "@amazonxbaj/spapi";
-import { mapReturnRow } from "./sync/returns-sync.js";
+import { parseArgs } from "node:util";
+import { FBA_RETURNS_REPORT_TYPES, RETURNS_REPORT_TYPES } from "@amazonxbaj/spapi";
+import { createWorkerRuntime } from "./runtime.js";
+import { istDayRange } from "./sync/orders-backfill.js";
 
-const SOURCES = Object.values(RETURNS_REPORT_TYPES).map((type) => `returns_report_${type}`);
-
-async function displayStatuses(
-  db: Database,
-  orderIds: string[],
-): Promise<Map<string, string | null>> {
-  const statuses = new Map<string, string | null>();
-  for (const orderId of orderIds) {
-    const { rows } = await listOrders(db, { limit: 5, search: orderId });
-    const row = rows.find((r) => r.amazonOrderId === orderId);
-    if (row) statuses.set(orderId, row.displayStatus);
+function reportTypesFor(types: string, optionalMfn: readonly string[]): string[] {
+  const groups = [
+    ...new Set(
+      types
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const unknown = groups.filter((group) => group !== "mfn" && group !== "fba");
+  if (groups.length === 0 || unknown.length > 0) {
+    throw new Error("--types must be mfn, fba or mfn,fba");
   }
-  return statuses;
+  return [
+    ...(groups.includes("mfn") ? [RETURNS_REPORT_TYPES.MFN, ...optionalMfn] : []),
+    ...(groups.includes("fba") ? FBA_RETURNS_REPORT_TYPES : []),
+  ];
 }
 
-async function main(): Promise<void> {
-  const apply = process.argv.includes("--apply");
-  const connectionString = process.env.DATABASE_URL;
-  if (!connectionString) throw new Error("DATABASE_URL environment variable is required");
-  await assertNoPendingMigrations(connectionString);
-  const { db, pool } = createDb(connectionString);
-
+async function main(): Promise<number> {
+  const { values } = parseArgs({
+    options: {
+      from: { type: "string" },
+      to: { type: "string" },
+      types: { type: "string", default: "mfn" },
+      "dry-run": { type: "boolean", default: false },
+    },
+    strict: true,
+  });
+  if (!values.from || !values.to) {
+    throw new Error("Pass --from <YYYY-MM-DD> --to <YYYY-MM-DD>");
+  }
+  const range = istDayRange(values.from, values.to, new Date());
+  const runtime = createWorkerRuntime();
   try {
-    const stored = await listStoredReportRows(db, SOURCES);
-    const bySeller = new Map<string, OrderReturnInput[]>();
-    let skipped = 0;
-    for (const row of stored) {
-      const reportType = row.source.replace(/^returns_report_/, "");
-      const mapped = mapReturnRow(reportType, row.payload as ReportRow);
-      if (!mapped) {
-        skipped += 1;
-        continue;
-      }
-      bySeller.set(row.sellerAccountId, [...(bySeller.get(row.sellerAccountId) ?? []), mapped]);
-    }
-    const mappedCount = [...bySeller.values()].reduce((sum, list) => sum + list.length, 0);
-    const orderIds = [...new Set([...bySeller.values()].flat().map((r) => r.amazonOrderId))].sort();
-    const before = await displayStatuses(db, orderIds);
-
-    console.log(
-      `${apply ? "APPLY" : "DRY RUN"}: ${stored.length} stored report row(s), ` +
-        `${mappedCount} mappable, ${skipped} skipped; ${orderIds.length} order(s) referenced, ` +
-        `${before.size} of them synced.`,
-    );
-
-    if (!apply) {
-      console.log("Dry run: nothing written. Re-run with --apply to upsert these return events.");
-      return;
-    }
-
-    for (const [sellerAccountId, inputs] of bySeller) {
-      await saveOrderReturns(db, sellerAccountId, inputs);
-    }
-    const after = await displayStatuses(db, [...before.keys()]);
-    let changed = 0;
-    for (const [orderId, previous] of before) {
-      const next = after.get(orderId) ?? null;
-      if (previous !== next) {
-        changed += 1;
-        console.log(`  ${orderId}: ${previous ?? "-"} -> ${next ?? "-"}`);
+    await runtime.assertSchemaUpToDate();
+    const reportTypes = reportTypesFor(values.types, runtime.config.returnsOptionalMfnReports);
+    const results = await runtime.runReturnsSync(undefined, {
+      reportTypes,
+      range: { from: range.start, to: range.end },
+      dryRun: values["dry-run"],
+    });
+    for (const result of results) {
+      for (const type of result.reportTypes) {
+        console.log(
+          `${result.accountId} ${type.reportType}: ${type.outcome}, windows ${type.windows}, ` +
+            `rows parsed ${type.rowsParsed}, upserted ${type.rowsUpserted}, skipped ${type.rowsSkipped}` +
+            (type.problems.length > 0 ? ` (${type.problems.join("; ")})` : ""),
+        );
       }
     }
-    console.log(
-      `Applied: ${mappedCount} return event(s) upserted; ${changed} displayed status(es) changed.`,
-    );
+    const notOk = results.flatMap((r) => r.reportTypes).filter((t) => t.outcome !== "ok");
+    return notOk.length > 0 ? 1 : 0;
   } finally {
-    await pool.end();
+    await runtime.close();
   }
 }
 
-main().catch((error: unknown) => {
-  console.error(
-    `returns:backfill failed: ${error instanceof Error ? error.message : String(error)}`,
-  );
-  process.exit(1);
-});
+main()
+  .then((code) => process.exit(code))
+  .catch((error: unknown) => {
+    console.error(
+      `returns:backfill failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    process.exit(1);
+  });

@@ -50,6 +50,55 @@
       "when": 1795847191056,
       "tag": "0006_quiet_sersi",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795852224464,
+      "tag": "0007_odd_valkyrie",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795855769806,
+      "tag": "0008_gorgeous_tyrannus",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795860584081,
+      "tag": "0009_sweet_forge",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795863951230,
+      "tag": "0010_solid_ink",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795865263953,
+      "tag": "0011_right_smasher",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796015230241,
+      "tag": "0012_clumsy_phalanx",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796015536048,
+      "tag": "0013_watery_thena",
+      "breakpoints": true
     }
   ]
 }

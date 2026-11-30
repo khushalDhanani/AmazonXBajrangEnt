@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { expandLedger, openDetails, signIn } from "./support/helpers";
 
 test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("displays settlement breakdowns, Other / unclassified charges, and pending finances", async ({
     page,
   }) => {
@@ -48,47 +52,185 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByText("SyntheticUnknownCharge")).toBeVisible();
   });
 
-  test("order detail shows Amazon money lines, a separate items and costs panel, and profit terms", async ({
+  test("order detail shows one profit waterfall, the items and costs table, and a collapsed ledger", async ({
     page,
   }) => {
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
     const main = page.getByRole("main");
 
-    // Finances: money lines only, nested as returned, with reconciliation. No SKU shown.
-    const finances = main.getByRole("region", { name: "Finances" });
-    await expect(finances).toContainText("₹783.76");
-    await expect(finances).toContainText("SyntheticUnknownCharge");
-    await expect(finances).toContainText("OurPricePrincipal");
-    await expect(finances).toContainText("Reconciliation: item breakdowns − Amazon total");
-    await expect(finances).not.toContainText("KURTI-RD-L");
-
-    // Sale and refund are separate rows; deferred finances give no profit.
+    // Profit: one waterfall in calculation order; a missing seller input keeps profit null.
     const profit = main.getByRole("region", { name: "Profit" });
-    await expect(profit).toContainText("Amazon net: Shipment");
-    await expect(profit).toContainText("Amazon net: Refund");
-    // A missing seller input is reported before the (deferred) finance state.
+    for (const label of [
+      "Customer paid (product charges + tax)",
+      "Amazon fees",
+      "COGS",
+      "GST on costs",
+    ]) {
+      await expect(profit.getByText(label, { exact: true })).toBeVisible();
+    }
+    await expect(profit.getByText(/^Amazon settlement/)).toBeVisible();
+    await expect(profit).toContainText("₹783.76");
     await expect(profit).toContainText("COGS not set");
-    await expect(profit).not.toContainText("Amazon lines not linked to a SKU");
+    await expect(profit).not.toContainText("Amazon net:");
 
-    // Panel: the synthetic Finances ProductContext has no ASIN, so it is flagged.
-    const panel = main.getByRole("complementary", { name: "Items and your costs" });
-    await expect(panel).toContainText("KURTI-RD-L");
-    await expect(panel).toContainText("ASIN (Finances API)");
-    await expect(panel.getByRole("alert").first()).toContainText("ASIN missing in Finances");
+    // Items and costs: the Finances ProductContext has no ASIN, so the row is flagged and one
+    // summary alert says so.
+    const items = main.getByRole("region", { name: "Items and costs" });
+    await expect(items).toContainText("KURTI-RD-L");
+    await expect(items.getByText("ASIN missing in Finances").first()).toBeVisible();
+    await expect(items.getByText(/^Finances: /).first()).toBeVisible();
+    await expect(items.getByRole("alert")).toHaveCount(1);
 
     // Returned order: costs count only once the seller marks them.
-    await expect(panel).toContainText("Not marked. Profit is not calculated until you mark it.");
+    await expect(items).toContainText("Not marked. Profit is not calculated until you mark it.");
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
-      panel.getByRole("button", { name: "Lost" }).click(),
+      items.getByRole("button", { name: "Lost", exact: true }).click(),
     ]);
-    await expect(panel).toContainText("Marked lost");
+    await expect(items).toContainText("Marked lost");
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
-      panel.getByRole("button", { name: "Clear mark" }).click(),
+      items.getByRole("button", { name: "Clear mark", exact: true }).click(),
     ]);
-    await expect(panel).toContainText("Not marked.");
+    await expect(items).toContainText("Not marked.");
+
+    // Ledger: collapsed in Details, one accordion per transaction, item lines grouped by SKU.
+    const details = await openDetails(page);
+    await expect(details.getByText("SyntheticUnknownCharge")).toBeHidden();
+    await expandLedger(details);
+    // Sale and refund totals appear once each in the ledger; their net once, in Profit.
+    await expect(details).toContainText("₹1,634.16");
+    await expect(details).toContainText("-₹850.40");
+    await expect(details).not.toContainText("₹783.76");
+    await expect(details).toContainText("SyntheticUnknownCharge");
+    await expect(details).toContainText("OurPricePrincipal");
+    await expect(details.getByText("KURTI-RD-L", { exact: true }).first()).toBeVisible();
+    await expect(details.getByText(/^(Reconciled|Does not reconcile)$/).first()).toBeVisible();
+    await expect(details).not.toContainText("Item 1 breakdowns");
+  });
+
+  test("profit is GST-correct: net GST payable shown, TCS added back (golden W1)", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000010-1010101" }).click();
+    const main = page.getByRole("main");
+    const profit = main.getByRole("region", { name: "Profit" });
+    const items = main.getByRole("region", { name: "Items and costs" });
+    const sku = "STOLE-BG-OS";
+    // Only this test costs STOLE-BG-OS: the first saved cost version applies to this earlier order,
+    // so a later edit (the inclusive W2 case) cannot change it here; UT-03 covers W2.
+    await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+    await items.getByLabel(`COGS for ${sku}`).fill("245.76");
+    await items.getByLabel(`Packing for ${sku}`).fill("0");
+    await items.getByLabel(`GST % for ${sku}`).fill("18");
+    await items.getByLabel(`GST mode for ${sku}`).click();
+    await page.getByRole("option", { name: "Exclusive" }).click();
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
+      ),
+      items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+    ]);
+    await page.reload();
+
+    // W1: qty 2 at 245.76 exclusive 18%. Net GST 12173 - 2214 - 8847 = 11.12; the deferred
+    // estimate is 649.48 - 491.52 - 88.47 - 11.12 + 3.38 (TCS) = 61.75.
+    await expect(profit).toContainText("₹649.48");
+    await expect(profit.getByText("Net GST payable", { exact: true })).toBeVisible();
+    await expect(profit).toContainText("-₹11.12");
+    await expect(profit.getByText("TCS added back (claimable)", { exact: true })).toBeVisible();
+    await expect(profit).toContainText("Estimate: settlement deferred until delivery");
+    await expect(profit).toContainText("₹61.75");
+  });
+
+  test("a network failure while saving re-enables the buttons and says why", async ({ page }) => {
+    const message = "Could not reach the server. Check your connection and try again.";
+    await page.route("**/api/order-cost-treatment", (route) => route.abort("failed"));
+    await page.route("**/api/sku-costs", (route) => route.abort("failed"));
+
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000002-2222222" }).click();
+    const items = page.getByRole("main").getByRole("region", { name: "Items and costs" });
+    const lost = items.getByRole("button", { name: "Lost", exact: true });
+    await lost.click();
+    await expect(page.getByText(message)).toBeVisible();
+    await expect(lost).toBeEnabled();
+    await expect(items).toContainText("Not marked.");
+
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000001-1111111" }).click();
+    await items.getByRole("button", { name: "Edit costs for KURTI-BL-M" }).click();
+    await items.getByLabel("COGS for KURTI-BL-M").fill("250");
+    const save = items.getByRole("button", { name: "Save costs for KURTI-BL-M" });
+    await save.click();
+    await expect(items.getByText(message)).toBeVisible();
+    await expect(save).toBeEnabled();
+  });
+
+  test("a backdated COGS applies to an earlier order without replacing the current cost", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    await page.getByRole("link", { name: "408-1000005-5555555" }).click();
+    const main = page.getByRole("main");
+    const profit = main.getByRole("region", { name: "Profit" });
+    const items = main.getByRole("region", { name: "Items and costs" });
+    // Only this test costs KURTI-GR-S (qty 1, bought 2026-11-22).
+    const sku = "KURTI-GR-S";
+    const save = async (cogs: string) => {
+      await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+      await items.getByLabel(`COGS for ${sku}`).fill(cogs);
+      await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().endsWith("/api/sku-costs") &&
+            res.request().method() === "POST" &&
+            res.status() === 200,
+        ),
+        items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+      ]);
+      await page.reload();
+    };
+
+    // Saved today: the order predates every version, so it falls back to this first one.
+    await save("100");
+    await expect(profit).toContainText("-₹100.00");
+    // Backdated before the order: it becomes the version in force on the purchase date.
+    await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+    await items.getByLabel(`COGS for ${sku}`).fill("40");
+    await items.getByLabel(`Effective from for ${sku}`).fill("2026-11-01");
+    const [request] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith("/api/sku-costs") && req.method() === "POST"),
+      items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+    ]);
+    // The form always sends all four cost fields, so the saved version is exactly what was sent.
+    expect(Object.keys(request.postDataJSON() as object)).toEqual(
+      expect.arrayContaining(["cogs", "packaging", "gstRate", "gstMode", "effectiveFrom"]),
+    );
+    const toast = page.getByText(/^Saved from 1 Nov 2026/);
+    await expect(toast).toContainText("COGS ₹40.00");
+    await expect(toast).toContainText("Today's cost is unchanged: COGS ₹100.00");
+    // The form goes back to today's cost with the date cleared.
+    await expect(items.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");
+    await expect(items.getByLabel(`Effective from for ${sku}`)).toHaveValue("");
+    await expect(profit).toContainText("-₹40.00");
+    await expect(profit).not.toContainText("-₹100.00");
+
+    // Saving again without a date keeps today's cost, not the backdated value.
+    await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/api/sku-costs") &&
+          res.request().method() === "POST" &&
+          res.status() === 200,
+      ),
+      items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+    ]);
+    await page.goto("/sku-costs");
+    const row = page.getByRole("row").filter({ hasText: sku });
+    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");
   });
 
   test("order without finances: inputs start empty, save per SKU, and profit stays pending", async ({
@@ -97,35 +239,40 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000001-1111111" }).click();
     const main = page.getByRole("main");
-    await expect(main).toContainText("No financial transactions posted yet");
+    const profit = main.getByRole("region", { name: "Profit" });
+    await expect(profit).toContainText("Pending: no Finances transactions synced yet");
 
-    const panel = main.getByRole("complementary", { name: "Items and your costs" });
-    await expect(panel.getByRole("alert").first()).toContainText(
-      "No Finances transactions synced yet",
-    );
-    await expect(panel).toContainText("COGS not set");
-    await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("");
-    await expect(panel.getByLabel("GST % for KURTI-BL-M")).toHaveValue("");
+    const items = main.getByRole("region", { name: "Items and costs" });
+    await expect(items.getByText("No Finances transactions synced yet").first()).toBeVisible();
+    // Flagged rows share one summary alert instead of one alert each.
+    await expect(items.getByRole("alert")).toHaveCount(1);
+    await expect(items).toContainText("COGS not set");
+    const edit = items.getByRole("button", { name: "Edit costs for KURTI-BL-M" });
+    await edit.click();
+    await expect(edit).toHaveAttribute("aria-expanded", "true");
+    await expect(items.getByLabel("COGS for KURTI-BL-M")).toHaveValue("");
+    await expect(items.getByLabel("GST % for KURTI-BL-M")).toHaveValue("");
 
-    await panel.getByLabel("COGS for KURTI-BL-M").fill("250");
-    await panel.getByLabel("Packing for KURTI-BL-M").fill("20");
-    await panel.getByLabel("GST % for KURTI-BL-M").fill("5");
-    await panel.getByLabel("GST mode for KURTI-BL-M").click();
+    await items.getByLabel("COGS for KURTI-BL-M").fill("250");
+    await items.getByLabel("Packing for KURTI-BL-M").fill("20");
+    await items.getByLabel("GST % for KURTI-BL-M").fill("5");
+    await items.getByLabel("GST mode for KURTI-BL-M").click();
     await page.getByRole("option", { name: "Exclusive" }).click();
     await Promise.all([
       page.waitForResponse(
         (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
       ),
-      panel.getByRole("button", { name: "Save costs for KURTI-BL-M" }).click(),
+      items.getByRole("button", { name: "Save costs for KURTI-BL-M" }).click(),
     ]);
 
     await page.reload();
-    await expect(panel.getByLabel("COGS for KURTI-BL-M")).toHaveValue("250.00");
-    await expect(panel).not.toContainText("COGS not set");
-    const profit = main.getByRole("region", { name: "Profit" });
-    // qty 1: COGS 250.00, packing 20.00, GST 5% exclusive of 270.00 = 13.50.
-    await expect(profit).toContainText("₹250.00");
-    await expect(profit).toContainText("₹13.50");
+    await expect(items).not.toContainText("COGS not set");
+    await expect(items).toContainText("₹250.00");
+    await items.getByRole("button", { name: "Edit costs for KURTI-BL-M" }).click();
+    await expect(items.getByLabel("COGS for KURTI-BL-M")).toHaveValue("250.00");
+    // qty 1: COGS 250.00, packing 20.00, GST 5% exclusive of 270.00 = 13.50, shown as costs.
+    await expect(profit).toContainText("-₹250.00");
+    await expect(profit).toContainText("-₹13.50");
     await expect(profit).toContainText("Pending finances");
   });
 
@@ -145,8 +292,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await kurtiRow.getByRole("button", { name: "Save" }).click();
     await expect(kurtiRow.getByRole("alert")).toContainText("at most 2 decimal places");
 
+    // STOLE-BG-OS is costed only by the GST profit test, whose golden figures need its first version.
     const entries: [string, string, string][] = [
-      ["STOLE-BG-OS", "150", "20"],
       ["KURTI-RD-L", "300", "25"],
       ["SAREE-SLK-MR", "800", "50"],
     ];
@@ -172,13 +319,38 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
     expect(await metrics.innerText()).toBe(financeBefore);
 
-    // The costs apply on the order page: COGS 2 × 300 = 600.00, packing 2 × 25 = 50.00.
+    // The costs apply on the order page. The returns report has 1 of the 2 units back, so costs
+    // wait for the seller's mark on that item.
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
-    const profit = page.getByRole("main").getByRole("region", { name: "Profit" });
-    await expect(profit).toContainText("₹600.00");
-    await expect(profit).toContainText("₹50.00");
+    const main = page.getByRole("main");
+    const profit = main.getByRole("region", { name: "Profit" });
+    const items = main.getByRole("region", { name: "Items and costs" });
+    await expect(items).toContainText("₹300.00");
+    await expect(items).toContainText("Returned: 1 of 2 (from the returns report)");
+    await expect(profit).not.toContainText("₹600.00");
+
+    // Lost: the kept unit and the lost returned unit are charged: COGS 2 × 300, packing 2 × 25.
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      items.getByRole("button", { name: "Mark KURTI-RD-L returned units lost" }).click(),
+    ]);
+    await expect(profit).toContainText("-₹600.00");
+    await expect(profit).toContainText("-₹50.00");
     await expect(profit).toContainText("GST % not set");
+
+    // Recovered: only the kept unit is charged.
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      items.getByRole("button", { name: "Mark KURTI-RD-L returned units recovered" }).click(),
+    ]);
+    await expect(profit).toContainText("-₹300.00");
+    await expect(profit).toContainText("-₹25.00");
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/order-cost-treatment")),
+      items.getByRole("button", { name: "Clear the mark for KURTI-RD-L" }).click(),
+    ]);
+    await expect(profit).not.toContainText("-₹300.00");
   });
 
   test("SKU Costs lists Amazon SKUs with flags, and supports search, filter, bulk edit and CSV import", async ({
@@ -245,5 +417,64 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.getByLabel("Show", { exact: true }).selectOption("not_set");
     await expect(table.getByRole("row").filter({ hasText: "PALAZZO-NV-M" })).toHaveCount(0);
     await expect(table.getByRole("row").filter({ hasText: "LEHENGA-PK-M" })).toHaveCount(1);
+  });
+
+  test("SKU Costs row edits are not overwritten by stale values after a bulk save", async ({
+    page,
+  }) => {
+    await page.goto("/sku-costs");
+    const table = page.getByRole("region", { name: "SKU costs" });
+    // Only this test costs DUPATTA-YL-OS.
+    const sku = "DUPATTA-YL-OS";
+    const row = table.getByRole("row").filter({ hasText: sku });
+    const saveRow = () =>
+      Promise.all([
+        page.waitForResponse(
+          (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
+        ),
+        row.getByRole("button", { name: "Save" }).click(),
+      ]);
+    const applyBulk = () =>
+      Promise.all([
+        page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
+        page.getByRole("button", { name: "Apply to 1 selected" }).click(),
+      ]);
+
+    await row.getByLabel(`COGS for ${sku}`).fill("50");
+    await row.getByLabel(`Packing for ${sku}`).fill("5");
+    await saveRow();
+
+    // A bulk save changes packing; the row shows it instead of the value typed earlier.
+    await table.getByLabel(`Select ${sku}`).check();
+    await page.getByLabel("Packing (₹)", { exact: true }).fill("9");
+    await applyBulk();
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("9.00");
+
+    // An unsaved edit keeps the typed field, while untouched fields follow a bulk save.
+    await row.getByLabel(`COGS for ${sku}`).fill("60");
+    await table.getByLabel(`Select ${sku}`).check();
+    await page.getByLabel("Packing (₹)", { exact: true }).fill("8");
+    await applyBulk();
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("60");
+
+    // Saving the row keeps the bulk packing, not the value shown before the bulk save.
+    await saveRow();
+    await page.reload();
+    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("60.00");
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+
+    // A dated bulk save says today's cost changes only where no later price exists.
+    await table.getByLabel(`Select ${sku}`).check();
+    await page.getByLabel("Packing (₹)", { exact: true }).fill("7");
+    await page.getByLabel("Effective from", { exact: true }).fill("2026-11-01");
+    await applyBulk();
+    await expect(
+      page.getByText(
+        "Rows with an effective date change today's cost only where no later price exists.",
+        { exact: false },
+      ),
+    ).toBeVisible();
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
   });
 });

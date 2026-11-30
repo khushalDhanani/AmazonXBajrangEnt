@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { signIn } from "./support/helpers";
 
 test.describe("empty database (seller account, no synced orders)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("Dashboard shows zero counts and No unshipped orders when empty", async ({ page }) => {
     const response = await page.goto("/");
     expect(response?.status()).toBe(200);
@@ -16,6 +20,8 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByText("No orders synced yet", { exact: true })).toBeVisible();
     await expect(page.getByText("E2E store: last successful sync never")).toBeVisible();
     await expect(page.getByRole("table")).toHaveCount(0);
+    // No dead-letter rows: no quarantine line at all (never "0 orders quarantined").
+    await expect(page.getByRole("main")).not.toContainText("quarantined");
   });
 
   test("Finance shows empty state and Not available metrics without fake zeros", async ({

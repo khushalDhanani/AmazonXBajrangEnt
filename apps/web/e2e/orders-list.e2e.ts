@@ -1,8 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { IST_OFFSET_MS } from "@amazonxbaj/shared";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
-import { orderLinks, SEEDED_ORDER_COUNT } from "./support/helpers";
-
-const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+import { orderLinks, SEEDED_ORDER_COUNT, signIn } from "./support/helpers";
 
 /** Calendar date of an ISO instant in Asia/Kolkata (YYYY-MM-DD). */
 function istDate(iso: string): string {
@@ -19,11 +18,29 @@ async function chooseFilter(page: Page, label: string, option: string): Promise<
   await page.getByRole("option", { name: option, exact: true }).click();
 }
 
+/** Submits the filter form (a plain GET form) and waits for the new page to load and hydrate. */
 async function applyFilters(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Apply" }).click();
+  await Promise.all([
+    page.waitForEvent("load"),
+    page.getByRole("button", { name: "Apply" }).click(),
+  ]);
 }
 
 test.describe("orders list (synthetic test fixtures)", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
+  test("shows how many orders the sync quarantined or will retry, as text", async ({ page }) => {
+    await page.goto("/orders");
+    await expect(
+      page
+        .getByRole("main")
+        .getByText(
+          "1 order quarantined (skipped until Amazon updates it) · 1 order failed to sync and will be retried",
+        ),
+    ).toBeVisible();
+  });
+
   test("filters by status and fulfillment channel, and clears back to every order", async ({
     page,
   }) => {

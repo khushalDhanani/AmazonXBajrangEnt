@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { signIn } from "./support/helpers";
 
 async function surfaceColours(page: Page) {
   return page.evaluate(() => {
@@ -8,6 +9,9 @@ async function surfaceColours(page: Page) {
 }
 
 test.describe("themes", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("follows the system light and dark preference by default", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.goto("/orders");

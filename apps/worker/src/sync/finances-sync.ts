@@ -11,6 +11,7 @@ import {
   type Database,
 } from "@amazonxbaj/db";
 import { SpApiAuthError, type SpApiClient } from "@amazonxbaj/spapi";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import type { WorkerLogger } from "./orders-sync.js";
 
 export const FINANCES_STREAM = "finances";
@@ -22,8 +23,9 @@ export type FinancesClient = Pick<SpApiClient, "listOrderTransactions">;
 
 export interface FinancesSyncDeps {
   db: Database;
-  createClient: (sellerAccountId: string) => FinancesClient;
+  createClient: (sellerAccountId: string, marketplaceId?: string) => FinancesClient;
   logger: WorkerLogger;
+  marketplaceId?: string;
   lookbackDays: number;
   now?: () => Date;
   signal?: AbortSignal;
@@ -54,6 +56,7 @@ function errorMessage(error: unknown): string {
 export async function syncAccountFinances(
   deps: FinancesSyncDeps,
   accountId: string,
+  accountMarketplaceId?: string,
 ): Promise<FinancesSyncResult> {
   const { db, logger } = deps;
   const startedMs = performance.now();
@@ -81,7 +84,13 @@ export async function syncAccountFinances(
   let status: FinancesSyncStatus;
   let leaseHeld = true;
   try {
-    const client = deps.createClient(accountId);
+    const marketplaceId = await resolveAccountMarketplaceId(
+      db,
+      accountId,
+      accountMarketplaceId,
+      deps.marketplaceId,
+    );
+    const client = deps.createClient(accountId, marketplaceId);
     const lookbackSince = new Date(syncStartedAt.getTime() - deps.lookbackDays * DAY_MS);
     const orderIds = await listOrderIdsForFinanceSync(db, accountId, lookbackSince);
     let aborted = false;
@@ -94,7 +103,7 @@ export async function syncAccountFinances(
 
       result.ordersChecked += 1;
       try {
-        const transactions = await client.listOrderTransactions(amazonOrderId);
+        const transactions = await client.listOrderTransactions(amazonOrderId, { marketplaceId });
         if (transactions.length > 0) {
           result.ordersWithTransactions += 1;
           for (const tx of transactions) {
@@ -173,7 +182,7 @@ export async function syncAllAccountsFinances(
   deps: FinancesSyncDeps,
 ): Promise<FinancesSyncResult[]> {
   const accounts = await deps.db
-    .select({ id: sellerAccounts.id })
+    .select({ id: sellerAccounts.id, marketplaceId: sellerAccounts.marketplaceId })
     .from(sellerAccounts)
     .orderBy(sellerAccounts.createdAt);
 
@@ -197,7 +206,7 @@ export async function syncAllAccountsFinances(
       continue;
     }
 
-    const accountResult = await syncAccountFinances(deps, account.id);
+    const accountResult = await syncAccountFinances(deps, account.id, account.marketplaceId);
     results.push(accountResult);
     authFailed = accountResult.status === "auth_failed";
   }

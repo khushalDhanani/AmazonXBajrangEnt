@@ -58,6 +58,17 @@ interface RowDraft {
 const selectClass =
   "h-touch rounded-lg border border-input bg-card px-2.5 text-body md:h-8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
+/** Shown when fetch rejects (offline, server down) so the form never stays on "Saving…". */
+export const NETWORK_ERROR = "Could not reach the server. Check your connection and try again.";
+
+/** Today's cost for a SKU as the save API returns it (paise as strings). */
+export interface SavedSkuCost {
+  cogsMinor: string | null;
+  packagingMinor: string | null;
+  gstRateBp: number | null;
+  gstMode: GstModeInput | null;
+}
+
 export async function postSkuCost(payload: {
   sellerAccountId?: string;
   sku: string;
@@ -65,28 +76,49 @@ export async function postSkuCost(payload: {
   packaging: string | null;
   gstRate?: string | null;
   gstMode?: GstModeInput | null;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
-  const response = await fetch("/api/sku-costs", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const data = (await response.json().catch(() => null)) as { error?: string } | null;
+  /** YYYY-MM-DD; absent = from now. */
+  effectiveFrom?: string;
+}): Promise<{ ok: true; current: SavedSkuCost } | { ok: false; error: string }> {
+  let response: Response;
+  try {
+    response = await fetch("/api/sku-costs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return { ok: false, error: NETWORK_ERROR };
+  }
+  const data = (await response.json().catch(() => null)) as
+    ({ error?: string } & Partial<SavedSkuCost>) | null;
   if (!response.ok) {
     return { ok: false, error: data?.error ?? `Request failed (${response.status})` };
   }
-  return { ok: true };
+  return {
+    ok: true,
+    current: {
+      cogsMinor: data?.cogsMinor ?? null,
+      packagingMinor: data?.packagingMinor ?? null,
+      gstRateBp: data?.gstRateBp ?? null,
+      gstMode: data?.gstMode ?? null,
+    },
+  };
 }
 
 async function postBulk(
   sellerAccountId: string,
   rows: BulkSkuCostRow[],
 ): Promise<{ ok: true; saved: number } | { ok: false; errors: string[] }> {
-  const response = await fetch("/api/sku-costs/bulk", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ sellerAccountId, rows }),
-  });
+  let response: Response;
+  try {
+    response = await fetch("/api/sku-costs/bulk", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ sellerAccountId, rows }),
+    });
+  } catch {
+    return { ok: false, errors: [NETWORK_ERROR] };
+  }
   const data = (await response.json().catch(() => null)) as {
     saved?: number;
     error?: string;
@@ -107,11 +139,18 @@ function isCostNotSet(row: SkuCostRowView): boolean {
 
 export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   const router = useRouter();
-  const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
+  // Only the fields typed into each row; untouched fields always show the server values.
+  const [drafts, setDrafts] = useState<Record<string, Partial<RowDraft>>>({});
   const [query, setQuery] = useState("");
   const [onlyNotSet, setOnlyNotSet] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [bulk, setBulk] = useState({ cogs: "", packing: "", gstRate: "", gstMode: "" });
+  const [bulk, setBulk] = useState({
+    cogs: "",
+    packing: "",
+    gstRate: "",
+    gstMode: "",
+    effectiveFrom: "",
+  });
   const [bulkErrors, setBulkErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -128,21 +167,19 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   }, [rows, query, onlyNotSet]);
 
   function getDraft(row: SkuCostRowView): RowDraft {
-    return (
-      drafts[keyFor(row)] ?? {
-        cogs: row.cogsInput,
-        packing: row.packingInput,
-        gstRate: row.gstRateInput,
-        gstMode: row.gstMode ?? "",
-        saving: false,
-        error: null,
-      }
-    );
+    return {
+      cogs: row.cogsInput,
+      packing: row.packingInput,
+      gstRate: row.gstRateInput,
+      gstMode: row.gstMode ?? "",
+      saving: false,
+      error: null,
+      ...drafts[keyFor(row)],
+    };
   }
 
   function patchDraft(row: SkuCostRowView, patch: Partial<RowDraft>) {
-    const base = getDraft(row);
-    setDrafts((prev) => ({ ...prev, [keyFor(row)]: { ...base, ...prev[keyFor(row)], ...patch } }));
+    setDrafts((prev) => ({ ...prev, [keyFor(row)]: { ...prev[keyFor(row)], ...patch } }));
   }
 
   async function saveRow(row: SkuCostRowView) {
@@ -168,7 +205,12 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
       patchDraft(row, { saving: false, error: result.error });
       return;
     }
-    patchDraft(row, { saving: false });
+    // Saved: drop the draft so the row shows the server values, including later bulk saves.
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[keyFor(row)];
+      return next;
+    });
     toast.success(`Saved costs for ${row.sku}`);
     router.refresh();
   }
@@ -185,7 +227,14 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
     setBusy(false);
     setBulkErrors(errors);
     if (saved > 0) {
-      toast.success(`Saved inputs for ${saved} SKU(s)`);
+      const dated = [...rowsByAccount.values()].some((rows) => rows.some((r) => r.effectiveFrom));
+      toast.success(
+        `Saved inputs for ${saved} SKU(s).${
+          dated
+            ? " Rows with an effective date change today's cost only where no later price exists."
+            : ""
+        }`,
+      );
       router.refresh();
     }
     return errors.length === 0;
@@ -212,7 +261,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
     }
     if (await saveBulkRows(byAccount)) {
       setSelected(new Set());
-      setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "" });
+      setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "", effectiveFrom: "" });
     }
   }
 
@@ -252,7 +301,11 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
           <CardDescription>
             Blank fields are left unchanged. CSV header: {SKU_COST_CSV_COLUMNS.join(",")} (sku
             required; amounts in ₹ per unit; gst_mode inclusive or exclusive). Nothing is saved if
-            any row is invalid or names a SKU Amazon never returned.
+            any row is invalid or names a SKU Amazon never returned.{" "}
+            <span id="effective-from-hint">
+              Effective from (effective_from, YYYY-MM-DD) is optional: blank means from now; a past
+              date applies to orders bought from that day until the next saved price.
+            </span>
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -292,6 +345,19 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                 <option value="exclusive">Exclusive</option>
                 <option value="inclusive">Inclusive</option>
               </select>
+            </div>
+            <div className="grid gap-1">
+              <label htmlFor="bulk-effectiveFrom" className="text-caption font-medium">
+                Effective from
+              </label>
+              <Input
+                id="bulk-effectiveFrom"
+                type="date"
+                value={bulk.effectiveFrom}
+                onChange={(e) => setBulk((b) => ({ ...b, effectiveFrom: e.target.value }))}
+                aria-describedby="effective-from-hint"
+                className="h-touch md:h-8"
+              />
             </div>
             <Button
               type="button"

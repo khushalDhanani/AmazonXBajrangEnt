@@ -123,9 +123,13 @@ describe("SIGTERM handling", () => {
         pagesRequested += 1;
         // SIGTERM arrives while page 1 is being processed.
         sigterm();
-        yield { orders: ORDER_FIXTURES.slice(0, 3), pagination: { nextToken: "page-2" } };
+        yield {
+          invalidOrders: [],
+          orders: ORDER_FIXTURES.slice(0, 3),
+          pagination: { nextToken: "page-2" },
+        };
         pagesRequested += 1;
-        yield { orders: ORDER_FIXTURES.slice(3, 6) };
+        yield { invalidOrders: [], orders: ORDER_FIXTURES.slice(3, 6) };
       },
     };
 
