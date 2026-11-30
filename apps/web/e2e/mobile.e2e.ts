@@ -10,7 +10,14 @@ test.describe("360px wide screen", () => {
   test("pages never scroll sideways; wide tables scroll inside their own container", async ({
     page,
   }) => {
-    for (const path of ["/", "/orders", "/finance", "/returns-to-mark", "/data-quality"]) {
+    for (const path of [
+      "/",
+      "/orders",
+      "/finance",
+      "/returns-to-mark",
+      "/data-quality",
+      "/sync-health",
+    ]) {
       await page.goto(path);
       await expectNoPageHorizontalScroll(page);
     }

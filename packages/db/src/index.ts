@@ -139,6 +139,9 @@ export {
   markSyncSuccess,
   releaseLease,
   renewLease,
+  listSyncHealth,
+  type SyncHealthRow,
+  type SyncHealthStatus,
   type SyncLease,
 } from "./sync-state.ts";
 export {

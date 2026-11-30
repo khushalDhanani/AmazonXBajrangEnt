@@ -59,4 +59,12 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Data quality" })).toBeVisible();
     await expect(page.getByText("Every order has a profit figure", { exact: true })).toBeVisible();
   });
+
+  test("Sync health shows every job as never run", async ({ page }) => {
+    const response = await page.goto("/sync-health");
+    expect(response?.status()).toBe(200);
+    const jobs = page.getByRole("region", { name: "Sync jobs" });
+    await expect(jobs.getByText("Never run", { exact: true })).toHaveCount(4);
+    await expect(jobs).toContainText("0 waiting for a retry, 0 quarantined.");
+  });
 });
