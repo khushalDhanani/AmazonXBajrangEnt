@@ -289,3 +289,67 @@ return's row instead of adding one.
   ```bash
   docker compose down
   ```
+
+## Backup and restore
+
+The app database lives in the Docker volume `postgres_data`. Both commands run the Postgres tools
+inside the `postgres` container, so they need no password on this machine and never read `.env`.
+
+- Back up now (custom-format dump to `~/AmazonXBaj-backups`; backups older than 14 days are deleted
+  after a successful dump):
+
+  ```bash
+  pnpm db:backup
+  ```
+
+- Check that the newest backup restores (into the scratch database `seller_dashboard_restore_check`,
+  dropped afterwards). It fails on a restore error, a missing table or a different migration count,
+  lists row counts, and writes `restore-check-<UTC time>.log` next to the backups:
+
+  ```bash
+  pnpm db:restore-check
+  ```
+
+  Pass a file to check an older backup: `pnpm db:restore-check ~/AmazonXBaj-backups/<file>.dump`.
+
+### Daily backup at 02:00 (macOS launchd)
+
+Save this as `~/Library/LaunchAgents/com.amazonxbaj.db-backup.plist`, replacing `/path/to/AmazonXBaj`
+and `/Users/<you>`. launchd runs a missed backup when the Mac wakes up; Docker must be running.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.amazonxbaj.db-backup</string>
+  <key>ProgramArguments</key>
+  <array><string>/path/to/AmazonXBaj/scripts/db-backup.sh</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/Users/&lt;you&gt;/AmazonXBaj-backups/backup.log</string>
+  <key>StandardErrorPath</key><string>/Users/&lt;you&gt;/AmazonXBaj-backups/backup.log</string>
+</dict>
+</plist>
+```
+
+Then load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amazonxbaj.db-backup.plist
+```
+
+### Restoring the real database (destructive)
+
+This replaces the contents of the app database with the backup. Stop the app first so nothing writes
+during the restore, then start it again:
+
+```bash
+docker compose stop web worker
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --exit-on-error' < ~/AmazonXBaj-backups/<file>.dump
+docker compose start web worker
+```
+
+Backups stay on this machine: they do not protect against losing the disk or the Mac.
