@@ -1,8 +1,19 @@
+import { OPTIONAL_MFN_RETURNS_REPORT_TYPES } from "@amazonxbaj/spapi";
+
 export interface WorkerConfig {
   syncIntervalMinutes: number;
   syncBackfillDays: number;
   syncOverlapMinutes: number;
+  /** Days a returns report type with no high-water mark starts back from. */
   returnsLookbackDays: number;
+  /** Days before the high-water mark each returns run re-requests (late status changes). */
+  returnsOverlapDays: number;
+  /** Optional seller-fulfilled returns reports to request (stored as raw files). */
+  returnsOptionalMfnReports: string[];
+  /** Also request the FBA returns, replacements and reimbursements reports. */
+  returnsFbaEnabled: boolean;
+  /** Charset for report documents that overrides Content-Type and detection, if set. */
+  reportsCharset: string | undefined;
   financesSyncIntervalMinutes: number;
   financesLookbackDays: number;
   /** Days to retain superseded raw_payloads rows (latest version per entity & returns reports kept). */
@@ -46,6 +57,28 @@ function readBoolean(
   return raw === "true";
 }
 
+function readReportTypeList(
+  env: Record<string, string | undefined>,
+  name: string,
+  allowed: readonly string[],
+): string[] {
+  const raw = env[name]?.trim();
+  if (!raw) return [];
+  const values = [
+    ...new Set(
+      raw
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const unknown = values.filter((value) => !allowed.includes(value));
+  if (unknown.length > 0) {
+    throw new Error(`${name} has unknown report types: ${unknown.join(", ")}`);
+  }
+  return values;
+}
+
 /**
  * Loads worker sync settings from environment variables.
  */
@@ -57,6 +90,14 @@ export function loadWorkerConfig(
     syncBackfillDays: readInteger(env, "SYNC_BACKFILL_DAYS", 30, 1),
     syncOverlapMinutes: readInteger(env, "SYNC_OVERLAP_MINUTES", 5, 0),
     returnsLookbackDays: readInteger(env, "RETURNS_LOOKBACK_DAYS", 60, 1),
+    returnsOverlapDays: readInteger(env, "RETURNS_OVERLAP_DAYS", 2, 0),
+    returnsOptionalMfnReports: readReportTypeList(
+      env,
+      "RETURNS_OPTIONAL_MFN_REPORTS",
+      OPTIONAL_MFN_RETURNS_REPORT_TYPES,
+    ),
+    returnsFbaEnabled: readBoolean(env, "RETURNS_FBA_ENABLED", false),
+    reportsCharset: env.REPORTS_CHARSET?.trim() || undefined,
     financesSyncIntervalMinutes: readInteger(env, "FINANCES_SYNC_INTERVAL_MINUTES", 60, 1),
     financesLookbackDays: readInteger(env, "FINANCES_LOOKBACK_DAYS", 30, 1),
     rawPayloadRetentionDays: readInteger(env, "RAW_PAYLOAD_RETENTION_DAYS", 90, 1),

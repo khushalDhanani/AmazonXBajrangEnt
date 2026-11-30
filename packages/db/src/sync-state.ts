@@ -139,3 +139,17 @@ export async function advanceSyncCursor(
     cursorTime: sql`GREATEST(${syncState.cursorTime}, ${iso}::timestamptz)`,
   });
 }
+
+/** The stream's cursor (high-water mark) without taking a lease, or null when never set. */
+export async function readSyncCursor(
+  db: Database,
+  sellerAccountId: string,
+  stream: SyncStream,
+): Promise<Date | null> {
+  const [row] = await db
+    .select({ cursorTime: syncState.cursorTime })
+    .from(syncState)
+    .where(and(eq(syncState.sellerAccountId, sellerAccountId), eq(syncState.stream, stream)))
+    .limit(1);
+  return row?.cursorTime ?? null;
+}

@@ -41,7 +41,8 @@ export function redactPii<T>(payload: T): T {
   return payload;
 }
 
-function canonicalJson(value: unknown): string {
+/** JSON with object keys sorted, so equal content always gives the same text and hash. */
+export function canonicalJson(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
   }

@@ -152,15 +152,87 @@ In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` fr
   Merchant-fulfilled tracking is in `packages[]`. Statuses are `UPPER_SNAKE_CASE`.
 - **Not confirmed:** the claim that orders older than 2 years are not returned (except in JP, AU
   and SG) does not appear in the Orders documentation I checked. Verify it before relying on it.
-- **Returns and delivery:** the worker pulls the MFN and FBA returns reports once a day for the
-  last `RETURNS_LOOKBACK_DAYS` (default 60), in windows of at most 60 days, with retries and the
-  shared rate limits. FBA returns are saved per return event; MFN rows are stored raw until their
-  column headers are verified. Orders show "Returned" or "Partially returned" next to Amazon's
-  status (which is never changed), "Delivered" for merchant orders whose packages are all
-  delivered, and "Delivery unknown" for FBA orders. Run `pnpm db:migrate` to create the
-  `order_returns` table.
+- **Returns and delivery:** see [Returns reports](#returns-reports). Orders show "Returned" or
+  "Partially returned" next to Amazon's status (which is never changed), "Delivered" for
+  merchant orders whose packages are all delivered, and "Delivery unknown" for FBA orders.
 - **Not built:** event-driven sync through `ORDER_CHANGE` notifications. It would need the
   Notifications API and an Amazon SQS or EventBridge destination; polling is used instead.
+
+## Returns reports
+
+The worker ingests returns through the Reports API 2021-06-30: `createReport`, then polling
+`getReport` with exponential backoff and jitter, then `getReportDocument` and an immediate
+download (the presigned URL expires after five minutes), gunzipped when `compressionAlgorithm`
+is `GZIP`. It runs once a day, and on demand with the commands below. Mock mode makes no
+requests.
+
+### Report types and roles
+
+| Report type                                                                                                                                                                                                          | Stored as                         | Roles                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------- |
+| `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (always)                                                                                                                                                                 | `returns_mfn` (typed), raw file   | Inventory and Order Tracking, Direct to Consumer Shipping (Restricted)                |
+| `GET_XML_RETURNS_DATA_BY_RETURN_DATE`, `GET_XML_MFN_PRIME_RETURNS_REPORT`, `GET_CSV_MFN_PRIME_RETURNS_REPORT`, `GET_XML_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FLAT_FILE_MFN_SKU_RETURN_ATTRIBUTES_REPORT` (opt-in) | raw file only                     | As above; the Prime reports and the flat-file SKU attributes report also need Pricing |
+| `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA`, `GET_FBA_REIMBURSEMENTS_DATA` (opt-in)                                                                                                                                  | `fba_report_rows` (raw), raw file | Pricing and Amazon Fulfillment                                                        |
+| `GET_FBA_FULFILLMENT_CUSTOMER_SHIPMENT_REPLACEMENT_DATA` (opt-in)                                                                                                                                                    | `fba_report_rows` (raw), raw file | Amazon Fulfillment                                                                    |
+
+Request these roles when you register the app (step 1 above). The seller-fulfilled reports
+exclude FBA returns and returnless refunds, and cover at most 60 days per request.
+
+### Settings (`.env`)
+
+| Variable                       | Meaning                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------- |
+| `RETURNS_LOOKBACK_DAYS`        | First run of a report type starts this many days back (default 60)               |
+| `RETURNS_OVERLAP_DAYS`         | Each later run starts this many days before the high-water mark (default 2)      |
+| `RETURNS_OPTIONAL_MFN_REPORTS` | Comma-separated optional seller-fulfilled report types (default none)            |
+| `RETURNS_FBA_ENABLED`          | `true` also requests the three FBA reports (default `false`)                     |
+| `REPORTS_CHARSET`              | Charset for report files; empty uses Content-Type, else UTF-8, else windows-1252 |
+
+### Commands
+
+```bash
+pnpm --filter @amazonxbaj/worker returns:sync [--dry-run]
+pnpm --filter @amazonxbaj/worker returns:backfill --from 2026-06-01 --to 2026-11-30 --types mfn,fba [--dry-run]
+pnpm --filter @amazonxbaj/worker returns:reparse [--apply]
+```
+
+- `returns:sync` runs one scheduled pass: per report type, from its high-water mark minus the
+  overlap to now, in windows of at most 60 days.
+- `returns:backfill` requests an Asia/Kolkata date range (`--to` inclusive). `mfn` means the
+  flat file plus any optional MFN reports; `fba` means the three FBA reports.
+- `--dry-run` requests and parses the reports but writes nothing.
+- `returns:reparse` rebuilds `order_returns` from the stored raw rows, with no Amazon calls.
+
+### Tables
+
+- `report_runs`: one row per request and window, with Amazon's `processingStatus`, or
+  `TIMED_OUT` / `FAILED`. `CANCELLED`, `FATAL` and any undocumented status are recorded and
+  never crash the run; that window's high-water mark does not move, so it is requested again.
+- `raw_report_files`: the document bytes exactly as downloaded, with compression, charset,
+  size and SHA-256, so any report can be re-parsed.
+- `returns_mfn`: one row per returned order item, with every column of the real India header.
+  Key: order ID, order item ID and return request date (many rows have no Amazon RMA ID).
+  Unknown columns, and values that cannot be typed (for example an amount without a currency
+  code), are kept as text in `extra`. Return type, reason, policy, resolution, status, A-to-Z
+  and SafeT claim fields are Amazon's text as sent; `returns_mfn_distinct_values` lists their
+  distinct values with counts.
+- `fba_report_rows`: FBA rows kept raw. No FBA report with data has been seen for this account
+  yet, so no typed columns are defined.
+
+Re-running the same range is idempotent: data tables keep the same row counts (only
+`report_runs` and `raw_report_files` record each new request), and a later report updates a
+return's row instead of adding one.
+
+### Differences from common assumptions
+
+- `DONE_NO_DATA` is not a documented status in Reports API 2021-06-30; the documented ones are
+  `IN_QUEUE`, `IN_PROGRESS`, `DONE`, `CANCELLED` and `FATAL`. What `CANCELLED` means is not
+  confirmed, so it is never treated as "no data".
+- The India flat file does contain SafeT claim columns next to `A-to-Z Claim`.
+- The docs do not state India availability for the seller-fulfilled returns reports; the flat
+  file works for this account.
+- Waiting uses polling. A `REPORT_PROCESSING_FINISHED` (SQS) consumer is a marked extension
+  point in `packages/spapi/src/client.ts` (`downloadReport`) and is not built.
 
 ## Commands
 

@@ -129,6 +129,7 @@ export {
 export {
   acquireLease,
   advanceSyncCursor,
+  readSyncCursor,
   markSyncFailure,
   markSyncSuccess,
   releaseLease,
@@ -145,6 +146,16 @@ export {
   type OrderSyncFailureRecord,
   type RecordOrderSyncFailureInput,
 } from "./order-sync-failures.ts";
+export {
+  finishReportRun,
+  listReturnsMfnDistinctValues,
+  saveFbaReportRows,
+  saveRawReportFile,
+  setReportRunAmazonId,
+  startReportRun,
+  upsertReturnsMfn,
+  type ReturnsMfnInput,
+} from "./returns-reports.ts";
 export {
   createWebSession,
   isWebSessionActive,

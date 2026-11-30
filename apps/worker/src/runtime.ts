@@ -7,7 +7,9 @@ import {
 import {
   createSpApiClient,
   createSpApiLogger,
+  FBA_RETURNS_REPORT_TYPES,
   loadSpApiConfig,
+  RETURNS_REPORT_TYPES,
   sellerIdProblem,
   RedisRateLimiter,
   type SpApiClient,
@@ -19,7 +21,10 @@ import {
   type AccountSyncResult,
   type WorkerLogger,
 } from "./sync/orders-sync.js";
-import { syncAllAccountsReturns, type ReturnsSyncResult } from "./sync/returns-sync.js";
+import {
+  syncAllAccountsReturnsReports,
+  type ReturnsReportsResult,
+} from "./sync/returns-reports/run.js";
 import { syncAllAccountsCatalogTitles, type CatalogTitlesResult } from "./sync/catalog-sync.js";
 import { syncAllAccountsFinances, type FinancesSyncResult } from "./sync/finances-sync.js";
 import {
@@ -28,13 +33,34 @@ import {
   type ListingsSyncTrigger,
 } from "./sync/listings-sync.js";
 
+export interface ReturnsRunOptions {
+  /** Report types to request instead of the configured ones (backfill --types). */
+  reportTypes?: readonly string[];
+  /** Explicit range instead of each report type's high-water mark to now. */
+  range?: { from: Date; to: Date };
+  /** Request and parse, write nothing. */
+  dryRun?: boolean;
+}
+
+/** The returns report types a scheduled run requests, from the worker config. */
+export function configuredReturnsReportTypes(config: WorkerConfig): string[] {
+  return [
+    RETURNS_REPORT_TYPES.MFN,
+    ...config.returnsOptionalMfnReports,
+    ...(config.returnsFbaEnabled ? FBA_RETURNS_REPORT_TYPES : []),
+  ];
+}
+
 export interface WorkerRuntime {
   config: WorkerConfig;
   logger: WorkerLogger;
   /** Why the listings sync cannot run (SPAPI_SELLER_ID missing or a placeholder), or null. */
   listingsConfigProblem: string | null;
   runOrdersSync(signal?: AbortSignal): Promise<AccountSyncResult[]>;
-  runReturnsSync(signal?: AbortSignal): Promise<ReturnsSyncResult[]>;
+  runReturnsSync(
+    signal?: AbortSignal,
+    options?: ReturnsRunOptions,
+  ): Promise<ReturnsReportsResult[]>;
   runFinancesSync(signal?: AbortSignal): Promise<FinancesSyncResult[]>;
   runListingsSync(
     trigger: ListingsSyncTrigger,
@@ -146,14 +172,25 @@ export function createWorkerRuntime(): WorkerRuntime {
       }
       return results;
     },
-    runReturnsSync: (signal) =>
-      syncAllAccountsReturns({
+    runReturnsSync: async (signal, options = {}) => {
+      if (spApiConfig.mode === "mock") {
+        // Mock mode has no data and makes no Amazon calls, so there is nothing to request.
+        logger.info("Returns reports skipped: SPAPI_MODE is mock");
+        return [];
+      }
+      return syncAllAccountsReturnsReports({
         db,
         createClient,
         logger,
-        lookbackDays: config.returnsLookbackDays,
+        reportTypes: options.reportTypes ?? configuredReturnsReportTypes(config),
+        overlapDays: config.returnsOverlapDays,
+        initialLookbackDays: config.returnsLookbackDays,
+        range: options.range,
+        dryRun: options.dryRun,
+        forcedCharset: config.reportsCharset,
         signal,
-      }),
+      });
+    },
     runFinancesSync: (signal) =>
       syncAllAccountsFinances({
         db,
