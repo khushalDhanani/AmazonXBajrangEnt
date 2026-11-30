@@ -1,0 +1,1 @@
+ALTER TABLE "returns_mfn" DROP CONSTRAINT "returns_mfn_seller_item_request_uidx";

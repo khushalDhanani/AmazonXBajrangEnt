@@ -86,24 +86,19 @@ export function parseMfnReturnRow(raw: ReportRow): MfnParseResult {
 }
 
 /**
- * Keeps the last row for each returns_mfn key (order ID, order item ID, return request date), so
- * one upsert batch never hits the same key twice. Dropped rows with the same Amazon RMA ID are
- * plain repeats; dropped rows with a different RMA ID are returned as `conflicts`, because the
- * key cannot hold both (they remain in the raw report file, raw_payloads and order_returns).
+ * Keeps the last row for each returns_mfn key (order ID, order item ID, return request date,
+ * Amazon RMA ID), so one upsert batch never hits the same key twice.
  */
-export function dedupeMfnRows(rows: readonly ReturnsMfnInput[]): {
-  rows: ReturnsMfnInput[];
-  conflicts: ReturnsMfnInput[];
-} {
+export function dedupeMfnRows(rows: readonly ReturnsMfnInput[]): ReturnsMfnInput[] {
   const lastByKey = new Map<string, ReturnsMfnInput>();
-  const conflicts: ReturnsMfnInput[] = [];
   for (const row of rows) {
-    const key = `${row.orderId} ${row.orderItemId} ${row.returnRequestDate.toISOString()}`;
-    const previous = lastByKey.get(key);
-    if (previous && (previous.amazonRmaId ?? null) !== (row.amazonRmaId ?? null)) {
-      conflicts.push(previous);
-    }
-    lastByKey.set(key, row);
+    const key = [
+      row.orderId,
+      row.orderItemId,
+      row.returnRequestDate.toISOString(),
+      row.amazonRmaId ?? null,
+    ];
+    lastByKey.set(JSON.stringify(key), row);
   }
-  return { rows: [...lastByKey.values()], conflicts };
+  return [...lastByKey.values()];
 }

@@ -217,17 +217,7 @@ async function runReportType(
           else result.rowsSkipped += 1;
         }
       }
-      const { rows: mfnRows, conflicts } = dedupeMfnRows(parsedMfnRows);
-      result.rowsSkipped += conflicts.length;
-      for (const conflict of conflicts) {
-        logger.warn(
-          { accountId, reportType, orderId: conflict.orderId, amazonRmaId: conflict.amazonRmaId },
-          "Two RMAs share one returns_mfn key; only the later row is stored in returns_mfn",
-        );
-        result.problems.push(
-          `${window.start.toISOString()}: order ${conflict.orderId} item ${conflict.orderItemId} has RMA ${conflict.amazonRmaId ?? "(none)"} and another RMA on the same request date; only the later row is in returns_mfn`,
-        );
-      }
+      const mfnRows = dedupeMfnRows(parsedMfnRows);
       result.rowsParsed += rows.length;
 
       if (runId) {

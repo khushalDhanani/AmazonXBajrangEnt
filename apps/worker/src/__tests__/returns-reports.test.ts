@@ -272,25 +272,27 @@ describe("dedupeMfnRows (synthetic rows)", () => {
     return result.row;
   };
 
-  it("merges plain repeats of one key into the last row, without a conflict", () => {
+  it("merges repeats of one key (same RMA ID) into the last row", () => {
     const first = parsed({ "Return request status": "Pending" });
     const last = parsed({ "Return request status": "Approved" });
-    expect(dedupeMfnRows([first, last])).toEqual({ rows: [last], conflicts: [] });
+    expect(dedupeMfnRows([first, last])).toEqual([last]);
   });
 
-  it("reports a different RMA ID on the same key as a conflict and keeps the last row", () => {
-    const first = parsed({ "Amazon RMA ID": "SYNTHRMA1" });
-    const last = parsed({ "Amazon RMA ID": "SYNTHRMA2" });
-    expect(dedupeMfnRows([first, last])).toEqual({ rows: [last], conflicts: [first] });
+  it("merges repeats without an RMA ID, like the NULLS NOT DISTINCT key", () => {
+    const first = parsed({ "Amazon RMA ID": "", "Return request status": "Pending" });
+    const last = parsed({ "Amazon RMA ID": "", "Return request status": "Approved" });
+    expect(dedupeMfnRows([first, last])).toEqual([last]);
   });
 
-  it("keeps rows whose order item or request date differ", () => {
+  it("keeps rows whose RMA ID, order item or request date differ", () => {
     const rows = [
       parsed(),
+      parsed({ "Amazon RMA ID": "SYNTHRMA2" }),
+      parsed({ "Amazon RMA ID": "" }),
       parsed({ "Order Item ID": "SYNTH-ITEM-2" }),
       parsed({ "Return request date": "26-Nov-2026" }),
     ];
-    expect(dedupeMfnRows(rows)).toEqual({ rows, conflicts: [] });
+    expect(dedupeMfnRows(rows)).toEqual(rows);
   });
 });
 
@@ -486,7 +488,7 @@ describe("returns report ingestion (mocked reports, synthetic rows)", () => {
     expect(held.reportTypes[0]?.outcome).toBe("skipped_lease_held");
   });
 
-  it("stores a report with repeated and conflicting MFN keys, reports the conflict and moves the cursor", async (ctx) => {
+  it("stores two RMAs of one item on the same day as two rows, and merges repeats", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const account = await ensureSellerAccount(testDb.db, "My store");
     const report = tsv([
@@ -505,17 +507,41 @@ describe("returns report ingestion (mocked reports, synthetic rows)", () => {
     const mfn = result.reportTypes[0];
     expect(mfn?.outcome).toBe("ok");
     expect(mfn?.rowsParsed).toBe(3);
-    expect(mfn?.rowsSkipped).toBe(1);
-    expect(mfn?.problems).toEqual([expect.stringContaining("has RMA SYNTHRMA1 and another RMA")]);
-    const stored = await testDb.pool.query<{ amazon_rma_id: string }>(
-      "SELECT amazon_rma_id FROM returns_mfn",
-    );
-    expect(stored.rows).toEqual([{ amazon_rma_id: "SYNTHRMA2" }]);
-    // Both RMAs stay as separate return events for the dashboard.
+    expect(mfn?.rowsSkipped).toBe(0);
+    expect(mfn?.problems).toEqual([]);
+    const stored = await testDb.pool.query<{
+      amazon_rma_id: string;
+      return_request_status: string;
+    }>("SELECT amazon_rma_id, return_request_status FROM returns_mfn ORDER BY amazon_rma_id");
+    expect(stored.rows).toEqual([
+      { amazon_rma_id: "SYNTHRMA1", return_request_status: "Approved" },
+      { amazon_rma_id: "SYNTHRMA2", return_request_status: expect.any(String) },
+    ]);
     expect((await counts()).order_returns).toBe(2);
     expect((await readSyncCursor(testDb.db, account.id, reportStream(MFN)))?.toISOString()).toBe(
       NOW.toISOString(),
     );
+  });
+
+  it("a later report updates a row without an RMA ID instead of adding a second one", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    const range = { from: new Date("2026-11-01T00:00:00Z"), to: NOW };
+    for (const status of ["Pending", "Approved"]) {
+      const report = tsv([mfnRow({ "Amazon RMA ID": "", "Return request status": status })]);
+      await syncAccountReturnsReports(
+        deps(
+          fakeClient(() => done(report)),
+          { reportTypes: [MFN], range },
+        ),
+        account.id,
+      );
+    }
+    const stored = await testDb.pool.query<{
+      amazon_rma_id: string | null;
+      return_request_status: string;
+    }>("SELECT amazon_rma_id, return_request_status FROM returns_mfn");
+    expect(stored.rows).toEqual([{ amazon_rma_id: null, return_request_status: "Approved" }]);
   });
 
   it("a backfill of an older range never moves the high-water mark backwards", async (ctx) => {

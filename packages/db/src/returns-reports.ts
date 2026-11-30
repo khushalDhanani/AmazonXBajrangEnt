@@ -18,6 +18,7 @@ const MFN_KEY_COLUMNS = new Set([
   "orderId",
   "orderItemId",
   "returnRequestDate",
+  "amazonRmaId",
   "createdAt",
 ]);
 
@@ -109,8 +110,9 @@ export async function saveRawReportFile(
 }
 
 /**
- * Upserts MFN returns by (seller, order, order item, return request date). The latest report
- * wins: Amazon reports always carry the current state, even for an old window.
+ * Upserts MFN returns by (seller, order, order item, return request date, Amazon RMA ID); rows
+ * without an RMA ID share one key (NULLS NOT DISTINCT). The latest report wins: Amazon reports
+ * always carry the current state, even for an old window.
  */
 export async function upsertReturnsMfn(
   db: Database,
@@ -130,6 +132,7 @@ export async function upsertReturnsMfn(
           returnsMfn.orderId,
           returnsMfn.orderItemId,
           returnsMfn.returnRequestDate,
+          returnsMfn.amazonRmaId,
         ],
         set: MFN_UPDATE_SET,
       })

@@ -226,7 +226,9 @@ pnpm --filter @amazonxbaj/worker returns:reparse [--apply]
 - `raw_report_files`: the document bytes exactly as downloaded, with compression, charset,
   size and SHA-256, so any report can be re-parsed.
 - `returns_mfn`: one row per returned order item, with every column of the real India header.
-  Key: order ID, order item ID and return request date (many rows have no Amazon RMA ID).
+  Key: order ID, order item ID, return request date and Amazon RMA ID, so two returns of one
+  item on the same day are two rows. Many rows have no RMA ID; those share one key (`NULLS NOT
+DISTINCT`), so a later report updates the row.
   Unknown columns, and values that cannot be typed (for example an amount without a currency
   code), are kept as text in `extra`. Return type, reason, policy, resolution, status, A-to-Z
   and SafeT claim fields are Amazon's text as sent; `returns_mfn_distinct_values` lists their
