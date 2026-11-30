@@ -49,8 +49,8 @@ test.describe("keyboard use", () => {
         label,
       ).toBe(false);
     }
-    // Dashboard, Orders, Finance and SKU Costs.
-    await expect(nav.getByRole("link")).toHaveCount(4);
+    // Dashboard, Orders, Finance, Returns to mark and SKU Costs.
+    await expect(nav.getByRole("link")).toHaveCount(5);
   });
 
   test("the theme menu opens, changes theme and closes with the keyboard", async ({ page }) => {

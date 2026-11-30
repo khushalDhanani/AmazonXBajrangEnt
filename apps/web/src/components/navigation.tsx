@@ -12,6 +12,7 @@ import {
   ReceiptIndianRupee,
   Settings,
   Truck,
+  Undo2,
   Wallet,
 } from "lucide-react";
 import Link from "next/link";
@@ -35,6 +36,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Orders", icon: Package, href: "/orders" },
   { label: "Shipping", icon: Truck },
   { label: "Finance", icon: Wallet, href: "/finance" },
+  { label: "Returns to mark", icon: Undo2, href: "/returns-to-mark" },
   { label: "SKU Costs", icon: Boxes, href: "/sku-costs" },
   { label: "GST and Tax", icon: Landmark },
   { label: "Settings", icon: Settings },

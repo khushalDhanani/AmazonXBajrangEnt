@@ -1084,6 +1084,79 @@ export async function setOrderItemCostTreatment(
     });
 }
 
+/** A returned order whose profit waits for a recovered/lost mark on at least one item. */
+export interface OrderAwaitingReturnMark {
+  id: string;
+  amazonOrderId: string;
+  createdTime: Date;
+  /** The items still waiting; `returnedQuantity` is null when no report or seller count exists. */
+  items: { sku: string | null; quantityOrdered: number | null; returnedQuantity: number | null }[];
+}
+
+/**
+ * Returned orders (a returns-report row or a Refund transaction) with an item that still needs a
+ * recovered/lost mark, newest first. Uses the same profit logic as the order page.
+ */
+export async function listOrdersAwaitingReturnMark(
+  db: Database,
+  sellerAccountId: string,
+): Promise<OrderAwaitingReturnMark[]> {
+  const candidates = await db
+    .select({
+      id: orders.id,
+      amazonOrderId: orders.amazonOrderId,
+      createdTime: orders.createdTime,
+      fulfillmentStatus: orders.fulfillmentStatus,
+    })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.sellerAccountId, sellerAccountId),
+        or(
+          sql`exists (select 1 from ${orderReturns} where ${orderReturns.sellerAccountId} = ${orders.sellerAccountId}
+            and ${orderReturns.amazonOrderId} = ${orders.amazonOrderId})`,
+          sql`exists (select 1 from ${finTransactions} where ${finTransactions.sellerAccountId} = ${orders.sellerAccountId}
+            and ${finTransactions.amazonOrderId} = ${orders.amazonOrderId}
+            and ${finTransactions.transactionType} = 'Refund')`,
+        ),
+      ),
+    )
+    .orderBy(desc(orders.createdTime));
+
+  const waiting: OrderAwaitingReturnMark[] = [];
+  // shortcut: one full finance detail per returned order (a few queries each); fine for tens of
+  // returns, move to a set-based query if returns reach the hundreds.
+  for (const order of candidates) {
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+    const detail = await getOrderFinanceDetail(
+      db,
+      sellerAccountId,
+      order.amazonOrderId,
+      items.map((item) => ({
+        orderItemId: item.id,
+        amazonOrderItemId: item.amazonOrderItemId,
+        sku: item.sku,
+        asin: item.asin,
+        quantityOrdered: item.quantityOrdered,
+      })),
+      order.fulfillmentStatus,
+    );
+    const needing = detail.profit.itemReturns.filter((state) => state.needsMark);
+    if (needing.length === 0) continue;
+    waiting.push({
+      id: order.id,
+      amazonOrderId: order.amazonOrderId,
+      createdTime: order.createdTime,
+      items: needing.map((state) => ({
+        sku: state.sku,
+        quantityOrdered: state.quantityOrdered,
+        returnedQuantity: state.returnedQuantity,
+      })),
+    });
+  }
+  return waiting;
+}
+
 function toTreatment(value: string | undefined): ReturnCostTreatment | null {
   return value === "recovered" || value === "lost" ? value : null;
 }

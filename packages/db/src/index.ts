@@ -70,6 +70,8 @@ export {
   OrderNotFoundError,
   setOrderCostTreatment,
   setOrderItemCostTreatment,
+  listOrdersAwaitingReturnMark,
+  type OrderAwaitingReturnMark,
   costVersionsAt,
   getOrderFinanceDetail,
   getPendingFinancesCount,
