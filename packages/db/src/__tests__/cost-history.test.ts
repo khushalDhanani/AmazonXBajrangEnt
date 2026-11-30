@@ -102,6 +102,31 @@ describe("cost history and per-item return marks", () => {
     expect(versions.map((v) => v.cogsMinor)).toEqual([10000n, 25000n]);
   });
 
+  it("on the same effective date the later save wins, for a past order and the current row", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason ?? "PostgreSQL unreachable");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "Tie store");
+    const order = await saveOrder(
+      db,
+      account.id,
+      makeOrder("408-TIE-00000001", "2026-06-01T00:00:00Z"),
+    );
+    const save = (cogsMinor: bigint) =>
+      upsertSkuCost(db, {
+        sellerAccountId: account.id,
+        sku: "SYN-HIST-SKU",
+        cogsMinor,
+        effectiveFrom: new Date("2026-05-01T00:00:00+05:30"),
+      });
+    await save(11000n);
+    const second = await save(22000n);
+
+    const finance = await financeOf(account.id, order.orderId);
+    expect(finance.skuCosts.get("SYN-HIST-SKU")?.cogsMinor).toBe(22000n);
+    expect(second.cogsMinor).toBe(22000n);
+    expect(finance.currentSkuCosts.get("SYN-HIST-SKU")?.cogsMinor).toBe(22000n);
+  });
+
   it("a backdated save adds a version from that date without touching the current cost", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason ?? "PostgreSQL unreachable");
     const { db } = testDb;

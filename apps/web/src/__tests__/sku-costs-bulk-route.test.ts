@@ -1,4 +1,10 @@
-import { ensureSellerAccount, listSkuCatalog, saveOrder, upsertSkuCost } from "@amazonxbaj/db";
+import {
+  ensureSellerAccount,
+  listSkuCatalog,
+  saveOrder,
+  skuCostVersions,
+  upsertSkuCost,
+} from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -162,5 +168,30 @@ describe("POST /api/sku-costs/bulk (synthetic test fixtures)", () => {
     expect((await POST(jsonRequest({ rows: [{ sku: "STOLE-BG-OS", cogs: "1" }] }))).status).toBe(
       401,
     );
+  });
+
+  it("saves a dated row as a version from that date and keeps the current cost", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
+    await upsertSkuCost(testDb.db, {
+      sellerAccountId: account.id,
+      sku: "KURTI-BL-M",
+      cogsMinor: 25000n,
+    });
+
+    const res = await POST(
+      jsonRequest({
+        sellerAccountId: account.id,
+        rows: [{ sku: "KURTI-BL-M", cogs: "100", effectiveFrom: "2026-05-01" }],
+      }),
+    );
+    expect(res.status).toBe(200);
+    const dated = (await testDb.db.select().from(skuCostVersions)).find(
+      (v) => v.cogsMinor === 10000n,
+    );
+    expect(dated?.effectiveFrom.toISOString()).toBe("2026-04-30T18:30:00.000Z");
+    const current = (await listSkuCatalog(testDb.db)).rows.find((r) => r.sku === "KURTI-BL-M");
+    expect(current?.cogsMinor).toBe(25000n);
   });
 });
