@@ -44,6 +44,8 @@ export default defineConfig({
         "order-detail.e2e.ts",
         "returns.e2e.ts",
         "finance.e2e.ts",
+        "returns-marks.e2e.ts",
+        "data-quality.e2e.ts",
       ],
       use: { baseURL: baseURL("seeded"), viewport: { width: 1280, height: 800 } },
     },

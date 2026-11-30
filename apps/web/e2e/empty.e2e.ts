@@ -43,4 +43,20 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
     await expect(page.getByText("No SKUs synced yet", { exact: true })).toBeVisible();
   });
+
+  test("Returns to mark shows its empty state", async ({ page }) => {
+    const response = await page.goto("/returns-to-mark");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Returns to mark" })).toBeVisible();
+    await expect(
+      page.getByText("No returned orders are waiting for a mark", { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("Data quality shows its empty state", async ({ page }) => {
+    const response = await page.goto("/data-quality");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Data quality" })).toBeVisible();
+    await expect(page.getByText("Every order has a profit figure", { exact: true })).toBeVisible();
+  });
 });
