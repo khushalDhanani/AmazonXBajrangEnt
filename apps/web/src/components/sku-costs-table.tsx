@@ -139,7 +139,8 @@ function isCostNotSet(row: SkuCostRowView): boolean {
 
 export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   const router = useRouter();
-  const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
+  // Only the fields typed into each row; untouched fields always show the server values.
+  const [drafts, setDrafts] = useState<Record<string, Partial<RowDraft>>>({});
   const [query, setQuery] = useState("");
   const [onlyNotSet, setOnlyNotSet] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -166,21 +167,19 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   }, [rows, query, onlyNotSet]);
 
   function getDraft(row: SkuCostRowView): RowDraft {
-    return (
-      drafts[keyFor(row)] ?? {
-        cogs: row.cogsInput,
-        packing: row.packingInput,
-        gstRate: row.gstRateInput,
-        gstMode: row.gstMode ?? "",
-        saving: false,
-        error: null,
-      }
-    );
+    return {
+      cogs: row.cogsInput,
+      packing: row.packingInput,
+      gstRate: row.gstRateInput,
+      gstMode: row.gstMode ?? "",
+      saving: false,
+      error: null,
+      ...drafts[keyFor(row)],
+    };
   }
 
   function patchDraft(row: SkuCostRowView, patch: Partial<RowDraft>) {
-    const base = getDraft(row);
-    setDrafts((prev) => ({ ...prev, [keyFor(row)]: { ...base, ...prev[keyFor(row)], ...patch } }));
+    setDrafts((prev) => ({ ...prev, [keyFor(row)]: { ...prev[keyFor(row)], ...patch } }));
   }
 
   async function saveRow(row: SkuCostRowView) {
@@ -206,7 +205,12 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
       patchDraft(row, { saving: false, error: result.error });
       return;
     }
-    patchDraft(row, { saving: false });
+    // Saved: drop the draft so the row shows the server values, including later bulk saves.
+    setDrafts((prev) => {
+      const next = { ...prev };
+      delete next[keyFor(row)];
+      return next;
+    });
     toast.success(`Saved costs for ${row.sku}`);
     router.refresh();
   }
@@ -223,7 +227,14 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
     setBusy(false);
     setBulkErrors(errors);
     if (saved > 0) {
-      toast.success(`Saved inputs for ${saved} SKU(s)`);
+      const dated = [...rowsByAccount.values()].some((rows) => rows.some((r) => r.effectiveFrom));
+      toast.success(
+        `Saved inputs for ${saved} SKU(s).${
+          dated
+            ? " Rows with an effective date change today's cost only where no later price exists."
+            : ""
+        }`,
+      );
       router.refresh();
     }
     return errors.length === 0;

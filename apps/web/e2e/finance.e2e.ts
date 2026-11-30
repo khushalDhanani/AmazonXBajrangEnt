@@ -418,4 +418,63 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(table.getByRole("row").filter({ hasText: "PALAZZO-NV-M" })).toHaveCount(0);
     await expect(table.getByRole("row").filter({ hasText: "LEHENGA-PK-M" })).toHaveCount(1);
   });
+
+  test("SKU Costs row edits are not overwritten by stale values after a bulk save", async ({
+    page,
+  }) => {
+    await page.goto("/sku-costs");
+    const table = page.getByRole("region", { name: "SKU costs" });
+    // Only this test costs DUPATTA-YL-OS.
+    const sku = "DUPATTA-YL-OS";
+    const row = table.getByRole("row").filter({ hasText: sku });
+    const saveRow = () =>
+      Promise.all([
+        page.waitForResponse(
+          (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
+        ),
+        row.getByRole("button", { name: "Save" }).click(),
+      ]);
+    const applyBulk = () =>
+      Promise.all([
+        page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
+        page.getByRole("button", { name: "Apply to 1 selected" }).click(),
+      ]);
+
+    await row.getByLabel(`COGS for ${sku}`).fill("50");
+    await row.getByLabel(`Packing for ${sku}`).fill("5");
+    await saveRow();
+
+    // A bulk save changes packing; the row shows it instead of the value typed earlier.
+    await table.getByLabel(`Select ${sku}`).check();
+    await page.getByLabel("Packing (₹)", { exact: true }).fill("9");
+    await applyBulk();
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("9.00");
+
+    // An unsaved edit keeps the typed field, while untouched fields follow a bulk save.
+    await row.getByLabel(`COGS for ${sku}`).fill("60");
+    await table.getByLabel(`Select ${sku}`).check();
+    await page.getByLabel("Packing (₹)", { exact: true }).fill("8");
+    await applyBulk();
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("60");
+
+    // Saving the row keeps the bulk packing, not the value shown before the bulk save.
+    await saveRow();
+    await page.reload();
+    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("60.00");
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+
+    // A dated bulk save says today's cost changes only where no later price exists.
+    await table.getByLabel(`Select ${sku}`).check();
+    await page.getByLabel("Packing (₹)", { exact: true }).fill("7");
+    await page.getByLabel("Effective from", { exact: true }).fill("2026-11-01");
+    await applyBulk();
+    await expect(
+      page.getByText(
+        "Rows with an effective date change today's cost only where no later price exists.",
+        { exact: false },
+      ),
+    ).toBeVisible();
+    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+  });
 });
