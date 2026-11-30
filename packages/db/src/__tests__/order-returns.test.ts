@@ -90,8 +90,8 @@ describe("order returns and the displayed status", () => {
     return testDb;
   }
 
-  async function statusOf(db: TestDatabase["db"], amazonOrderId: string) {
-    const { rows } = await listOrders(db, { limit: 100, search: amazonOrderId });
+  async function statusOf(db: TestDatabase["db"], sellerAccountId: string, amazonOrderId: string) {
+    const { rows } = await listOrders(db, { sellerAccountId, limit: 100, search: amazonOrderId });
     return rows.find((r) => r.amazonOrderId === amazonOrderId)?.displayStatus;
   }
 
@@ -108,7 +108,7 @@ describe("order returns and the displayed status", () => {
         ["DELIVERED"],
       ),
     );
-    expect(await statusOf(db, "171-6455966-0873155")).toBe("DELIVERED");
+    expect(await statusOf(db, account.id, "171-6455966-0873155")).toBe("DELIVERED");
 
     await saveOrderReturns(db, account.id, [
       returned("171-6455966-0873155", "Memory Foam Pillow-p-1", 1, "Dbq5rTrMRRMA", {
@@ -117,16 +117,23 @@ describe("order returns and the displayed status", () => {
       }),
     ]);
 
-    expect(await statusOf(db, "171-6455966-0873155")).toBe("RETURNED");
+    expect(await statusOf(db, account.id, "171-6455966-0873155")).toBe("RETURNED");
     expect((await getOrderDetail(db, saved.orderId, account.id))?.displayStatus).toBe("RETURNED");
     const [storedOrder] = await db
       .select({ displayStatus: orders.displayStatus })
       .from(orders)
       .where(eq(orders.id, saved.orderId));
     expect(storedOrder?.displayStatus).toBe("RETURNED");
-    const filtered = await listOrders(db, { limit: 100, status: "RETURNED" });
+    const filtered = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      status: "RETURNED",
+    });
     expect(filtered.rows.map((r) => r.amazonOrderId)).toEqual(["171-6455966-0873155"]);
-    expect((await listOrders(db, { limit: 100, status: "DELIVERED" })).total).toBe(0);
+    expect(
+      (await listOrders(db, { sellerAccountId: account.id, limit: 100, status: "DELIVERED" }))
+        .total,
+    ).toBe(0);
   });
 
   it("upserts return events: re-runs do not duplicate, separate events add up", async () => {
@@ -155,12 +162,12 @@ describe("order returns and the displayed status", () => {
     await saveOrderReturns(db, account.id, [
       returned("408-0000000-0000002", "SKU-A", 2, "LPN-1", { fulfillmentType: "FBA" }),
     ]);
-    expect(await statusOf(db, "408-0000000-0000002")).toBe("PARTIALLY_RETURNED");
+    expect(await statusOf(db, account.id, "408-0000000-0000002")).toBe("PARTIALLY_RETURNED");
 
     await saveOrderReturns(db, account.id, [
       returned("408-0000000-0000002", "SKU-A", 1, "LPN-2", { fulfillmentType: "FBA" }),
     ]);
-    expect(await statusOf(db, "408-0000000-0000002")).toBe("RETURNED");
+    expect(await statusOf(db, account.id, "408-0000000-0000002")).toBe("RETURNED");
   });
 
   it("multi-item order: RETURNED only when every item is fully returned", async () => {
@@ -181,10 +188,10 @@ describe("order returns and the displayed status", () => {
     );
 
     await saveOrderReturns(db, account.id, [returned("408-0000000-0000003", "SKU-A", 1, "RMA-1")]);
-    expect(await statusOf(db, "408-0000000-0000003")).toBe("PARTIALLY_RETURNED");
+    expect(await statusOf(db, account.id, "408-0000000-0000003")).toBe("PARTIALLY_RETURNED");
 
     await saveOrderReturns(db, account.id, [returned("408-0000000-0000003", "SKU-B", 2, "RMA-2")]);
-    expect(await statusOf(db, "408-0000000-0000003")).toBe("RETURNED");
+    expect(await statusOf(db, account.id, "408-0000000-0000003")).toBe("RETURNED");
   });
 
   it("matches a return on ASIN when the SKU text differs", async () => {
@@ -198,7 +205,7 @@ describe("order returns and the displayed status", () => {
     await saveOrderReturns(db, account.id, [
       returned("408-0000000-0000004", "sku-a-renamed", 1, "RMA-1", { asin: "B0TEST0001" }),
     ]);
-    expect(await statusOf(db, "408-0000000-0000004")).toBe("RETURNED");
+    expect(await statusOf(db, account.id, "408-0000000-0000004")).toBe("RETURNED");
   });
 
   it("ReturnlessRefund rows are stored but never make an order returned", async () => {
@@ -212,7 +219,7 @@ describe("order returns and the displayed status", () => {
     await saveOrderReturns(db, account.id, [
       returned("408-0000000-0000005", "SKU-A", 1, "RMA-1", { resolution: "ReturnlessRefund" }),
     ]);
-    expect(await statusOf(db, "408-0000000-0000005")).toBe("DELIVERED");
+    expect(await statusOf(db, account.id, "408-0000000-0000005")).toBe("DELIVERED");
     const [stored] = await db.select({ n: count() }).from(orderReturns);
     expect(stored?.n).toBe(1);
   });
@@ -222,7 +229,7 @@ describe("order returns and the displayed status", () => {
     const account = await ensureSellerAccount(db, "Fixture store");
     await saveOrder(db, account.id, order("408-0000000-0000006", "AMAZON", [{ sku: "SKU-A" }]));
     await saveOrderReturns(db, account.id, [returned("408-0000000-0000006", "SKU-A", 5, "RMA-1")]);
-    expect(await statusOf(db, "408-0000000-0000006")).toBe("PARTIALLY_RETURNED");
+    expect(await statusOf(db, account.id, "408-0000000-0000006")).toBe("PARTIALLY_RETURNED");
   });
 
   it("without returns: MERCHANT all-delivered is DELIVERED; FBA or no tracking stays SHIPPED", async () => {
@@ -242,10 +249,10 @@ describe("order returns and the displayed status", () => {
     await saveOrder(db, account.id, order("408-0000000-0000009", "MERCHANT", line));
     await saveOrder(db, account.id, order("408-0000000-0000010", "AMAZON", line, ["DELIVERED"]));
 
-    expect(await statusOf(db, "408-0000000-0000007")).toBe("DELIVERED");
-    expect(await statusOf(db, "408-0000000-0000008")).toBe("SHIPPED");
-    expect(await statusOf(db, "408-0000000-0000009")).toBe("SHIPPED");
-    expect(await statusOf(db, "408-0000000-0000010")).toBe("SHIPPED");
+    expect(await statusOf(db, account.id, "408-0000000-0000007")).toBe("DELIVERED");
+    expect(await statusOf(db, account.id, "408-0000000-0000008")).toBe("SHIPPED");
+    expect(await statusOf(db, account.id, "408-0000000-0000009")).toBe("SHIPPED");
+    expect(await statusOf(db, account.id, "408-0000000-0000010")).toBe("SHIPPED");
   });
 
   it("never changes the stored Amazon status, and the detail lists only this order's returns", async () => {

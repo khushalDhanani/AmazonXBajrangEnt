@@ -456,4 +456,31 @@ describe("returns report ingestion (mocked reports, synthetic rows)", () => {
     );
     expect(held.reportTypes[0]?.outcome).toBe("skipped_lease_held");
   });
+
+  it("a backfill of an older range never moves the high-water mark backwards", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    await syncAccountReturnsReports(
+      deps(
+        fakeClient(() => done(tsv([mfnRow()]))),
+        { reportTypes: [MFN] },
+      ),
+      account.id,
+    );
+
+    const backfill = await syncAccountReturnsReports(
+      deps(
+        fakeClient(() => done(tsv([mfnRow()]))),
+        {
+          reportTypes: [MFN],
+          range: { from: new Date("2026-06-01T00:00:00Z"), to: new Date("2026-07-01T00:00:00Z") },
+        },
+      ),
+      account.id,
+    );
+    expect(backfill.reportTypes[0]?.outcome).toBe("ok");
+    expect((await readSyncCursor(testDb.db, account.id, reportStream(MFN)))?.toISOString()).toBe(
+      NOW.toISOString(),
+    );
+  });
 });

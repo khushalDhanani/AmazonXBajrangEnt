@@ -102,7 +102,7 @@ async function storeRows(
   if (reportType === RETURNS_REPORT_TYPES.MFN) {
     upserted += await upsertReturnsMfn(db, accountId, reportRunId, mfnRows);
   }
-  if ((FBA_RETURNS_REPORT_TYPES as readonly string[]).includes(reportType)) {
+  if (isFbaReport(reportType)) {
     upserted += await saveFbaReportRows(db, accountId, reportRunId, reportType, rows);
   }
   if (reportType === RETURNS_REPORT_TYPES.MFN || reportType === RETURNS_REPORT_TYPES.FBA) {
@@ -111,17 +111,13 @@ async function storeRows(
   return upserted;
 }
 
-// EXTENSION POINT (not built): Finances refund and return-fee events per order could be
-// joined to returns_mfn by order ID here, from the Finances API v2024-06-19 listTransactions
-// that apps/worker/src/sync/finances-sync.ts already stores (AGENTS.md: never the v0
-// listFinancialEvents operations). This version makes no Orders or Finances calls.
+function isFbaReport(reportType: string): boolean {
+  return (FBA_RETURNS_REPORT_TYPES as readonly string[]).includes(reportType);
+}
 
 /** Tab-delimited report types parsed into rows; the rest are stored as raw files only. */
 function isTabDelimited(reportType: string): boolean {
-  return (
-    reportType === RETURNS_REPORT_TYPES.MFN ||
-    (FBA_RETURNS_REPORT_TYPES as readonly string[]).includes(reportType)
-  );
+  return reportType === RETURNS_REPORT_TYPES.MFN || isFbaReport(reportType);
 }
 
 async function runReportType(
@@ -249,7 +245,9 @@ async function runReportType(
     }
 
     if (!dryRun && result.outcome === "ok") {
-      await markSyncSuccess(db, accountId, stream, end);
+      // A backfill of an older range must not move the high-water mark backwards.
+      const highWater = Math.max(end.getTime(), cursor?.getTime() ?? 0);
+      await markSyncSuccess(db, accountId, stream, new Date(highWater));
     } else if (!dryRun && result.outcome !== "aborted") {
       await markSyncFailure(db, accountId, stream, result.problems.join("; "));
     }

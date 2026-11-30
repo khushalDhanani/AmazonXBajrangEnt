@@ -88,9 +88,12 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
   };
 }
 
-/** Converts page state to a database query. `from`/`to` are whole days in Asia/Kolkata. */
-export function toOrderListQuery(state: OrdersPageState): OrderListQuery {
-  const base: OrderListQuery = {
+/**
+ * Converts page state to a database query. `from`/`to` are whole days in Asia/Kolkata. The caller
+ * adds the seller account ID from the session.
+ */
+export function toOrderListQuery(state: OrdersPageState): Omit<OrderListQuery, "sellerAccountId"> {
+  const base: Omit<OrderListQuery, "sellerAccountId"> = {
     createdFrom: state.from ? istDayStart(state.from) : undefined,
     createdBefore: state.to ? new Date(istDayStart(state.to).getTime() + DAY_MS) : undefined,
     marketplaceId: state.marketplace ?? undefined,

@@ -99,7 +99,7 @@ describe("order queries", () => {
     await saveOrder(db, account.id, WITH_TOTAL);
     await saveOrder(db, account.id, WITHOUT_TOTAL);
 
-    const list = await listOrders(db, { limit: 10 });
+    const list = await listOrders(db, { sellerAccountId: account.id, limit: 10 });
 
     expect(list.total).toBe(2);
     expect(list.rows.map((row) => row.amazonOrderId)).toEqual([
@@ -127,11 +127,13 @@ describe("order queries", () => {
     await saveOrder(db, account.id, WITH_TOTAL);
     await saveOrder(db, account.id, WITHOUT_TOTAL);
 
-    const list = await listOrders(db, { limit: 1 });
+    const list = await listOrders(db, { sellerAccountId: account.id, limit: 1 });
 
     expect(list.total).toBe(2);
     expect(list.rows).toHaveLength(1);
-    await expect(listOrders(db, { limit: 0 })).rejects.toThrow(/limit/);
+    await expect(listOrders(db, { sellerAccountId: account.id, limit: 0 })).rejects.toThrow(
+      /limit/,
+    );
   });
 
   it("returns an order with items, proceeds lines and packages, or null when unknown", async () => {
@@ -212,36 +214,64 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       .sort();
 
   it("filters by status, fulfillment channel and marketplace", async () => {
-    const { db } = await seeded();
+    const { db, account } = await seeded();
     // The filter uses the displayed status: merchant orders whose every package is DELIVERED
     // show as DELIVERED, not SHIPPED.
     const allDelivered = (o: Order) =>
       o.fulfillment?.fulfilledBy === "MERCHANT" &&
       (o.packages ?? []).length > 0 &&
       (o.packages ?? []).every((p) => p.packageStatus?.status === "DELIVERED");
-    const shipped = await listOrders(db, { limit: 100, status: "SHIPPED" });
+    const shipped = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      status: "SHIPPED",
+    });
     expect(shipped.rows.map((r) => r.amazonOrderId).sort()).toEqual(
       fixtureIds((o) => o.fulfillment?.fulfillmentStatus === "SHIPPED" && !allDelivered(o)),
     );
-    const delivered = await listOrders(db, { limit: 100, status: "DELIVERED" });
+    const delivered = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      status: "DELIVERED",
+    });
     expect(delivered.rows.map((r) => r.amazonOrderId).sort()).toEqual(fixtureIds(allDelivered));
     expect(shipped.total).toBe(shipped.rows.length);
 
-    const amazon = await listOrders(db, { limit: 100, fulfilledBy: "AMAZON" });
+    const amazon = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      fulfilledBy: "AMAZON",
+    });
     expect(amazon.rows.map((r) => r.amazonOrderId).sort()).toEqual(
       fixtureIds((o) => o.fulfillment?.fulfilledBy === "AMAZON"),
     );
 
-    expect((await listOrders(db, { limit: 100, marketplaceId: "A21TJRUUN4KGV" })).total).toBe(12);
-    expect((await listOrders(db, { limit: 100, marketplaceId: "OTHER" })).total).toBe(0);
-    expect(await listOrderMarketplaces(db)).toEqual(["A21TJRUUN4KGV"]);
+    expect(
+      (
+        await listOrders(db, {
+          sellerAccountId: account.id,
+          limit: 100,
+          marketplaceId: "A21TJRUUN4KGV",
+        })
+      ).total,
+    ).toBe(12);
+    expect(
+      (await listOrders(db, { sellerAccountId: account.id, limit: 100, marketplaceId: "OTHER" }))
+        .total,
+    ).toBe(0);
+    expect(await listOrderMarketplaces(db, account.id)).toEqual(["A21TJRUUN4KGV"]);
   });
 
   it("applies the created-time window as [createdFrom, createdBefore)", async () => {
-    const { db } = await seeded();
+    const { db, account } = await seeded();
     const from = new Date("2026-11-22T00:00:00.000Z");
     const before = new Date("2026-11-24T00:00:00.000Z");
-    const window = await listOrders(db, { limit: 100, createdFrom: from, createdBefore: before });
+    const window = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      createdFrom: from,
+      createdBefore: before,
+    });
     expect(window.rows.map((r) => r.amazonOrderId).sort()).toEqual(
       fixtureIds((o) => {
         const created = Date.parse(o.createdTime);
@@ -252,27 +282,49 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
   });
 
   it("searches order IDs, SKUs and ASINs case-insensitively and treats % and _ literally", async () => {
-    const { db } = await seeded();
-    const byOrderId = await listOrders(db, { limit: 100, search: "1000012" });
+    const { db, account } = await seeded();
+    const byOrderId = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      search: "1000012",
+    });
     expect(byOrderId.rows.map((r) => r.amazonOrderId)).toEqual(["408-1000012-1212121"]);
 
     const firstItem = ORDER_FIXTURES[0]?.orderItems[0]?.product;
-    const bySku = await listOrders(db, { limit: 100, search: firstItem?.sellerSku?.toLowerCase() });
+    const bySku = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      search: firstItem?.sellerSku?.toLowerCase(),
+    });
     expect(bySku.rows.map((r) => r.amazonOrderId)).toContain(ORDER_FIXTURES[0]?.orderId);
-    const byAsin = await listOrders(db, { limit: 100, search: firstItem?.asin });
+    const byAsin = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      search: firstItem?.asin,
+    });
     expect(byAsin.rows.map((r) => r.amazonOrderId)).toContain(ORDER_FIXTURES[0]?.orderId);
 
-    expect((await listOrders(db, { limit: 100, search: "%" })).total).toBe(0);
-    expect((await listOrders(db, { limit: 100, search: "408_" })).total).toBe(0);
+    expect(
+      (await listOrders(db, { sellerAccountId: account.id, limit: 100, search: "%" })).total,
+    ).toBe(0);
+    expect(
+      (await listOrders(db, { sellerAccountId: account.id, limit: 100, search: "408_" })).total,
+    ).toBe(0);
   });
 
   it("sorts by the chosen column with nulls last, and pages with limit and offset", async () => {
-    const { db } = await seeded();
-    const ascending = await listOrders(db, { limit: 100, sort: "amazonOrderId", direction: "asc" });
+    const { db, account } = await seeded();
+    const ascending = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      sort: "amazonOrderId",
+      direction: "asc",
+    });
     const ids = ascending.rows.map((r) => r.amazonOrderId);
     expect(ids).toEqual([...ids].sort());
 
     const byUpdated = await listOrders(db, {
+      sellerAccountId: account.id,
       limit: 100,
       sort: "lastUpdatedTime",
       direction: "desc",
@@ -281,12 +333,14 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     expect(updated).toEqual([...updated].sort((a, b) => b - a));
 
     const pageOne = await listOrders(db, {
+      sellerAccountId: account.id,
       limit: 5,
       offset: 0,
       sort: "amazonOrderId",
       direction: "asc",
     });
     const pageThree = await listOrders(db, {
+      sellerAccountId: account.id,
       limit: 5,
       offset: 10,
       sort: "amazonOrderId",
@@ -295,12 +349,14 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     expect(pageOne.rows.map((r) => r.amazonOrderId)).toEqual(ids.slice(0, 5));
     expect(pageThree.rows.map((r) => r.amazonOrderId)).toEqual(ids.slice(10));
     expect(pageThree.total).toBe(12);
-    await expect(listOrders(db, { limit: 5, offset: -1 })).rejects.toThrow(/offset/);
+    await expect(
+      listOrders(db, { sellerAccountId: account.id, limit: 5, offset: -1 }),
+    ).rejects.toThrow(/offset/);
   });
 
   it("returns units, programs and tracking numbers per order", async () => {
-    const { db } = await seeded();
-    const { rows } = await listOrders(db, { limit: 100 });
+    const { db, account } = await seeded();
+    const { rows } = await listOrders(db, { sellerAccountId: account.id, limit: 100 });
     for (const fixture of ORDER_FIXTURES) {
       const row = rows.find((r) => r.amazonOrderId === fixture.orderId);
       const units = fixture.orderItems.reduce((sum, item) => sum + (item.quantityOrdered ?? 0), 0);
@@ -317,7 +373,11 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     const { db, account } = await seeded();
     const fixture = ORDER_FIXTURES[1];
     if (!fixture) throw new Error("missing fixture");
-    const { rows } = await listOrders(db, { limit: 100, search: fixture.orderId });
+    const { rows } = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 100,
+      search: fixture.orderId,
+    });
     const orderId = rows[0]?.id ?? "";
 
     expect((await getOrderDetail(db, orderId, account.id))?.rawPayloadFetchedAt).toBeNull();
@@ -461,12 +521,16 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       .from(orders)
       .where(eq(orders.id, first.orderId));
     expect(row2?.displayStatus).toBe("DELIVERED");
-    expect((await listOrders(db, { limit: 10, status: "DELIVERED" })).total).toBe(1);
-    expect((await listOrders(db, { limit: 10, status: "SHIPPED" })).total).toBe(0);
+    expect(
+      (await listOrders(db, { sellerAccountId: account.id, limit: 10, status: "DELIVERED" })).total,
+    ).toBe(1);
+    expect(
+      (await listOrders(db, { sellerAccountId: account.id, limit: 10, status: "SHIPPED" })).total,
+    ).toBe(0);
   });
 
   it("supports forward and backward keyset pagination across nullable and non-null sorts", async () => {
-    const { db } = await seeded();
+    const { db, account } = await seeded();
 
     for (const [sort, direction] of [
       ["amazonOrderId", "asc"],
@@ -474,14 +538,20 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       ["grandTotal", "desc"],
       ["grandTotal", "asc"],
     ] as const) {
-      const full = await listOrders(db, { limit: 100, sort, direction });
+      const full = await listOrders(db, {
+        sellerAccountId: account.id,
+        limit: 100,
+        sort,
+        direction,
+      });
       const expectedIds = full.rows.map((r) => r.amazonOrderId);
 
       // Walk forward in pages of 5 using `after` cursors.
-      const p1 = await listOrders(db, { limit: 5, sort, direction });
+      const p1 = await listOrders(db, { sellerAccountId: account.id, limit: 5, sort, direction });
       expect(p1.prevCursor).toBeNull();
       expect(p1.nextCursor).not.toBeNull();
       const p2 = await listOrders(db, {
+        sellerAccountId: account.id,
         limit: 5,
         sort,
         direction,
@@ -490,6 +560,7 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       expect(p2.prevCursor).not.toBeNull();
       expect(p2.nextCursor).not.toBeNull();
       const p3 = await listOrders(db, {
+        sellerAccountId: account.id,
         limit: 5,
         sort,
         direction,
@@ -503,6 +574,7 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
 
       // Walk backwards from p3 -> p2 -> p1 using `before` cursors.
       const backTo2 = await listOrders(db, {
+        sellerAccountId: account.id,
         limit: 5,
         sort,
         direction,
@@ -513,6 +585,7 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       expect(backTo2.nextCursor).not.toBeNull();
 
       const backTo1 = await listOrders(db, {
+        sellerAccountId: account.id,
         limit: 5,
         sort,
         direction,
@@ -522,20 +595,27 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       expect(backTo1.prevCursor).toBeNull();
     }
 
-    const first = await listOrders(db, { limit: 5, sort: "createdTime", direction: "desc" });
+    const first = await listOrders(db, {
+      sellerAccountId: account.id,
+      limit: 5,
+      sort: "createdTime",
+      direction: "desc",
+    });
     await expect(
       listOrders(db, {
+        sellerAccountId: account.id,
         limit: 5,
         sort: "amazonOrderId",
         direction: "asc",
         after: first.nextCursor ?? undefined,
       }),
     ).rejects.toBeInstanceOf(InvalidOrderCursorError);
-    await expect(listOrders(db, { limit: 5, after: "not-a-valid-cursor" })).rejects.toBeInstanceOf(
-      InvalidOrderCursorError,
-    );
+    await expect(
+      listOrders(db, { sellerAccountId: account.id, limit: 5, after: "not-a-valid-cursor" }),
+    ).rejects.toBeInstanceOf(InvalidOrderCursorError);
     await expect(
       listOrders(db, {
+        sellerAccountId: account.id,
         limit: 5,
         after: first.nextCursor ?? undefined,
         before: first.nextCursor ?? undefined,

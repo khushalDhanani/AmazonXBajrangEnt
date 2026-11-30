@@ -2,6 +2,20 @@
 
 Monorepo for the Amazon India seller dashboard (orders, shipping, fees, GST).
 
+## Blueprint
+
+System boundaries. Each package has its own contract README (interface, invariants, side effects).
+
+- [`apps/web`](./apps/web/README.md): Next.js dashboard; reads synced data from PostgreSQL only, never calls SP-API.
+- [`apps/worker`](./apps/worker/README.md): background sync of orders, finances, listings and returns reports into PostgreSQL.
+- [`packages/spapi`](./packages/spapi/README.md): the only code that calls Amazon SP-API; `SPAPI_MODE` defaults to `mock`.
+- [`packages/db`](./packages/db/README.md): schema, migrations and repository helpers; imports only `shared`.
+- [`packages/shared`](./packages/shared/README.md): shared Orders types and IST day helpers; imports no workspace package.
+
+Global invariants: UI never calls SP-API while serving a page; rate limits are shared per seller account through Redis; money is integer minor units, missing is `null`, never zero; schema changes only through generated migrations.
+
+Shared resources: PostgreSQL (port 5433), Redis (port 6379), Amazon SP-API (EU endpoint, worker only).
+
 ## Prerequisites
 
 - **Node.js** >= 20 (LTS)

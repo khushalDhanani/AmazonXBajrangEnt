@@ -20,15 +20,17 @@ import { mapReturnRow } from "./sync/returns-sync.js";
 
 const SOURCES = Object.values(RETURNS_REPORT_TYPES).map((type) => `returns_report_${type}`);
 
+/** Displayed status per synced order, keyed by "<seller account ID> <order ID>". */
 async function displayStatuses(
   db: Database,
-  orderIds: string[],
+  keys: Iterable<string>,
 ): Promise<Map<string, string | null>> {
   const statuses = new Map<string, string | null>();
-  for (const orderId of orderIds) {
-    const { rows } = await listOrders(db, { limit: 5, search: orderId });
+  for (const key of keys) {
+    const [sellerAccountId = "", orderId = ""] = key.split(" ");
+    const { rows } = await listOrders(db, { sellerAccountId, limit: 5, search: orderId });
     const row = rows.find((r) => r.amazonOrderId === orderId);
-    if (row) statuses.set(orderId, row.displayStatus);
+    if (row) statuses.set(key, row.displayStatus);
   }
   return statuses;
 }
@@ -54,12 +56,18 @@ async function main(): Promise<void> {
       bySeller.set(row.sellerAccountId, [...(bySeller.get(row.sellerAccountId) ?? []), mapped]);
     }
     const mappedCount = [...bySeller.values()].reduce((sum, list) => sum + list.length, 0);
-    const orderIds = [...new Set([...bySeller.values()].flat().map((r) => r.amazonOrderId))].sort();
-    const before = await displayStatuses(db, orderIds);
+    const orderKeys = [
+      ...new Set(
+        [...bySeller].flatMap(([sellerAccountId, inputs]) =>
+          inputs.map((r) => `${sellerAccountId} ${r.amazonOrderId}`),
+        ),
+      ),
+    ].sort();
+    const before = await displayStatuses(db, orderKeys);
 
     console.log(
       `${apply ? "APPLY" : "DRY RUN"}: ${stored.length} stored report row(s), ` +
-        `${mappedCount} mappable, ${skipped} skipped; ${orderIds.length} order(s) referenced, ` +
+        `${mappedCount} mappable, ${skipped} skipped; ${orderKeys.length} order(s) referenced, ` +
         `${before.size} of them synced.`,
     );
 
@@ -73,11 +81,11 @@ async function main(): Promise<void> {
     }
     const after = await displayStatuses(db, [...before.keys()]);
     let changed = 0;
-    for (const [orderId, previous] of before) {
-      const next = after.get(orderId) ?? null;
+    for (const [key, previous] of before) {
+      const next = after.get(key) ?? null;
       if (previous !== next) {
         changed += 1;
-        console.log(`  ${orderId}: ${previous ?? "-"} -> ${next ?? "-"}`);
+        console.log(`  ${key.split(" ")[1]}: ${previous ?? "-"} -> ${next ?? "-"}`);
       }
     }
     console.log(
@@ -90,7 +98,7 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   console.error(
-    `returns:backfill failed: ${error instanceof Error ? error.message : String(error)}`,
+    `returns:reparse failed: ${error instanceof Error ? error.message : String(error)}`,
   );
   process.exit(1);
 });

@@ -79,7 +79,8 @@ export type OrderSortField = (typeof ORDER_SORT_FIELDS)[number];
 export type SortDirection = "asc" | "desc";
 
 export interface OrderListQuery {
-  sellerAccountId?: string;
+  /** Required so a query can never return another seller account's orders. */
+  sellerAccountId: string;
   /** Inclusive lower bound on createdTime. */
   createdFrom?: Date;
   /** Exclusive upper bound on createdTime. */
@@ -264,7 +265,7 @@ function escapeLikePattern(value: string): string {
 
 function buildOrderFilters(query: OrderListQuery): SQL | undefined {
   const conditions: SQL[] = [];
-  if (query.sellerAccountId) conditions.push(eq(orders.sellerAccountId, query.sellerAccountId));
+  conditions.push(eq(orders.sellerAccountId, query.sellerAccountId));
   if (query.createdFrom) conditions.push(gte(orders.createdTime, query.createdFrom));
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
@@ -390,11 +391,9 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
 /** Distinct marketplace IDs present in synced orders, for the marketplace filter. */
 export async function listOrderMarketplaces(
   db: Database,
-  sellerAccountId?: string,
+  sellerAccountId: string,
 ): Promise<string[]> {
-  const where = sellerAccountId
-    ? and(eq(orders.sellerAccountId, sellerAccountId), isNotNull(orders.marketplaceId))
-    : isNotNull(orders.marketplaceId);
+  const where = and(eq(orders.sellerAccountId, sellerAccountId), isNotNull(orders.marketplaceId));
   const rows = await db
     .selectDistinct({ marketplaceId: orders.marketplaceId })
     .from(orders)
