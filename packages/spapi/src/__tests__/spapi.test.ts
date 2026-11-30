@@ -4,6 +4,7 @@ import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared
 import { describe, expect, it, vi } from "vitest";
 import {
   createSpApiClient,
+  decodeReportBytes,
   createSpApiLogger,
   loadSpApiConfig,
   LwaTokenClient,
@@ -1402,6 +1403,74 @@ describe("Reports API v2021-06-30 (mocked fetch, synthetic report rows)", () => 
     expect(await client.fetchReportRows(request)).toHaveLength(1);
     expect(sleeps).toContain(3000);
     expect(calls.filter((c) => c.url.pathname === "/reports/2021-06-30/reports")).toHaveLength(2);
+  });
+
+  it("downloadReport returns DONE with the bytes as downloaded, after reporting the reportId", async () => {
+    const gz = gzipSync(Buffer.from(FBA_TSV, "utf8"));
+    const { client, sleeps } = reportsApi(["IN_QUEUE", "IN_PROGRESS", "DONE"], gz, {
+      "content-type": "text/plain; charset=UTF-8",
+    });
+    const created: string[] = [];
+    const result = await client.downloadReport(request, {
+      onCreated: (reportId) => {
+        created.push(reportId);
+      },
+    });
+    expect(created).toEqual(["R1"]);
+    expect(result).toMatchObject({
+      outcome: "DONE",
+      reportId: "R1",
+      documentId: "D1",
+      compression: "GZIP",
+      charset: "utf-8",
+    });
+    if (result.outcome !== "DONE") throw new Error("expected DONE");
+    expect(Buffer.from(result.bytes).equals(gz)).toBe(true);
+    expect(result.text).toBe(FBA_TSV);
+    // Default backoff: about 5 s, then about 10 s (jitter keeps each between half and full).
+    expect(sleeps).toHaveLength(2);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(2500);
+    expect(sleeps[0]).toBeLessThanOrEqual(5000);
+    expect(sleeps[1]).toBeGreaterThanOrEqual(5000);
+    expect(sleeps[1]).toBeLessThanOrEqual(10000);
+  });
+
+  it("downloadReport returns CANCELLED, FATAL, unknown statuses and timeouts without throwing", async () => {
+    for (const status of ["CANCELLED", "FATAL", "SOMETHING_NEW"]) {
+      const { client, calls } = reportsApi([status], new Uint8Array());
+      expect(await client.downloadReport(request)).toEqual({
+        outcome: "TERMINAL",
+        reportId: "R1",
+        status,
+      });
+      expect(calls.some((c) => c.url.href === DOCUMENT_URL)).toBe(false);
+    }
+    const { client } = reportsApi(["IN_QUEUE", "IN_PROGRESS", "IN_QUEUE"], new Uint8Array());
+    expect(await client.downloadReport(request, { maxPolls: 2, pollDelayMs: () => 1 })).toEqual({
+      outcome: "TIMED_OUT",
+      reportId: "R1",
+      status: "IN_PROGRESS",
+    });
+  });
+
+  it("decodeReportBytes tries strict UTF-8, then windows-1252, unless a charset is given", () => {
+    const utf8 = Buffer.from("order-id\tamount\n408-1\t\u20b9 499 caf\u00e9\n", "utf8");
+    expect(decodeReportBytes(utf8, undefined, null)).toEqual({
+      text: "order-id\tamount\n408-1\t\u20b9 499 caf\u00e9\n",
+      charset: "utf-8",
+    });
+    // 0xE9 alone is invalid UTF-8; windows-1252 reads it as "é" (and 0x80 as "€").
+    const cp1252 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80]);
+    expect(decodeReportBytes(cp1252, undefined, null)).toEqual({
+      text: "caf\u00e9 \u20ac",
+      charset: "windows-1252",
+    });
+    expect(decodeReportBytes(gzipSync(cp1252), "GZIP", null).text).toBe("caf\u00e9 \u20ac");
+    // A configured charset wins over both the Content-Type and detection.
+    const latin1 = Buffer.from("caf\u00e9", "latin1");
+    expect(decodeReportBytes(latin1, undefined, "text/plain; charset=UTF-8", "ISO-8859-1")).toEqual(
+      { text: "caf\u00e9", charset: "iso-8859-1" },
+    );
   });
 
   it("mock mode returns no rows and makes no request", async () => {
