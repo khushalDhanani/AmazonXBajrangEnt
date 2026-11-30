@@ -179,10 +179,9 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     const items = main.getByRole("region", { name: "Items and costs" });
     // Only this test costs KURTI-GR-S (qty 1, bought 2026-11-22).
     const sku = "KURTI-GR-S";
-    const save = async (cogs: string, effectiveFrom?: string) => {
+    const save = async (cogs: string) => {
       await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
       await items.getByLabel(`COGS for ${sku}`).fill(cogs);
-      if (effectiveFrom) await items.getByLabel(`Effective from for ${sku}`).fill(effectiveFrom);
       await Promise.all([
         page.waitForResponse(
           (res) =>
@@ -199,10 +198,36 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await save("100");
     await expect(profit).toContainText("-₹100.00");
     // Backdated before the order: it becomes the version in force on the purchase date.
-    await save("40", "2026-11-01");
+    await items.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+    await items.getByLabel(`COGS for ${sku}`).fill("40");
+    await items.getByLabel(`Effective from for ${sku}`).fill("2026-11-01");
+    const [request] = await Promise.all([
+      page.waitForRequest((req) => req.url().endsWith("/api/sku-costs") && req.method() === "POST"),
+      items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+    ]);
+    // The form always sends all four cost fields, so the saved version is exactly what was sent.
+    expect(Object.keys(request.postDataJSON() as object)).toEqual(
+      expect.arrayContaining(["cogs", "packaging", "gstRate", "gstMode", "effectiveFrom"]),
+    );
+    const toast = page.getByText(/^Saved from 1 Nov 2026/);
+    await expect(toast).toContainText("COGS ₹40.00");
+    await expect(toast).toContainText("Today's cost is unchanged: COGS ₹100.00");
+    // The form goes back to today's cost with the date cleared.
+    await expect(items.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");
+    await expect(items.getByLabel(`Effective from for ${sku}`)).toHaveValue("");
     await expect(profit).toContainText("-₹40.00");
     await expect(profit).not.toContainText("-₹100.00");
-    // The current cost is still today's price.
+
+    // Saving again without a date keeps today's cost, not the backdated value.
+    await Promise.all([
+      page.waitForResponse(
+        (res) =>
+          res.url().endsWith("/api/sku-costs") &&
+          res.request().method() === "POST" &&
+          res.status() === 200,
+      ),
+      items.getByRole("button", { name: `Save costs for ${sku}` }).click(),
+    ]);
     await page.goto("/sku-costs");
     const row = page.getByRole("row").filter({ hasText: sku });
     await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");

@@ -61,6 +61,14 @@ const selectClass =
 /** Shown when fetch rejects (offline, server down) so the form never stays on "Saving…". */
 export const NETWORK_ERROR = "Could not reach the server. Check your connection and try again.";
 
+/** Today's cost for a SKU as the save API returns it (paise as strings). */
+export interface SavedSkuCost {
+  cogsMinor: string | null;
+  packagingMinor: string | null;
+  gstRateBp: number | null;
+  gstMode: GstModeInput | null;
+}
+
 export async function postSkuCost(payload: {
   sellerAccountId?: string;
   sku: string;
@@ -70,7 +78,7 @@ export async function postSkuCost(payload: {
   gstMode?: GstModeInput | null;
   /** YYYY-MM-DD; absent = from now. */
   effectiveFrom?: string;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
+}): Promise<{ ok: true; current: SavedSkuCost } | { ok: false; error: string }> {
   let response: Response;
   try {
     response = await fetch("/api/sku-costs", {
@@ -81,11 +89,20 @@ export async function postSkuCost(payload: {
   } catch {
     return { ok: false, error: NETWORK_ERROR };
   }
-  const data = (await response.json().catch(() => null)) as { error?: string } | null;
+  const data = (await response.json().catch(() => null)) as
+    ({ error?: string } & Partial<SavedSkuCost>) | null;
   if (!response.ok) {
     return { ok: false, error: data?.error ?? `Request failed (${response.status})` };
   }
-  return { ok: true };
+  return {
+    ok: true,
+    current: {
+      cogsMinor: data?.cogsMinor ?? null,
+      packagingMinor: data?.packagingMinor ?? null,
+      gstRateBp: data?.gstRateBp ?? null,
+      gstMode: data?.gstMode ?? null,
+    },
+  };
 }
 
 async function postBulk(

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { postSkuCost } from "@/components/sku-costs-table";
+import { postSkuCost, type SavedSkuCost } from "@/components/sku-costs-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -13,7 +13,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
+import { formatDateTime, formatINR } from "@/lib/format";
+import {
+  formatGstRateInput,
+  formatPaiseInput,
+  parseGstRateInput,
+  parseInrInput,
+} from "@/lib/inr-input";
 import { parseEffectiveDate } from "@/lib/sku-cost-csv";
 
 type GstModeInput = "inclusive" | "exclusive";
@@ -23,6 +29,34 @@ export interface ItemCostFormValues {
   packingInput: string;
   gstRateInput: string;
   gstMode: GstModeInput | null;
+}
+
+function describeCost(cost: SavedSkuCost): string {
+  const money = (minor: string | null) => (minor === null ? "Not set" : formatINR(minor));
+  const gst =
+    cost.gstRateBp === null || cost.gstMode === null
+      ? "Not set"
+      : `${formatGstRateInput(cost.gstRateBp)}% ${cost.gstMode}`;
+  return `COGS ${money(cost.cogsMinor)}, packing ${money(cost.packagingMinor)}, GST ${gst}`;
+}
+
+/**
+ * The toast after a dated save. Today's cost "is now" the saved values when the API returned
+ * exactly what was sent; otherwise a later version is in force and today's cost is unchanged.
+ */
+export function backdatedSaveMessage(
+  effectiveFrom: Date,
+  sent: SavedSkuCost,
+  current: SavedSkuCost,
+): string {
+  const same =
+    sent.cogsMinor === current.cogsMinor &&
+    sent.packagingMinor === current.packagingMinor &&
+    sent.gstRateBp === current.gstRateBp &&
+    sent.gstMode === current.gstMode;
+  return `Saved from ${formatDateTime(effectiveFrom.toISOString())}: ${describeCost(sent)}. Today's cost ${
+    same ? "is now" : "is unchanged"
+  }: ${describeCost(current)}.`;
 }
 
 interface Draft {
@@ -95,8 +129,36 @@ export function ItemCostForm({
       toast.error(result.error);
       return;
     }
-    setDraft((d) => ({ ...d, saving: false }));
-    toast.success(`Saved costs for ${sku}`);
+    if (date?.ok && cogs.ok && packing.ok && gst.ok) {
+      const { current } = result;
+      // The form shows today's cost; a backdated version is reported in the toast instead.
+      setDraft((d) => ({
+        ...d,
+        cogs: formatPaiseInput(current.cogsMinor === null ? null : BigInt(current.cogsMinor)),
+        packing: formatPaiseInput(
+          current.packagingMinor === null ? null : BigInt(current.packagingMinor),
+        ),
+        gstRate: formatGstRateInput(current.gstRateBp),
+        gstMode: current.gstMode,
+        effectiveFrom: "",
+        saving: false,
+      }));
+      toast.success(
+        backdatedSaveMessage(
+          date.date,
+          {
+            cogsMinor: cogs.minor?.toString() ?? null,
+            packagingMinor: packing.minor?.toString() ?? null,
+            gstRateBp: gst.bp,
+            gstMode: draft.gstMode,
+          },
+          current,
+        ),
+      );
+    } else {
+      setDraft((d) => ({ ...d, saving: false }));
+      toast.success(`Saved costs for ${sku}`);
+    }
     router.refresh();
   }
 

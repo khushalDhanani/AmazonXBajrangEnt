@@ -30,4 +30,31 @@ describe("postSkuCost", () => {
       error: "SKU must be between 1 and 128 characters",
     });
   });
+
+  it("returns today's cost from a successful save", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json({
+          ok: true,
+          sku: "SYNTHETIC-SKU",
+          cogsMinor: "25000",
+          packagingMinor: null,
+          gstRateBp: 1800,
+          gstMode: "exclusive",
+        }),
+      ),
+    );
+    await expect(
+      postSkuCost({
+        sku: "SYNTHETIC-SKU",
+        cogs: "100",
+        packaging: null,
+        effectiveFrom: "2026-05-01",
+      }),
+    ).resolves.toEqual({
+      ok: true,
+      current: { cogsMinor: "25000", packagingMinor: null, gstRateBp: 1800, gstMode: "exclusive" },
+    });
+  });
 });
