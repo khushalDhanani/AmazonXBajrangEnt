@@ -697,12 +697,19 @@ export const returnsMfn = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (t) => [
+    // Being replaced by returns_mfn_seller_item_request_rma_uidx; dropped in a later migration once
+    // the running worker no longer upserts on it.
     unique("returns_mfn_seller_item_request_uidx").on(
       t.sellerAccountId,
       t.orderId,
       t.orderItemId,
       t.returnRequestDate,
     ),
+    // RMA ID in the key: two returns of one item on the same day are both kept. NULLS NOT DISTINCT
+    // so rows without an RMA ID still merge into one.
+    unique("returns_mfn_seller_item_request_rma_uidx")
+      .on(t.sellerAccountId, t.orderId, t.orderItemId, t.returnRequestDate, t.amazonRmaId)
+      .nullsNotDistinct(),
     index("returns_mfn_seller_order_idx").on(t.sellerAccountId, t.orderId),
   ],
 );
