@@ -142,9 +142,11 @@ const balancesPageSchema = z
   .passthrough();
 
 /**
- * listBalances page. The docs show `balances` at the top level, but listSummary's docs did too while
- * the live India response wraps it in `payload`; listBalances is unverified live, so both shapes are
- * accepted. A page without a `balances` array is rejected rather than read as "no balances".
+ * listBalances page. The balances inside are verified against the live India response (1 Dec
+ * 2026). The wrapper is not, because only the parsed list is stored: the docs show `balances` at the
+ * top level, but listSummary's docs did too while its live India response wraps it in `payload`, so
+ * both shapes are accepted. A page without a `balances` array is rejected rather than read as "no
+ * balances".
  */
 export const listBalancesResponseSchema = z.union([
   z

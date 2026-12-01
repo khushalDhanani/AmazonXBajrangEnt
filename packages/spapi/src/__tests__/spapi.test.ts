@@ -1765,8 +1765,15 @@ describe("Finances API v2024-06-19 listBalances (mocked fetch, synthetic balance
     const { fetchFn } = balancesFetch(() => jsonResponse({ payload: FINANCE_BALANCES_FIXTURE }));
     const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
     const balances = await client.listBalances();
-    expect(balances.map((b) => [b.balanceType, b.amount?.currencyAmount])).toEqual([
-      ["TOTAL", 1250.75],
+    expect(
+      balances.map((b) => [
+        b.partnerMetadata?.accountType,
+        b.balanceType,
+        b.amount?.currencyAmount,
+      ]),
+    ).toEqual([
+      ["COD_FEES", "TOTAL", 300],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL", 1250.75],
     ]);
   });
 

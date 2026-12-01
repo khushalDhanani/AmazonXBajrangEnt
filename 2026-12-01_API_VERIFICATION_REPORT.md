@@ -19,7 +19,7 @@ Sources:
    - Each fee's `Tax` line is input credit.
    - Net GST payable = output tax + fee tax − purchase GST.
    - Purchase GST when costs include GST: `(COGS + packing) × rate / (1 + rate)`.
-3. `listBalances` (Finances v2024-06-19) has never run against real Amazon. Unknown: India availability, which response shape India returns (the parser accepts both), the nesting of sub-balances (the test fixture's nesting is invented) and the `accountType` values.
+3. `listBalances` (Finances v2024-06-19): verified live on 2026-12-01 (HTTP 200 in the India store, 10 balances saved). Proven: one `TOTAL` per account type (`COD_FEES`, `ELECTRONIC_TRANSACTIONS`) with `AVAILABLE` and `RESERVED` under it, and `DEFERRED` and `ACCOUNT_LEVEL_RESERVE` under `RESERVED`; the amounts add up that way; only the `TOTAL` carries `partnerMetadata`, `asOfDate` and `lastUpdatedTime`; `lastUpdatedTime` has an offset (for example `+05:30`). Still unverified: the top-level wrapper (`balances` or `payload.balances`), because the worker stores only the parsed list; the parser keeps accepting both.
 4. FBA (Amazon-fulfilled) paths. No FBA orders or FBA returns exist in the synced data. The FBA returns report columns are documented (see below), but the `return-date` format is undocumented, and using `license-plate-number` as the return event ID is our own choice.
 
 ## Proven by real India data, not by the docs
@@ -60,4 +60,4 @@ Sources:
 
 - Item 1: done (table dropped).
 - Item 2: have the GST and TCS profit rules confirmed by a CA.
-- Item 3: verify `listBalances` on the first live sync (the Balances job on Sync health shows an error if Amazon refuses it).
+- Item 3: done, except the top-level wrapper (kept as both shapes by decision).

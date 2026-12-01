@@ -330,7 +330,7 @@ export const finBalances = pgTable(
     depth: integer("depth").notNull(),
     amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
     currency: char("currency", { length: 3 }).notNull(),
-    // Kept as Amazon sends it: the docs give it in marketplace local time without a stated offset.
+    // Kept as Amazon sends it: the docs state no offset; the live India value has one ("+05:30").
     lastUpdatedTime: text("last_updated_time"),
     fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
   },

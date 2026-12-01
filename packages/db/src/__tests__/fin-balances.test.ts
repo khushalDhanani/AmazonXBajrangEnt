@@ -42,7 +42,7 @@ describe("financial balances", () => {
     const other = await ensureSellerAccount(db, "Other store");
 
     expect(await getLatestFinancialBalances(db, account.id)).toEqual([]);
-    expect(await saveFinancialBalances(db, account.id, day("2026-11-30", fixture()))).toBe(5);
+    expect(await saveFinancialBalances(db, account.id, day("2026-11-30", fixture()))).toBe(10);
     await saveFinancialBalances(db, other.id, day("2026-12-02", fixture()));
 
     // Same day again with a changed amount: the day is replaced, not duplicated.
@@ -54,17 +54,23 @@ describe("financial balances", () => {
     await saveFinancialBalances(db, account.id, day("2026-12-01", changed));
 
     const latest = await getLatestFinancialBalances(db, account.id);
-    expect(latest.map((b) => [b.snapshotDate, b.path, b.depth, b.amountMinor])).toEqual([
-      ["2026-12-01", "TOTAL", 0, 10n],
-      ["2026-12-01", "TOTAL/AVAILABLE", 1, 100050n],
-      ["2026-12-01", "TOTAL/RESERVED", 1, 25025n],
-      ["2026-12-01", "TOTAL/RESERVED/ACCOUNT_LEVEL_RESERVE", 2, 5000n],
-      ["2026-12-01", "TOTAL/RESERVED/DEFERRED", 2, 20025n],
+    // Sub-balances carry no partnerMetadata (live shape): they are filed under their TOTAL's type.
+    expect(latest.map((b) => [b.accountType, b.path, b.depth, b.amountMinor])).toEqual([
+      ["COD_FEES", "TOTAL", 0, 10n],
+      ["COD_FEES", "TOTAL/AVAILABLE", 1, 25000n],
+      ["COD_FEES", "TOTAL/RESERVED", 1, 5000n],
+      ["COD_FEES", "TOTAL/RESERVED/ACCOUNT_LEVEL_RESERVE", 2, 0n],
+      ["COD_FEES", "TOTAL/RESERVED/DEFERRED", 2, 5000n],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL", 0, 125075n],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL/AVAILABLE", 1, 100050n],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL/RESERVED", 1, 25025n],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL/RESERVED/ACCOUNT_LEVEL_RESERVE", 2, 5000n],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL/RESERVED/DEFERRED", 2, 20025n],
     ]);
+    expect(latest.every((b) => b.snapshotDate === "2026-12-01")).toBe(true);
     expect(latest[0]).toMatchObject({
-      accountType: "Standard Orders",
       currency: "INR",
-      lastUpdatedTime: "2026-12-01T09:30:00",
+      lastUpdatedTime: "2026-12-01T09:30:00.000+05:30",
     });
   });
 
@@ -100,6 +106,6 @@ describe("financial balances", () => {
         saveFinancialBalances(db, account.id, day("2026-12-01", [...balances])),
       ).rejects.toThrow(message);
     }
-    expect(await getLatestFinancialBalances(db, account.id)).toHaveLength(5);
+    expect(await getLatestFinancialBalances(db, account.id)).toHaveLength(10);
   });
 });
