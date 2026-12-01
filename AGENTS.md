@@ -377,6 +377,15 @@ For changes to `packages/shared` or code used by multiple apps:
 - Do not implement unverified tax calculations.
 - Ask before hardcoding unconfirmed tax fields or tax logic.
 
+## Confirmed tax rules
+
+The owner confirmed these profit rules on 2026-12-01. They are implemented in `computeOrderProfit` (`packages/db/src/finance-summary.ts`), with worked examples in `2026-12-01_API_VERIFICATION_REPORT.md`. Ask before changing them.
+
+- R1: TCS that Amazon withholds is claimable against GST, so it is added back to profit, not counted as a cost.
+- R2: The GST on each Amazon fee (the fee's `Tax` line) is input tax credit. It lowers GST payable and is not a cost.
+- R3: GST paid on purchases (COGS + packing) is input tax credit. Net GST payable = output GST on the sale + fee GST (negative) − purchase GST.
+- R4: For a GST-inclusive cost, the included GST is `(COGS + packing) × rate / (1 + rate)`, rounded half up to the paisa.
+
 # Timestamp Policy
 
 - Timestamps are ISO 8601 UTC.
