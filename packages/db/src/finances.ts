@@ -271,7 +271,8 @@ function col(table: string, column: string) {
  * Lists Amazon order IDs for a seller account that should be synced via Finances listTransactions:
  * - non-cancelled orders with no rows in `fin_transactions` yet,
  * - any order updated at or after `lookbackSince` (captures 48h posting lag and DEFERRED->RELEASED),
- * - any order with a return recorded/updated at or after `lookbackSince` (captures refunds).
+ * - any order with a return recorded/updated at or after `lookbackSince` (captures refunds),
+ * - any order with a transaction still `DEFERRED`, however old, so a late release is never missed.
  */
 export async function listOrderIdsForFinanceSync(
   db: Database,
@@ -307,6 +308,12 @@ export async function listOrderIdsForFinanceSync(
             WHERE ${R("seller_account_id")} = ${O("seller_account_id")}
               AND ${R("amazon_order_id")} = ${O("amazon_order_id")}
               AND (${R("return_date")} >= ${lookbackSince} OR ${R("updated_at")} >= ${lookbackSince})
+          )
+          OR EXISTS (
+            SELECT 1 FROM "fin_transactions"
+            WHERE ${F("seller_account_id")} = ${O("seller_account_id")}
+              AND ${F("amazon_order_id")} = ${O("amazon_order_id")}
+              AND ${F("transaction_status")} = 'DEFERRED'
           )
         )`,
       ),
