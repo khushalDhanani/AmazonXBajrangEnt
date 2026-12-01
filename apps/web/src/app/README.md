@@ -6,7 +6,7 @@ Next.js App Router tree: root layout and `globals.css` design tokens, the authen
 
 ## Interface
 
-- Pages (`(app)` group, wrapped by `(app)/layout.tsx` and `(app)/error.tsx`): `/` (dashboard), `/orders` (`orders/(list)`), `/orders/[orderId]`, `/finance`, `/returns-to-mark`, `/data-quality`, `/sync-health`, `/sku-costs`, `/design` (dev only). `loading.tsx` exists for orders list, finance, returns-to-mark, data-quality, sync-health and sku-costs.
+- Pages (`(app)` group, wrapped by `(app)/layout.tsx` and `(app)/error.tsx`): `/` (dashboard), `/orders` (`orders/(list)`), `/orders/[orderId]`, `/finance`, `/finance-summary` (Amazon's monthly summary by account type, `?month=YYYY-MM`), `/returns-to-mark`, `/data-quality`, `/sync-health`, `/sku-costs`, `/design` (dev only). `loading.tsx` exists for orders list, finance, finance-summary, returns-to-mark, data-quality, sync-health and sku-costs.
 - `/login` (`login/page.tsx`).
 - API handlers:
   - `GET /api/health` (public, `force-dynamic`, returns `HealthResponse`)

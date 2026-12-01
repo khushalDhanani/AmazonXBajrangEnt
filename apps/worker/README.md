@@ -6,7 +6,7 @@ Long-running background process that syncs Amazon SP-API data (orders, returns r
 
 ## Local Interface & Invariants
 
-- `src/index.ts`: refuses to start if migrations are pending, then starts schedulers: orders (`syncIntervalMinutes`), returns (24h), finances (`financesSyncIntervalMinutes`), listings (24h, only with `SYNC_SCHEDULE_ENABLED=true` and a usable `SPAPI_SELLER_ID`; its first run waits 24h unless `LISTINGS_SYNC_ON_START=true`, `src/index.ts:44-71`).
+- `src/index.ts`: refuses to start if migrations are pending, then starts schedulers: orders (`syncIntervalMinutes`), returns (24h), finances (`financesSyncIntervalMinutes`), the monthly finance summary (24h; skipped in mock mode), listings (24h, only with `SYNC_SCHEDULE_ENABLED=true` and a usable `SPAPI_SELLER_ID`; its first run waits 24h unless `LISTINGS_SYNC_ON_START=true`, `src/index.ts:44-71`).
 - In mock mode the returns run is skipped entirely and logs "Returns reports skipped: SPAPI_MODE is mock" (`src/runtime.ts:176-179`).
 - `src/runtime.ts`: `createWorkerRuntime()` wires database, SP-API clients and a Redis rate limiter per seller account (outside mock mode); `configuredReturnsReportTypes`.
 - `src/scheduler.ts`: `startScheduler`, `createShutdownHandler`, `FORCE_EXIT_MS` (abort in-flight run on shutdown).

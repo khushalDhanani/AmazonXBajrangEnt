@@ -26,6 +26,10 @@ import {
   type ReturnsReportsResult,
 } from "./sync/returns-reports/run.js";
 import { syncAllAccountsCatalogTitles, type CatalogTitlesResult } from "./sync/catalog-sync.js";
+import {
+  syncAllAccountsFinanceSummaries,
+  type FinanceSummarySyncResult,
+} from "./sync/finance-summary-sync.js";
 import { syncAllAccountsFinances, type FinancesSyncResult } from "./sync/finances-sync.js";
 import {
   syncAllAccountsListings,
@@ -62,6 +66,7 @@ export interface WorkerRuntime {
     options?: ReturnsRunOptions,
   ): Promise<ReturnsReportsResult[]>;
   runFinancesSync(signal?: AbortSignal): Promise<FinancesSyncResult[]>;
+  runFinanceSummarySync(): Promise<FinanceSummarySyncResult[]>;
   runListingsSync(
     trigger: ListingsSyncTrigger,
     signal?: AbortSignal,
@@ -199,6 +204,14 @@ export function createWorkerRuntime(): WorkerRuntime {
         lookbackDays: config.financesLookbackDays,
         signal,
       }),
+    runFinanceSummarySync: async () => {
+      // Mock mode returns no summaries; saving them would clear the stored months.
+      if (spApiConfig.mode === "mock") {
+        logger.info("Finance summary sync skipped: SPAPI_MODE is mock");
+        return [];
+      }
+      return syncAllAccountsFinanceSummaries({ db, createClient, logger });
+    },
     runListingsSync: (trigger, signal) =>
       syncAllAccountsListings({
         db,

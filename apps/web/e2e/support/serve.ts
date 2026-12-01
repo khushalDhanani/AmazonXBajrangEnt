@@ -18,6 +18,8 @@ import path from "node:path";
 import {
   ensureSellerAccount,
   recordOrderSyncFailure,
+  saveFinancialSummaries,
+  type FinancialSummaryInput,
   saveFinTransactions,
   saveOrder,
   saveOrderReturns,
@@ -25,7 +27,11 @@ import {
   type FinanceTransactionInput,
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import {
+  FINANCE_SUMMARY_FIXTURE,
+  FINANCE_TRANSACTION_FIXTURES,
+  ORDER_FIXTURES,
+} from "@amazonxbaj/shared/testing";
 import { E2E_ENV } from "./e2e-env.ts";
 import { RETURN_FIXTURES } from "./return-fixtures.ts";
 
@@ -148,6 +154,15 @@ async function main(): Promise<void> {
           }
           await saveFinTransactions(database.db, account.id, txs, { amazonOrderId: orderId });
         }
+        await saveFinancialSummaries(database.db, account.id, {
+          marketplaceId: "A21TJRUUN4KGV",
+          periodStart: "2026-11-01",
+          periodEnd: "2026-11-30",
+          summaries: structuredClone(
+            FINANCE_SUMMARY_FIXTURE.payload.summaries,
+          ) as unknown as FinancialSummaryInput[],
+          fetchedAt: new Date("2026-12-01T00:00:00.000Z"),
+        });
       }
     }
 

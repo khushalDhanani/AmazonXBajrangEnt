@@ -92,3 +92,31 @@ export const listTransactionsResponseSchema = z
       .nullish(),
   })
   .passthrough();
+
+/**
+ * Finances API v2024-06-19 listSummary response (developer-docs.amazon/sp-api/reference/listsummary).
+ * The live India response (1 Dec 2026) wraps the summaries in `payload` and puts each amount in
+ * `breakdownAmount`, unlike the docs example; this schema follows the live shape.
+ */
+export const financialSummarySchema = z
+  .object({
+    partnerMetadata: z.object({ accountType: z.string(), marketplaceId: z.string() }).passthrough(),
+    periodStart: z.string(),
+    periodEnd: z.string(),
+    netProceeds: financeCurrencySchema,
+    breakdowns: z.array(financeBreakdownSchema).nullish(),
+  })
+  .passthrough();
+
+export type FinancialSummary = z.infer<typeof financialSummarySchema>;
+
+export const listSummaryResponseSchema = z
+  .object({
+    payload: z
+      .object({
+        nextToken: z.string().nullish(),
+        summaries: z.array(financialSummarySchema).nullish(),
+      })
+      .passthrough(),
+  })
+  .passthrough();

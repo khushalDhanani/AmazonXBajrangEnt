@@ -56,6 +56,13 @@ test.describe("database unavailable", () => {
     await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
   });
 
+  test("Monthly summary shows the error state with retry", async ({ page }) => {
+    await page.goto("/finance-summary");
+    const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+
   test("Sync health shows the error state with retry", async ({ page }) => {
     await page.goto("/sync-health");
     const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });

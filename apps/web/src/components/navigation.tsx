@@ -2,6 +2,7 @@
 
 import {
   Boxes,
+  CalendarRange,
   ClipboardCheck,
   HeartPulse,
   Landmark,
@@ -38,6 +39,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Orders", icon: Package, href: "/orders" },
   { label: "Shipping", icon: Truck },
   { label: "Finance", icon: Wallet, href: "/finance" },
+  { label: "Monthly summary", icon: CalendarRange, href: "/finance-summary" },
   { label: "Returns to mark", icon: Undo2, href: "/returns-to-mark" },
   { label: "Data quality", icon: ClipboardCheck, href: "/data-quality" },
   { label: "Sync health", icon: HeartPulse, href: "/sync-health" },

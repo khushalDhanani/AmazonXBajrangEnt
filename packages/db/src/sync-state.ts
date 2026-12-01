@@ -157,7 +157,10 @@ export async function readSyncCursor(
 export type SyncHealthStatus = "ok" | "stale" | "error" | "never_run" | "manual";
 
 export interface SyncHealthRow {
-  /** `orders`, `finances`, `listings`, `returns_report:<report type>`, or `returns` before any. */
+  /**
+   * `orders`, `finances`, `finances_summary`, `listings`, `returns_report:<report type>`, or
+   * `returns` before any.
+   */
   stream: string;
   lastSuccessAt: Date | null;
   lastError: string | null;
@@ -166,7 +169,8 @@ export interface SyncHealthRow {
 
 const MINUTE_MS = 60_000;
 /**
- * Stale after twice the worker's interval: orders 15 min, finances 60 min, returns 24 h. Listings
+ * Stale after twice the worker's interval: orders 15 min, finances 60 min, returns and the monthly
+ * finance summary 24 h. Listings
  * run only by hand while the worker's schedule is off, so they are never stale.
  * shortcut: copies the worker's default intervals; update these when SYNC_INTERVAL_MINUTES,
  * FINANCES_SYNC_INTERVAL_MINUTES or the returns schedule change.
@@ -174,6 +178,7 @@ const MINUTE_MS = 60_000;
 const STALE_AFTER_MS: Record<string, number | null> = {
   orders: 2 * 15 * MINUTE_MS,
   finances: 2 * 60 * MINUTE_MS,
+  finances_summary: 2 * 24 * 60 * MINUTE_MS,
   listings: null,
 };
 const RETURNS_STALE_AFTER_MS = 2 * 24 * 60 * MINUTE_MS;
@@ -213,7 +218,7 @@ export async function listSyncHealth(
       and(
         eq(syncState.sellerAccountId, sellerAccountId),
         or(
-          inArray(syncState.stream, ["orders", "finances", "listings"]),
+          inArray(syncState.stream, ["orders", "finances", "finances_summary", "listings"]),
           like(syncState.stream, "returns\\_report:%"),
         ),
       ),
@@ -224,6 +229,7 @@ export async function listSyncHealth(
   const streams = [
     "orders",
     "finances",
+    "finances_summary",
     ...(returnTypes.length > 0 ? returnTypes : ["returns"]),
     "listings",
   ];

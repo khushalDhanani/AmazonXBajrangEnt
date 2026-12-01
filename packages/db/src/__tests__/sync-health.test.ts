@@ -39,6 +39,8 @@ describe("listSyncHealth", () => {
       row("orders", minutesAgo(30)),
       // Just over twice the 60-minute interval.
       row("finances", minutesAgo(121)),
+      // Daily job: just under 48 hours is still OK.
+      row("finances_summary", minutesAgo(48 * 60 - 1)),
       // A failed run keeps its old success time but shows the error.
       row("returns_report:GET_SYN_MFN", minutesAgo(10), "Synthetic report failure"),
       row("returns_report:GET_SYN_FBA", null),
@@ -66,6 +68,7 @@ describe("listSyncHealth", () => {
     ).toEqual([
       ["orders", "ok", null],
       ["finances", "stale", null],
+      ["finances_summary", "ok", null],
       ["returns_report:GET_SYN_FBA", "never_run", null],
       ["returns_report:GET_SYN_MFN", "error", "Synthetic report failure"],
       ["listings", "manual", null],
@@ -78,11 +81,13 @@ describe("listSyncHealth", () => {
       .where(eq(syncState.stream, "returns_report:GET_SYN_MFN"));
     const later = await listSyncHealth(db, account.id, new Date(NOW.getTime() + 48 * 60 * 60_000));
     expect(later.find((r) => r.stream === "returns_report:GET_SYN_MFN")?.status).toBe("stale");
+    expect(later.find((r) => r.stream === "finances_summary")?.status).toBe("stale");
 
     // Another seller: its own orders error only; returns shows as one never-run row.
     expect((await listSyncHealth(db, other.id, NOW)).map((r) => [r.stream, r.status])).toEqual([
       ["orders", "error"],
       ["finances", "never_run"],
+      ["finances_summary", "never_run"],
       ["returns", "never_run"],
       ["listings", "never_run"],
     ]);

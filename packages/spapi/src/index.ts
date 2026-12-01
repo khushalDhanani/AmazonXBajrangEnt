@@ -56,9 +56,12 @@ export {
 export {
   financeBreakdownSchema,
   financeTransactionSchema,
+  financialSummarySchema,
+  listSummaryResponseSchema,
   listTransactionsResponseSchema,
   type FinanceBreakdown,
   type FinanceTransaction,
+  type FinancialSummary,
 } from "./finances.js";
 export { LwaTokenClient, type LwaTokenClientOptions } from "./token-client.js";
 export {
