@@ -64,13 +64,13 @@ describe("finance balances sync", () => {
     const [first] = await syncAllAccountsFinanceBalances(
       deps(db, client, "2026-11-30T19:00:00.000Z"),
     );
-    expect(first).toMatchObject({ status: "success", snapshotDate: "2026-12-01", balances: 5 });
+    expect(first).toMatchObject({ status: "success", snapshotDate: "2026-12-01", balances: 10 });
     expect(client.calls).toEqual(["A21TJRUUN4KGV"]);
 
     await syncAllAccountsFinanceBalances(deps(db, balancesClient(), "2026-12-01T06:00:00.000Z"));
     const latest = await getLatestFinancialBalances(db, account.id);
-    expect(latest).toHaveLength(5);
-    expect(latest.map((b) => b.snapshotDate)).toEqual(Array(5).fill("2026-12-01"));
+    expect(latest).toHaveLength(10);
+    expect(latest.map((b) => b.snapshotDate)).toEqual(Array(10).fill("2026-12-01"));
     const health = await listSyncHealth(db, account.id, new Date("2026-12-01T06:00:00.000Z"));
     expect(health.find((r) => r.stream === "finances_balances")).toMatchObject({ status: "ok" });
   });
@@ -85,7 +85,7 @@ describe("finance balances sync", () => {
       deps(db, balancesClient(true), "2026-12-02T06:00:00.000Z"),
     );
     expect(result).toMatchObject({ status: "failed", balances: 0 });
-    expect(await getLatestFinancialBalances(db, account.id)).toHaveLength(5);
+    expect(await getLatestFinancialBalances(db, account.id)).toHaveLength(10);
     const health = await listSyncHealth(db, account.id, new Date("2026-12-02T06:00:00.000Z"));
     expect(health.find((r) => r.stream === "finances_balances")).toMatchObject({
       status: "error",

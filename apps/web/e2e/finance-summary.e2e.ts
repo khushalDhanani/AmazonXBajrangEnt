@@ -53,14 +53,16 @@ test.describe("monthly summary (synthetic test fixtures)", () => {
     // Fetched at 1 Dec 2026 04:00 UTC, shown in India time.
     await expect(section).toContainText("As of 1 December 2026. Last updated 1 Dec 2026, 9:30 am.");
     const table = section.getByRole("table");
-    await expect(table.getByRole("columnheader", { name: "Standard Orders" })).toBeVisible();
+    for (const accountType of ["COD_FEES", "ELECTRONIC_TRANSACTIONS"]) {
+      await expect(table.getByRole("columnheader", { name: accountType })).toBeVisible();
+    }
     await expect(table.getByRole("row")).toHaveText([
-      /^Balance\s*Standard Orders$/,
-      /^TOTAL\s*₹1,250\.75$/,
-      /^AVAILABLE\s*₹1,000\.50$/,
-      /^RESERVED\s*₹250\.25$/,
-      /^ACCOUNT_LEVEL_RESERVE\s*₹50\.00$/,
-      /^DEFERRED\s*₹200\.25$/,
+      /^Balance\s*COD_FEES\s*ELECTRONIC_TRANSACTIONS$/,
+      /^TOTAL\s*₹300\.00\s*₹1,250\.75$/,
+      /^AVAILABLE\s*₹250\.00\s*₹1,000\.50$/,
+      /^RESERVED\s*₹50\.00\s*₹250\.25$/,
+      /^ACCOUNT_LEVEL_RESERVE\s*₹0\.00\s*₹50\.00$/,
+      /^DEFERRED\s*₹50\.00\s*₹200\.25$/,
     ]);
   });
 

@@ -796,33 +796,44 @@ export const FINANCE_SUMMARY_FIXTURE = {
   },
 } as const;
 
-const balance = (balanceType: string, amount: number, children: unknown[] | null = null) => ({
+const subBalance = (balanceType: string, amount: number, children: unknown[] | null = null) => ({
+  amount: { currencyCode: "INR", currencyAmount: amount },
+  balances: children,
+  balanceType,
+});
+
+const accountBalances = (
+  accountType: string,
+  [total, available, reserved, deferred, reserve]: readonly number[],
+) => ({
+  amount: { currencyCode: "INR", currencyAmount: total },
+  asOfDate: null,
+  balances: [
+    subBalance("AVAILABLE", available ?? 0),
+    subBalance("RESERVED", reserved ?? 0, [
+      subBalance("DEFERRED", deferred ?? 0),
+      subBalance("ACCOUNT_LEVEL_RESERVE", reserve ?? 0),
+    ]),
+  ],
+  balanceType: "TOTAL",
+  lastUpdatedTime: "2026-12-01T09:30:00.000+05:30",
   partnerMetadata: {
     partnerId: "SYNTHETICPARTNER",
-    accountType: "Standard Orders",
+    accountType,
     marketplaceId: "A21TJRUUN4KGV",
   },
-  balanceType,
-  amount: { currencyAmount: amount, currencyCode: "INR" },
-  balances: children,
-  asOfDate: null,
-  lastUpdatedTime: "2026-12-01T09:30:00",
 });
 
 /**
- * Synthetic listBalances response in the documented shape (top-level balances, sub-balances in
- * `balances`). Every amount is invented; RESERVED is DEFERRED plus ACCOUNT_LEVEL_RESERVE and TOTAL is
- * AVAILABLE plus RESERVED. The nesting is not verified against a live India response.
+ * Synthetic listBalances response in the live India shape (1 Dec 2026): one TOTAL per account type
+ * with AVAILABLE and RESERVED under it and DEFERRED and ACCOUNT_LEVEL_RESERVE under RESERVED; only
+ * the TOTAL carries partnerMetadata, asOfDate and lastUpdatedTime. Every amount is invented and adds
+ * up the way the live data does. The top-level wrapper is the documented one (unverified live).
  */
 export const FINANCE_BALANCES_FIXTURE = {
   nextToken: null,
   balances: [
-    balance("TOTAL", 1250.75, [
-      balance("AVAILABLE", 1000.5),
-      balance("RESERVED", 250.25, [
-        balance("DEFERRED", 200.25),
-        balance("ACCOUNT_LEVEL_RESERVE", 50),
-      ]),
-    ]),
+    accountBalances("COD_FEES", [300, 250, 50, 50, 0]),
+    accountBalances("ELECTRONIC_TRANSACTIONS", [1250.75, 1000.5, 250.25, 200.25, 50]),
   ],
 } as const;
