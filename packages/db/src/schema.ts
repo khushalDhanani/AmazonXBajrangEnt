@@ -4,6 +4,7 @@ import {
   char,
   customType,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -21,6 +22,7 @@ export type SyncStream =
   | "reports"
   | "returns"
   | "listings"
+  | "finances_summary"
   /** Per-report-type high-water mark of the returns report ingestion. */
   | `returns_report:${string}`;
 
@@ -259,6 +261,53 @@ export const finBreakdownLines = pgTable(
     index("fin_breakdown_lines_seller_account_idx").on(t.sellerAccountId),
     index("fin_breakdown_lines_tx_idx").on(t.finTransactionId),
   ],
+);
+
+/**
+ * Amazon's account-level money summary (Finances API v2024-06-19 listSummary), one row per seller,
+ * marketplace, account type and month (`period_start` is the 1st). Figures as Amazon reports them; never used for profit.
+ */
+export const finSummaries = pgTable(
+  "fin_summaries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    accountType: text("account_type").notNull(),
+    periodStart: date("period_start", { mode: "string" }).notNull(),
+    periodEnd: date("period_end", { mode: "string" }).notNull(),
+    netProceedsMinor: bigint("net_proceeds_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => [
+    // One row per month: a re-fetch replaces it, even though the current month's end moves daily.
+    unique("fin_summaries_period_uidx").on(
+      t.sellerAccountId,
+      t.marketplaceId,
+      t.accountType,
+      t.periodStart,
+    ),
+  ],
+);
+
+/** One breakdown of a summary at any depth; `path` joins the breakdown types with "/". */
+export const finSummaryLines = pgTable(
+  "fin_summary_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    summaryId: uuid("summary_id")
+      .notNull()
+      .references(() => finSummaries.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    breakdownType: text("breakdown_type").notNull(),
+    depth: integer("depth").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+  },
+  (t) => [unique("fin_summary_lines_path_uidx").on(t.summaryId, t.path)],
 );
 
 export const taxLines = pgTable(

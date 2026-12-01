@@ -737,3 +737,61 @@ export const FINANCE_TRANSACTION_FIXTURES: Readonly<
     ),
   ],
 };
+
+const summaryLine = (breakdownType: string, amount: number, children: unknown[] | null = null) => ({
+  breakdownType,
+  breakdownAmount: { currencyAmount: amount, currencyCode: "INR" },
+  breakdowns: children,
+});
+
+/**
+ * Synthetic listSummary payload for November 2026 in the live India shape (payload.summaries,
+ * breakdownAmount, null leaf breakdowns). Every amount is invented; groups add up to their lines
+ * and each net proceeds to its groups.
+ */
+export const FINANCE_SUMMARY_FIXTURE = {
+  payload: {
+    nextToken: null,
+    summaries: [
+      {
+        partnerMetadata: {
+          partnerId: "SYNTHETICPARTNER",
+          accountType: "COD_FEES",
+          marketplaceId: "A21TJRUUN4KGV",
+        },
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-30",
+        netProceeds: { currencyAmount: 850.25, currencyCode: "INR" },
+        relatedIdentifiers: null,
+        breakdowns: [
+          summaryLine("EARNINGS", 1000.5, [
+            summaryLine("SALES", 900),
+            summaryLine("PRODUCT_TAX", 110.5),
+            summaryLine("PROMOTIONAL_REBATES", -10),
+          ]),
+          summaryLine("AMAZON_SERVICE_CHARGES_AND_FEES", -150.25, [
+            summaryLine("AMAZON_FEES", -150.25),
+          ]),
+        ],
+      },
+      {
+        partnerMetadata: {
+          partnerId: "SYNTHETICPARTNER",
+          accountType: "ELECTRONIC_TRANSACTIONS",
+          marketplaceId: "A21TJRUUN4KGV",
+        },
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-30",
+        netProceeds: { currencyAmount: 1500, currencyCode: "INR" },
+        relatedIdentifiers: null,
+        breakdowns: [
+          summaryLine("EARNINGS", 2000, [summaryLine("SALES", 2000)]),
+          summaryLine("AMAZON_SERVICE_CHARGES_AND_FEES", -500, [
+            summaryLine("ADVERTISING", -120),
+            summaryLine("AMAZON_FEES", -380),
+          ]),
+        ],
+      },
+    ],
+  },
+} as const;

@@ -1,6 +1,10 @@
 import { Writable } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import {
+  FINANCE_SUMMARY_FIXTURE,
+  FINANCE_TRANSACTION_FIXTURES,
+  ORDER_FIXTURES,
+} from "@amazonxbaj/shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   createSpApiClient,
@@ -1638,6 +1642,81 @@ describe("Finances API v2024-06-19 listTransactions (mocked fetch, synthetic tra
     expect(await client.listOrderTransactions(ORDER_ID)).toEqual([]);
     expect(fetchFn).not.toHaveBeenCalled();
     await expect(client.listOrderTransactions(" ")).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("Finances API v2024-06-19 listSummary (mocked fetch, synthetic summary)", () => {
+  function summaryFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|summary", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+
+  it("sends the date range for the India marketplace and follows nextToken with the same arguments", async () => {
+    const [cod, prepaid] = FINANCE_SUMMARY_FIXTURE.payload.summaries;
+    const { calls, fetchFn } = summaryFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ payload: { summaries: [prepaid], nextToken: null } })
+        : jsonResponse({ payload: { summaries: [cod], nextToken: "page-2" } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const summaries = await client.listFinancialSummaries({
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-30",
+    });
+
+    expect(summaries.map((s) => s.partnerMetadata.accountType)).toEqual([
+      "COD_FEES",
+      "ELECTRONIC_TRANSACTIONS",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/summary");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.get("periodStart")).toBe("2026-11-01");
+      expect(url.searchParams.get("periodEnd")).toBe("2026-11-30");
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listSummary).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("rejects a response without payload and does not retry a 403", async () => {
+    const missing = summaryFetch(() => jsonResponse({ summaries: [] }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn: missing.fetchFn });
+    await expect(
+      client.listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" }),
+    ).rejects.toThrow();
+
+    const denied = summaryFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient
+      .listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|summary");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request, and rejects malformed dates", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(
+      await client.listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" }),
+    ).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await expect(
+      client.listFinancialSummaries({ periodStart: "2026-11", periodEnd: "2026-11-30" }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
   });
 });
 

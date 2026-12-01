@@ -15,6 +15,7 @@ test.describe("360px wide screen", () => {
       "/orders",
       "/finance",
       "/returns-to-mark",
+      "/finance-summary",
       "/data-quality",
       "/sync-health",
     ]) {

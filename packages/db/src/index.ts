@@ -65,6 +65,17 @@ export {
   type SaveFinTransactionsOptions,
 } from "./finances.ts";
 export {
+  getFinanceSummarySyncStart,
+  getFinancialSummaryMonth,
+  listFinancialSummaryMonths,
+  saveFinancialSummaries,
+  type FinancialSummaryInput,
+  type FinancialSummaryLine,
+  type SaveFinancialSummariesInput,
+  type StoredFinancialSummary,
+  type SummaryBreakdownInput,
+} from "./fin-summaries.ts";
+export {
   computeOrderProfit,
   getOrderCostTreatment,
   OrderNotFoundError,

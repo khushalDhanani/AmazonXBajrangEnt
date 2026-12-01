@@ -321,6 +321,7 @@ For changes to `packages/shared` or code used by multiple apps:
 - Use `listTransactions`.
 - Filter transactions using:
   `relatedIdentifierName=ORDER_ID`
+- `listSummary` may be used, read-only, for Amazon's account-level monthly totals (`fin_summaries`). Show them as Amazon's figures; never feed them into order profit.
 - Never use the v0 `listFinancialEvents*` operations.
 - Finances data may lag up to 48 hours.
 - Missing or delayed financial data must be displayed as pending, not zero.
