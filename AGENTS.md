@@ -277,6 +277,7 @@ For changes to `packages/shared` or code used by multiple apps:
 - Do not hardcode these values elsewhere in the application.
 - Do not duplicate marketplace or endpoint configuration.
 - Use a single verified configuration source.
+- The EU sandbox endpoint, which covers India, is `https://sandbox.sellingpartnerapi-eu.amazon.com` ([Selling Partner API Sandbox](https://developer-docs.amazon.com/sp-api/docs/sp-api-sandbox)). Sandbox mode still needs explicit approval.
 
 # Orders API Rules
 
@@ -308,12 +309,12 @@ For changes to `packages/shared` or code used by multiple apps:
 # Returns and Delivery Rules
 
 - The Orders API has no return status. Returns come from the Reports API v2021-06-30 (`createReport`, then poll `getReport`, then `getReportDocument`, then download): `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (MFN, at most 60 days per request) and `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA` (FBA).
-- Roles (Amazon docs): MFN needs Inventory and Order Tracking plus Direct to Consumer Shipping (Restricted); FBA needs Pricing or Amazon Fulfillment.
-- Every report row is saved raw (`raw_payloads`, source `returns_report_<reportType>`). FBA rows are mapped with their documented keys into `order_returns`; MFN rows stay raw until the exact header text is verified.
+- Roles (Amazon report type pages, listed with commas and no "and" or "or"): MFN lists Inventory and Order Tracking, Direct to Consumer Shipping (Restricted); FBA lists Pricing, Amazon Fulfillment.
+- Every report row is saved raw (`raw_payloads`, source `returns_report_<reportType>`). FBA rows are mapped with their documented keys into `order_returns`. MFN flat-file rows are also typed into `returns_mfn` and mapped into `order_returns` by their column names, which match the display names in Amazon's docs and were confirmed against real India report files (`apps/worker/src/sync/returns-reports/parsers.ts`, `apps/worker/src/sync/returns-sync.ts:mapMfnReturnRow`).
 - `order_returns` holds one row per return event (unique on seller, fulfillment type, order ID, SKU and return-event ID), so repeat returns add up. The FBA report has no RMA ID or refund amount: keep them null, never zero.
 - "Returned" and "Partially returned" are derived at read time; never overwrite `orders.fulfillment_status`. "Delivered" for MERCHANT orders means every package is `DELIVERED`; FBA delivery is "unknown".
 - Report documents are GZIP-compressed when `compressionAlgorithm` says so, and decoded with the charset from the download's Content-Type. The presigned URL is not an SP-API endpoint: never send the access token to it.
-- `FATAL`, `CANCELLED` and polling timeouts fail the run (do not assume `CANCELLED` means "no data").
+- `FATAL`, `CANCELLED` and polling timeouts fail the run. Amazon documents `CANCELLED` as an explicit cancellation or an automatic one when there is no data; the status does not say which, so do not treat it as "no data".
 
 # Amazon Finances API Rules
 
@@ -577,18 +578,26 @@ The following are not confirmed and must not be hardcoded or assumed:
 - India fee names in Finances breakdowns.
 - TCS line names.
 - TDS line names.
-- EU sandbox URL.
 - Some item-level tax fields.
 - Unverified tax calculation rules.
 - Unverified Amazon API fields or behaviours.
-- The exact column headers of `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (the docs list display names only).
 - Whether the returns reports are available in the India store.
-- What a `CANCELLED` report processing status means.
 - The `return-date` format in the FBA returns report.
 
 Keep raw API payloads when necessary.
 
 Ask before hardcoding or implementing any of these unconfirmed values or behaviours.
+
+## Seen in this account's data
+
+Found in the development database on 2026-12-01: 659 Finances transactions posted 2026-10-29 to 2026-12-01, and 14 returns report runs. This is what Amazon sent for this one MFN account, not what the docs confirm. Other names may appear later, so the items above stay unconfirmed.
+
+- Fee names (`AmazonFees`, each with `Base` and `Tax` lines): `Commission`, `FixedClosingFee`, `MFNPostageFee` (some with `Tax/IGST` below `Tax`), `RefundCommission`.
+- Other breakdown types: `ProductCharges/OurPricePrincipal`, `PromoRebates/OurPriceDiscount`, `Tax/OurPriceTax`, `Tax/OurPriceTaxDiscount`.
+- TCS: `TaxCollectedAtSource` with `TCS-IGST`, `TCS-CGST` and `TCS-SGST`.
+- TDS: no lines seen.
+- Item-level tax: not seen. The worker does not request the `TAX` dataset.
+- Returns reports: `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` returned `DONE` for all 14 runs (2026-09-30 to 2026-12-01). FBA reports were never requested, so the FBA `return-date` format is still unknown.
 
 # Restricted Files and Operations
 
