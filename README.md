@@ -165,8 +165,8 @@ In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` fr
 - **v2026-01-01 values:** `fulfilledBy` is `MERCHANT` / `AMAZON` (v0 `MFN` / `AFN`). The v0
   `IsPrime` and `IsBusinessOrder` flags are `programs` values `PRIME` and `AMAZON_BUSINESS`.
   Merchant-fulfilled tracking is in `packages[]`. Statuses are `UPPER_SNAKE_CASE`.
-- **Not confirmed:** the claim that orders older than 2 years are not returned (except in JP, AU
-  and SG) does not appear in the Orders documentation I checked. Verify it before relying on it.
+- **Order age:** the Orders API does not return orders more than two years old, except in the
+  JP, AU and SG stores (data from 2016 on) (Orders v2026-01-01 OpenAPI model, `info.description`).
 - **Returns and delivery:** see [Returns reports](#returns-reports). Orders show "Returned" or
   "Partially returned" next to Amazon's status (which is never changed), "Delivered" for
   merchant orders whose packages are all delivered, and "Delivery unknown" for FBA orders.
@@ -187,7 +187,7 @@ requests.
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------- |
 | `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (always)                                                                                                                                                                 | `returns_mfn` (typed), raw file   | Inventory and Order Tracking, Direct to Consumer Shipping (Restricted)                |
 | `GET_XML_RETURNS_DATA_BY_RETURN_DATE`, `GET_XML_MFN_PRIME_RETURNS_REPORT`, `GET_CSV_MFN_PRIME_RETURNS_REPORT`, `GET_XML_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FLAT_FILE_MFN_SKU_RETURN_ATTRIBUTES_REPORT` (opt-in) | raw file only                     | As above; the Prime reports and the flat-file SKU attributes report also need Pricing |
-| `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA`, `GET_FBA_REIMBURSEMENTS_DATA` (opt-in)                                                                                                                                  | `fba_report_rows` (raw), raw file | Pricing and Amazon Fulfillment                                                        |
+| `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA`, `GET_FBA_REIMBURSEMENTS_DATA` (opt-in)                                                                                                                                  | `fba_report_rows` (raw), raw file | Pricing, Amazon Fulfillment                                                           |
 | `GET_FBA_FULFILLMENT_CUSTOMER_SHIPMENT_REPLACEMENT_DATA` (opt-in)                                                                                                                                                    | `fba_report_rows` (raw), raw file | Amazon Fulfillment                                                                    |
 
 Request these roles when you register the app (step 1 above). The seller-fulfilled reports
@@ -243,8 +243,10 @@ return's row instead of adding one.
 ### Differences from common assumptions
 
 - `DONE_NO_DATA` is not a documented status in Reports API 2021-06-30; the documented ones are
-  `IN_QUEUE`, `IN_PROGRESS`, `DONE`, `CANCELLED` and `FATAL`. What `CANCELLED` means is not
-  confirmed, so it is never treated as "no data".
+  `IN_QUEUE`, `IN_PROGRESS`, `DONE`, `CANCELLED` and `FATAL`. Amazon documents `CANCELLED` as
+  either an explicit cancellation before processing or an automatic one when there is no data
+  ([Verify that report processing is complete](https://developer-docs.amazon.com/sp-api/docs/verify-that-report-processing-is-complete)).
+  The status does not say which, so it is never treated as "no data".
 - The India flat file does contain SafeT claim columns next to `A-to-Z Claim`.
 - The docs do not state India availability for the seller-fulfilled returns reports; the flat
   file works for this account.
