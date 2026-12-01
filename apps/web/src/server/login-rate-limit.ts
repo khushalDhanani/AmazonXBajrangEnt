@@ -33,10 +33,17 @@ export class LoginRateLimiter {
 
   constructor(private readonly options: LoginRateLimitOptions = DEFAULT_LOGIN_RATE_LIMIT) {}
 
-  /** Seconds until `client` may try again, or 0 when it may try now. */
+  /** Seconds until `client` may try again (its own lockout only), or 0 when it may try now. */
   retryAfterSeconds(client: string, now: number = Date.now()): number {
-    const until = Math.max(this.lockedUntil(client, now), this.lockedUntil(GLOBAL_KEY, now));
-    return until > now ? Math.ceil((until - now) / 1000) : 0;
+    return this.secondsUntil(this.lockedUntil(client, now), now);
+  }
+
+  /**
+   * Seconds left on the lockout for all clients, or 0. It only rejects wrong passwords, so an
+   * attacker cannot keep the operator out by spending the global limit.
+   */
+  globalRetryAfterSeconds(now: number = Date.now()): number {
+    return this.secondsUntil(this.lockedUntil(GLOBAL_KEY, now), now);
   }
 
   recordFailure(client: string, now: number = Date.now()): void {
@@ -47,6 +54,10 @@ export class LoginRateLimiter {
   /** A successful login clears the client's failures (not the global count). */
   recordSuccess(client: string): void {
     this.buckets.delete(client);
+  }
+
+  private secondsUntil(until: number, now: number): number {
+    return until > now ? Math.ceil((until - now) / 1000) : 0;
   }
 
   private lockedUntil(key: string, now: number): number {
@@ -72,8 +83,16 @@ export class LoginRateLimiter {
   }
 }
 
-/** The client address as the proxy in front of the app reports it, else "unknown". */
-export function loginClientKey(request: Request): string {
+/**
+ * The client address as the proxy in front of the app reports it. Visitors can set these headers
+ * themselves, so they are read only when TRUST_PROXY=true (a proxy you run overwrites them);
+ * otherwise every client shares the key "unknown".
+ */
+export function loginClientKey(
+  request: Request,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  if (env.TRUST_PROXY !== "true") return "unknown";
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return forwarded || request.headers.get("x-real-ip")?.trim() || "unknown";
 }

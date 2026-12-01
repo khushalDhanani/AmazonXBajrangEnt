@@ -43,4 +43,40 @@ test.describe("empty database (seller account, no synced orders)", () => {
     await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
     await expect(page.getByText("No SKUs synced yet", { exact: true })).toBeVisible();
   });
+
+  test("Returns to mark shows its empty state", async ({ page }) => {
+    const response = await page.goto("/returns-to-mark");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Returns to mark" })).toBeVisible();
+    await expect(
+      page.getByText("No returned orders are waiting for a mark", { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("Data quality shows its empty state", async ({ page }) => {
+    const response = await page.goto("/data-quality");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Data quality" })).toBeVisible();
+    await expect(page.getByText("Every order has a profit figure", { exact: true })).toBeVisible();
+  });
+
+  test("Monthly summary shows its empty state", async ({ page }) => {
+    const response = await page.goto("/finance-summary");
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1, name: "Monthly summary" })).toBeVisible();
+    await expect(page.getByText("Not synced yet", { exact: true })).toBeVisible();
+    await expect(
+      page
+        .getByRole("region", { name: "Balances" })
+        .getByText("Balances not synced yet", { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("Sync health shows every job as never run", async ({ page }) => {
+    const response = await page.goto("/sync-health");
+    expect(response?.status()).toBe(200);
+    const jobs = page.getByRole("region", { name: "Sync jobs" });
+    await expect(jobs.getByText("Never run", { exact: true })).toHaveCount(6);
+    await expect(jobs).toContainText("0 waiting for a retry, 0 quarantined.");
+  });
 });

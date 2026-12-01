@@ -65,11 +65,34 @@ export {
   type SaveFinTransactionsOptions,
 } from "./finances.ts";
 export {
+  getLatestFinancialBalances,
+  saveFinancialBalances,
+  type BalanceInput,
+  type SaveFinancialBalancesInput,
+  type StoredFinancialBalance,
+} from "./fin-balances.ts";
+export {
+  getFinanceSummarySyncStart,
+  getFinancialSummaryMonth,
+  listFinancialSummaryMonths,
+  saveFinancialSummaries,
+  type FinancialSummaryInput,
+  type FinancialSummaryLine,
+  type SaveFinancialSummariesInput,
+  type StoredFinancialSummary,
+  type SummaryBreakdownInput,
+} from "./fin-summaries.ts";
+export {
   computeOrderProfit,
   getOrderCostTreatment,
   OrderNotFoundError,
   setOrderCostTreatment,
   setOrderItemCostTreatment,
+  listOrdersAwaitingReturnMark,
+  listOrdersWithoutProfit,
+  type DataQualityGroup,
+  type OrderWithoutProfit,
+  type OrderAwaitingReturnMark,
   costVersionsAt,
   getOrderFinanceDetail,
   getPendingFinancesCount,
@@ -134,6 +157,9 @@ export {
   markSyncSuccess,
   releaseLease,
   renewLease,
+  listSyncHealth,
+  type SyncHealthRow,
+  type SyncHealthStatus,
   type SyncLease,
 } from "./sync-state.ts";
 export {

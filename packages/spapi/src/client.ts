@@ -2,7 +2,14 @@ import type { FulfillmentStatus, Order, SearchOrdersResponse } from "@amazonxbaj
 import type { Logger } from "pino";
 import { loadSpApiConfig, sellerIdProblem, type SpApiConfig } from "./config.js";
 import { SpApiError, SpApiReportError, SpApiSchemaError, SpApiValidationError } from "./errors.js";
-import { listTransactionsResponseSchema, type FinanceTransaction } from "./finances.js";
+import {
+  listBalancesResponseSchema,
+  listSummaryResponseSchema,
+  listTransactionsResponseSchema,
+  type FinanceBalance,
+  type FinanceTransaction,
+  type FinancialSummary,
+} from "./finances.js";
 import { SpApiHttpClient } from "./http-client.js";
 import {
   catalogItemSchema,
@@ -394,6 +401,70 @@ export class SpApiClient {
     throw new SpApiValidationError(
       `listTransactions for ${amazonOrderId} exceeded ${DEFAULT_MAX_PAGES} pages`,
     );
+  }
+
+  /**
+   * GET /finances/2024-06-19/summary for one marketplace and a date range (YYYY-MM-DD, grouped by
+   * Amazon in the marketplace's time zone), following nextToken with the same arguments. In mock
+   * mode returns no summaries without a request.
+   */
+  async listFinancialSummaries(params: {
+    periodStart: string;
+    periodEnd: string;
+    marketplaceId?: string;
+  }): Promise<FinancialSummary[]> {
+    const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+    if (!datePattern.test(params.periodStart) || !datePattern.test(params.periodEnd)) {
+      throw new SpApiValidationError("periodStart and periodEnd must be YYYY-MM-DD dates");
+    }
+    const marketplaceId = this.resolveMarketplaceId(params.marketplaceId);
+    if (!this.httpClient) return [];
+    const summaries: FinancialSummary[] = [];
+    let nextToken: string | undefined;
+    for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
+      await this.rateLimiter.acquire("listSummary");
+      const { data } = await this.httpClient.requestWithMeta<unknown>(
+        "/finances/2024-06-19/summary",
+        {
+          operation: "listSummary",
+          query: {
+            marketplaceIds: marketplaceId,
+            periodStart: params.periodStart,
+            periodEnd: params.periodEnd,
+            nextToken,
+          },
+        },
+      );
+      const payload = listSummaryResponseSchema.parse(data).payload;
+      summaries.push(...(payload.summaries ?? []));
+      nextToken = payload.nextToken ?? undefined;
+      if (!nextToken) return summaries;
+    }
+    throw new SpApiValidationError(`listSummary exceeded ${DEFAULT_MAX_PAGES} pages`);
+  }
+
+  /**
+   * GET /finances/2024-06-19/balances for one marketplace: the point-in-time balances (no
+   * `asOfDate`), following nextToken with the same arguments. In mock mode returns no balances
+   * without a request.
+   */
+  async listBalances(params: { marketplaceId?: string } = {}): Promise<FinanceBalance[]> {
+    const marketplaceId = this.resolveMarketplaceId(params.marketplaceId);
+    if (!this.httpClient) return [];
+    const balances: FinanceBalance[] = [];
+    let nextToken: string | undefined;
+    for (let page = 0; page < DEFAULT_MAX_PAGES; page += 1) {
+      await this.rateLimiter.acquire("listBalances");
+      const { data } = await this.httpClient.requestWithMeta<unknown>(
+        "/finances/2024-06-19/balances",
+        { operation: "listBalances", query: { marketplaceIds: marketplaceId, nextToken } },
+      );
+      const parsed = listBalancesResponseSchema.parse(data);
+      balances.push(...parsed.balances);
+      nextToken = parsed.nextToken ?? undefined;
+      if (!nextToken) return balances;
+    }
+    throw new SpApiValidationError(`listBalances exceeded ${DEFAULT_MAX_PAGES} pages`);
   }
 
   /**

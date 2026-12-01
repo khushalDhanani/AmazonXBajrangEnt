@@ -9,15 +9,15 @@ The only workspace package allowed to call Amazon SP-API. It covers Orders v2026
 - Config: `loadSpApiConfig`, `SpApiConfig`, `SpApiMode`, `SPAPI_MODES` (`mock`, `sandbox`, `live`), `DEFAULT_MARKETPLACE_ID`, `DEFAULT_SP_API_ENDPOINT`, `SELLER_ID_PLACEHOLDERS`, `sellerIdProblem` [src/config.ts]
 - Client: `SpApiClient`, `createSpApiClient`, `SpApiClientDependencies` [src/client.ts]
   - Orders: `searchOrders` (GET `/orders/2026-01-01/orders`), `searchAllOrderPages`, `searchAllOrders`, `getOrder` (GET `/orders/2026-01-01/orders/{orderId}`)
-  - Finances: `listOrderTransactions` (GET `/finances/2024-06-19/transactions`)
+  - Finances: `listOrderTransactions` (GET `/finances/2024-06-19/transactions`), `listFinancialSummaries` (GET `/finances/2024-06-19/summary`)
   - Reports: `createReport`, `getReport`, `getReportDocument`, `downloadReport`, `fetchReportRows`
   - Listings and catalog: `searchAllListingsItems`, `getCatalogItem`
   - Validation: `validateSearchOrdersParams`, `validateIncludedData`, `ORDERS_INCLUDED_DATA_VALUES`, `PII_INCLUDED_DATA`, `FULFILLED_BY_VALUES` (`MERCHANT`, `AMAZON`)
 - Orders sync: `syncOrders` (an async generator over `searchAllOrders` that uses `lastUpdatedAfter`) [src/sync-orders.ts]
 - HTTP and auth: `SpApiHttpClient`, `AccessTokenProvider` [src/http-client.ts]; `LwaTokenClient` [src/token-client.ts]
 - Rate limiting: `RateLimiter`, `TokenBucketRateLimiter`, `RedisRateLimiter`, `OPERATION_RATE_LIMITS`, `DEFAULT_RATE_LIMIT`, `parseRateLimitHeader` [src/rate-limiter.ts]
-- Schemas: `orderSchema`, `orderItemSchema`, `orderPackageSchema`, `moneySchema`, `searchOrdersResponseSchema`, `getOrderApiResponseSchema`, `fulfillmentStatusSchema`, `packageStatusCodeSchema`, `salesChannelSchema`, `orderFulfillmentSchema` [src/schemas.ts]; `financeTransactionSchema`, `financeBreakdownSchema`, `listTransactionsResponseSchema` [src/finances.ts]. The listings and catalog schemas are internal; only their types are exported (see Types).
-- Types: `ListingItem`, `CatalogItem` [src/listings.ts]; `FinanceTransaction`, `FinanceBreakdown` [src/finances.ts]; `Report`, `ReportDocument`, `ReportRequest`, `ReportRow` [src/reports.ts]; `ReportDownload`, `DownloadReportOptions` [src/client.ts]; `SyncOrdersOptions` [src/sync-orders.ts]
+- Schemas: `orderSchema`, `orderItemSchema`, `orderPackageSchema`, `moneySchema`, `searchOrdersResponseSchema`, `getOrderApiResponseSchema`, `fulfillmentStatusSchema`, `packageStatusCodeSchema`, `salesChannelSchema`, `orderFulfillmentSchema` [src/schemas.ts]; `financeTransactionSchema`, `financeBreakdownSchema`, `listTransactionsResponseSchema`, `financialSummarySchema`, `listSummaryResponseSchema` [src/finances.ts]. The listings and catalog schemas are internal; only their types are exported (see Types).
+- Types: `ListingItem`, `CatalogItem` [src/listings.ts]; `FinanceTransaction`, `FinanceBreakdown`, `FinancialSummary` [src/finances.ts]; `Report`, `ReportDocument`, `ReportRequest`, `ReportRow` [src/reports.ts]; `ReportDownload`, `DownloadReportOptions` [src/client.ts]; `SyncOrdersOptions` [src/sync-orders.ts]
 - Reports helpers: `RETURNS_REPORT_TYPES`, `FBA_RETURNS_REPORT_TYPES`, `OPTIONAL_MFN_RETURNS_REPORT_TYPES`, `MFN_RETURNS_MAX_RANGE_DAYS` (60), `REPORT_PROCESSING_STATUSES`, `decodeReportBytes`, `decodeReportDocument`, `parseTabDelimitedReport` [src/reports.ts]
 - Errors: `SpApiError`, `SpApiAuthError`, `SpApiTimeoutError`, `SpApiSchemaError`, `SpApiValidationError`, `SpApiReportError` [src/errors.ts]
 - Logging: `createSpApiLogger`, `REDACTED_PATHS` [src/logger.ts]

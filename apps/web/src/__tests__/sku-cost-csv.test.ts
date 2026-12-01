@@ -46,6 +46,25 @@ describe("parseSkuCostCsv", () => {
     ]);
   });
 
+  it("parses effective_from and rejects the file on a bad or future date", () => {
+    expect(parseSkuCostCsv("sku,cogs,effective_from\nSKU-A,10,2026-05-01\nSKU-B,20,")).toEqual({
+      ok: true,
+      rows: [
+        { sku: "SKU-A", cogs: "10", effectiveFrom: "2026-05-01" },
+        { sku: "SKU-B", cogs: "20" },
+      ],
+    });
+    expect(
+      parseSkuCostCsv("sku,cogs,effective_from\nSKU-A,10,01/05/2026\nSKU-B,20,2999-01-01"),
+    ).toEqual({
+      ok: false,
+      errors: [
+        "Line 2: Effective date must be a date as YYYY-MM-DD",
+        "Line 3: Effective date must be today or earlier",
+      ],
+    });
+  });
+
   it("rejects bad headers and empty files", () => {
     expect(parseSkuCostCsv("")).toEqual({ ok: false, errors: ["The file is empty"] });
     expect(parseSkuCostCsv("cogs,price\n1,2")).toEqual({

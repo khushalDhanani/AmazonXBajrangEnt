@@ -18,8 +18,12 @@ async function chooseFilter(page: Page, label: string, option: string): Promise<
   await page.getByRole("option", { name: option, exact: true }).click();
 }
 
+/** Submits the filter form (a plain GET form) and waits for the new page to load and hydrate. */
 async function applyFilters(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Apply" }).click();
+  await Promise.all([
+    page.waitForEvent("load"),
+    page.getByRole("button", { name: "Apply" }).click(),
+  ]);
 }
 
 test.describe("orders list (synthetic test fixtures)", () => {

@@ -120,6 +120,7 @@ describe("Next.js proxy and auth routes", () => {
     process.env.AUTH_USERNAME = TEST_ENV.AUTH_USERNAME;
     process.env.AUTH_PASSWORD = TEST_ENV.AUTH_PASSWORD;
     process.env.AUTH_SECRET = TEST_ENV.AUTH_SECRET;
+    process.env.TRUST_PROXY = "true";
     mockCookieToken = undefined;
   });
 
@@ -334,16 +335,23 @@ describe("LoginRateLimiter", () => {
   it("locks every client once the global limit is reached across many addresses", () => {
     const limiter = new LoginRateLimiter(options);
     for (let i = 0; i < 5; i += 1) limiter.recordFailure(`client-${i}`, i);
-    expect(limiter.retryAfterSeconds("never-seen", 10)).toBe(5);
+    expect(limiter.globalRetryAfterSeconds(10)).toBe(5);
+    // The global lockout is separate from the client's own, so the right password still works.
+    expect(limiter.retryAfterSeconds("never-seen", 10)).toBe(0);
   });
 
-  it("reads the client key from the proxy headers", () => {
+  it("reads the client key from the proxy headers only when TRUST_PROXY=true", () => {
     const req = (headers: Record<string, string>) => new Request("http://localhost/", { headers });
-    expect(loginClientKey(req({ "x-forwarded-for": "198.51.100.1, 10.0.0.1" }))).toBe(
+    const trusted = { TRUST_PROXY: "true" };
+    expect(loginClientKey(req({ "x-forwarded-for": "198.51.100.1, 10.0.0.1" }), trusted)).toBe(
       "198.51.100.1",
     );
-    expect(loginClientKey(req({ "x-real-ip": "198.51.100.2" }))).toBe("198.51.100.2");
-    expect(loginClientKey(req({}))).toBe("unknown");
+    expect(loginClientKey(req({ "x-real-ip": "198.51.100.2" }), trusted)).toBe("198.51.100.2");
+    expect(loginClientKey(req({}), trusted)).toBe("unknown");
+    expect(loginClientKey(req({ "x-forwarded-for": "198.51.100.1" }), {})).toBe("unknown");
+    expect(loginClientKey(req({ "x-real-ip": "198.51.100.2" }), { TRUST_PROXY: "1" })).toBe(
+      "unknown",
+    );
   });
 });
 

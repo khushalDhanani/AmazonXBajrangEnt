@@ -1,6 +1,11 @@
 import { Writable } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import {
+  FINANCE_BALANCES_FIXTURE,
+  FINANCE_SUMMARY_FIXTURE,
+  FINANCE_TRANSACTION_FIXTURES,
+  ORDER_FIXTURES,
+} from "@amazonxbaj/shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   createSpApiClient,
@@ -1562,12 +1567,238 @@ describe("Finances API v2024-06-19 listTransactions (mocked fetch, synthetic tra
     expect(transactions[0]?.items?.[0]?.description).toBeNull();
   });
 
+  // Documented listTransactions query parameters (Amazon model finances_2024-06-19.json).
+  const DOCUMENTED_PARAMS = new Set([
+    "postedAfter",
+    "postedBefore",
+    "marketplaceId",
+    "transactionStatus",
+    "relatedIdentifierName",
+    "relatedIdentifierValue",
+    "nextToken",
+  ]);
+  function financesFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|finances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+
+  it("sends only documented query parameters and never a transactionStatus filter (CT-02, CT-05)", async () => {
+    const { calls, fetchFn } = financesFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ payload: { transactions: [refund] } })
+        : jsonResponse({ payload: { transactions: [sale], nextToken: "page-2" } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    await client.listOrderTransactions(ORDER_ID);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      for (const name of url.searchParams.keys()) expect(DOCUMENTED_PARAMS.has(name)).toBe(true);
+      // The client filters by order only; it sends no transactionStatus value at all.
+      expect(url.searchParams.has("transactionStatus")).toBe(false);
+    }
+  });
+
+  it("rejects a payload whose documented amount has the wrong type (CT-06)", async () => {
+    const wrongType = structuredClone(sale) as Record<string, unknown>;
+    wrongType.totalAmount = { currencyCode: "INR", currencyAmount: "737.98" };
+    const { fetchFn } = financesFetch(() =>
+      jsonResponse({ payload: { transactions: [wrongType] } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    await expect(client.listOrderTransactions(ORDER_ID)).rejects.toThrow(/currencyAmount|number/);
+  });
+
+  it("does not retry 403 or 404 (CT-07)", async () => {
+    for (const status of [403, 404]) {
+      const { calls, fetchFn } = financesFetch(() =>
+        jsonResponse(
+          { errors: [{ code: "Synthetic", message: "synthetic" }] },
+          { status, headers: { "x-amzn-RequestId": `req-${status}` } },
+        ),
+      );
+      const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+      await expect(client.listOrderTransactions(ORDER_ID)).rejects.toBeInstanceOf(SpApiError);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("blocks any real network call from tests through the global fetch (CT-15)", () => {
+    // ".invalid" never resolves (RFC 2606), so this reaches no host even if the guard is broken.
+    expect(() =>
+      fetch("https://sellingpartnerapi.invalid/finances/2024-06-19/transactions"),
+    ).toThrow(/Blocked network call to sellingpartnerapi.invalid/);
+  });
+
   it("returns no transactions in mock mode without any request, and rejects an empty order ID", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
     expect(await client.listOrderTransactions(ORDER_ID)).toEqual([]);
     expect(fetchFn).not.toHaveBeenCalled();
     await expect(client.listOrderTransactions(" ")).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("Finances API v2024-06-19 listSummary (mocked fetch, synthetic summary)", () => {
+  function summaryFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|summary", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+
+  it("sends the date range for the India marketplace and follows nextToken with the same arguments", async () => {
+    const [cod, prepaid] = FINANCE_SUMMARY_FIXTURE.payload.summaries;
+    const { calls, fetchFn } = summaryFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ payload: { summaries: [prepaid], nextToken: null } })
+        : jsonResponse({ payload: { summaries: [cod], nextToken: "page-2" } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const summaries = await client.listFinancialSummaries({
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-30",
+    });
+
+    expect(summaries.map((s) => s.partnerMetadata.accountType)).toEqual([
+      "COD_FEES",
+      "ELECTRONIC_TRANSACTIONS",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/summary");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.get("periodStart")).toBe("2026-11-01");
+      expect(url.searchParams.get("periodEnd")).toBe("2026-11-30");
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listSummary).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("rejects a response without payload and does not retry a 403", async () => {
+    const missing = summaryFetch(() => jsonResponse({ summaries: [] }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn: missing.fetchFn });
+    await expect(
+      client.listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" }),
+    ).rejects.toThrow();
+
+    const denied = summaryFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient
+      .listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|summary");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request, and rejects malformed dates", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(
+      await client.listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" }),
+    ).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await expect(
+      client.listFinancialSummaries({ periodStart: "2026-11", periodEnd: "2026-11-30" }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("Finances API v2024-06-19 listBalances (mocked fetch, synthetic balances)", () => {
+  function balancesFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|balances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+  const [total] = FINANCE_BALANCES_FIXTURE.balances;
+
+  it("asks for the India marketplace's point-in-time balances and follows nextToken with the same arguments", async () => {
+    const { calls, fetchFn } = balancesFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ balances: [total.balances?.[0]], nextToken: null })
+        : jsonResponse({ balances: [total], nextToken: "page-2" }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const balances = await client.listBalances();
+
+    expect(balances.map((b) => b.balanceType)).toEqual(["TOTAL", "AVAILABLE"]);
+    expect(balances[0]?.balances?.[1]?.balances?.map((b) => b.balanceType)).toEqual([
+      "DEFERRED",
+      "ACCOUNT_LEVEL_RESERVE",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/balances");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.has("asOfDate")).toBe(false);
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listBalances).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("reads balances wrapped in payload, the shape listSummary uses live", async () => {
+    const { fetchFn } = balancesFetch(() => jsonResponse({ payload: FINANCE_BALANCES_FIXTURE }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    const balances = await client.listBalances();
+    expect(
+      balances.map((b) => [
+        b.partnerMetadata?.accountType,
+        b.balanceType,
+        b.amount?.currencyAmount,
+      ]),
+    ).toEqual([
+      ["COD_FEES", "TOTAL", 300],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL", 1250.75],
+    ]);
+  });
+
+  it("rejects a page without a balances array instead of reading it as no balances, and does not retry a 403", async () => {
+    for (const body of [{}, { payload: {} }, { balances: null }]) {
+      const { fetchFn } = balancesFetch(() => jsonResponse(body));
+      const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+      await expect(client.listBalances()).rejects.toThrow();
+    }
+
+    const denied = balancesFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient.listBalances().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|balances");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(await client.listBalances()).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 

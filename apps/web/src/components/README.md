@@ -7,7 +7,7 @@ App-level React components: shell and navigation, tables, status and state displ
 ## Interface
 
 - Shell: `app-shell.tsx`, `navigation.tsx`, `session-controls.tsx`, `theme-provider.tsx`, `theme-toggle.tsx`, `api-health-indicator.tsx`.
-- Data views: `orders-table.tsx`, `sku-costs-table.tsx`, `stat-card.tsx`, `page-header.tsx`, `page-size-select.tsx`, `refresh-button.tsx`.
+- Data views: `orders-table.tsx`, `sku-costs-table.tsx`, `returns-to-mark-table.tsx`, `stat-card.tsx`, `page-header.tsx`, `page-size-select.tsx`, `refresh-button.tsx`.
 - States: `empty-state.tsx`, `error-state.tsx`, `table-skeleton.tsx`.
 - `status-badge.tsx`: `StatusBadge`, `StatusTone`, `StatusKind`, `StatusPresentation`, `getStatusPresentation`, `ORDER_STATUSES`, `DERIVED_ORDER_STATUSES`, `PACKAGE_STATUSES` - maps `FulfillmentStatus`, `PackageStatusCode` and `DerivedDisplayStatus` to a text label plus `Badge` tone.
 - `login-form.tsx`.
@@ -20,7 +20,7 @@ App-level React components: shell and navigation, tables, status and state displ
 
 ## Side Effects
 
-- Client components call only the app's own `/api/*` routes; no direct database or Amazon access: `/api/health` (`api-health-indicator.tsx`), `/api/session/account` and `/api/auth/logout` (`session-controls.tsx`), `/api/auth/login` (`login-form.tsx`), `/api/sku-costs` and `/api/sku-costs/bulk` (`sku-costs-table.tsx`). Order-detail calls are listed in [order-detail](./order-detail/README.md).
+- Client components call only the app's own `/api/*` routes; no direct database or Amazon access: `/api/health` (`api-health-indicator.tsx`), `/api/session/account` and `/api/auth/logout` (`session-controls.tsx`), `/api/auth/login` (`login-form.tsx`), `/api/sku-costs` and `/api/sku-costs/bulk` (`sku-costs-table.tsx`), `/api/order-cost-treatment` (`returns-to-mark-table.tsx`). Order-detail calls are listed in [order-detail](./order-detail/README.md).
 
 ## Verification
 

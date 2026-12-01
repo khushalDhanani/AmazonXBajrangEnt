@@ -91,7 +91,7 @@ export async function resolveActiveSellerAccount(
 
 /**
  * Like `resolveActiveSellerAccount`, but returns an empty context if the database is unreachable
- * so layouts can still render page-level database error states.
+ * so layouts can still render page-level database error states. Any other error is thrown.
  */
 export async function safeResolveSellerAccounts(
   db: Database,
@@ -99,7 +99,8 @@ export async function safeResolveSellerAccounts(
 ): Promise<ActiveSellerContext> {
   try {
     return await resolveActiveSellerAccount(db, session);
-  } catch {
+  } catch (error: unknown) {
+    if (!isDatabaseUnreachable(error)) throw error;
     return { accounts: [], activeAccount: null };
   }
 }

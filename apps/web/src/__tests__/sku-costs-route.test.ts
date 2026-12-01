@@ -1,4 +1,10 @@
-import { ensureSellerAccount, getSkuCostMapForAccount, saveOrder } from "@amazonxbaj/db";
+import {
+  ensureSellerAccount,
+  getSkuCostMapForAccount,
+  saveOrder,
+  skuCostVersions,
+  upsertSkuCost,
+} from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import { ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -189,5 +195,49 @@ describe("POST /api/sku-costs", () => {
     mockAuthenticated = false;
     const unauth = await POST(jsonRequest({ sku: "KURTI-RD-L", cogs: "100", packaging: "5" }));
     expect(unauth.status).toBe(401);
+  });
+
+  it("rejects a malformed or future effective date with 400 and saves nothing", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
+    const cases: [unknown, string][] = [
+      ["2026-13-01", "Effective date must be a date as YYYY-MM-DD"],
+      ["01/05/2026", "Effective date must be a date as YYYY-MM-DD"],
+      ["2999-01-01", "Effective date must be today or earlier"],
+    ];
+    for (const [effectiveFrom, error] of cases) {
+      const res = await POST(jsonRequest({ sku: "KURTI-RD-L", cogs: "100", effectiveFrom }));
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error });
+    }
+    expect((await getSkuCostMapForAccount(testDb.db, account.id)).size).toBe(0);
+    const ok = await POST(
+      jsonRequest({ sku: "KURTI-RD-L", cogs: "100", effectiveFrom: "2026-05-01" }),
+    );
+    expect(ok.status).toBe(200);
+  });
+
+  it("passes a dated save to the database as a version from that date, keeping the current cost", async () => {
+    if (!testDb) throw new Error("missing testDb");
+    const account = await ensureSellerAccount(testDb.db, "My store");
+    for (const order of ORDER_FIXTURES) await saveOrder(testDb.db, account.id, order);
+    await upsertSkuCost(testDb.db, {
+      sellerAccountId: account.id,
+      sku: "KURTI-RD-L",
+      cogsMinor: 25000n,
+    });
+
+    const res = await POST(
+      jsonRequest({ sku: "KURTI-RD-L", cogs: "100", packaging: null, effectiveFrom: "2026-05-01" }),
+    );
+    expect(res.status).toBe(200);
+    const dated = (await testDb.db.select().from(skuCostVersions)).find(
+      (v) => v.cogsMinor === 10000n,
+    );
+    expect(dated?.effectiveFrom.toISOString()).toBe("2026-04-30T18:30:00.000Z");
+    expect(
+      (await getSkuCostMapForAccount(testDb.db, account.id)).get("KURTI-RD-L")?.cogsMinor,
+    ).toBe(25000n);
   });
 });

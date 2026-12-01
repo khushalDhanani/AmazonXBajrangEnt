@@ -2,6 +2,8 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    // Blocks any non-local fetch, so no test can reach Amazon (CT-15).
+    setupFiles: ["../../packages/spapi/src/__tests__/no-network-setup.ts"],
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],

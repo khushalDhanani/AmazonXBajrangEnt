@@ -4,6 +4,7 @@ import {
   char,
   customType,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -21,6 +22,8 @@ export type SyncStream =
   | "reports"
   | "returns"
   | "listings"
+  | "finances_summary"
+  | "finances_balances"
   /** Per-report-type high-water mark of the returns report ingestion. */
   | `returns_report:${string}`;
 
@@ -29,7 +32,6 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
   dataType: () => "bytea",
 });
 export type ReturnFulfillmentType = "MFN" | "FBA";
-export type TaxReportType = "B2B" | "B2C";
 
 export const sellerAccounts = pgTable("seller_accounts", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -261,44 +263,84 @@ export const finBreakdownLines = pgTable(
   ],
 );
 
-export const taxLines = pgTable(
-  "tax_lines",
+/**
+ * Amazon's account-level money summary (Finances API v2024-06-19 listSummary), one row per seller,
+ * marketplace, account type and month (`period_start` is the 1st). Figures as Amazon reports them; never used for profit.
+ */
+export const finSummaries = pgTable(
+  "fin_summaries",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     sellerAccountId: uuid("seller_account_id")
       .notNull()
       .references(() => sellerAccounts.id, { onDelete: "cascade" }),
-    reportType: text("report_type").$type<TaxReportType>().notNull(),
-    amazonOrderId: text("amazon_order_id").notNull(),
-    sku: text("sku").notNull(),
-    asin: text("asin"),
-    hsnCode: text("hsn_code"),
-    invoiceNumber: text("invoice_number").notNull(),
-    invoiceDate: timestamp("invoice_date", { withTimezone: true, mode: "date" }),
-    taxableValueMinor: bigint("taxable_value_minor", { mode: "bigint" }),
-    cgstMinor: bigint("cgst_minor", { mode: "bigint" }),
-    sgstMinor: bigint("sgst_minor", { mode: "bigint" }),
-    utgstMinor: bigint("utgst_minor", { mode: "bigint" }),
-    igstMinor: bigint("igst_minor", { mode: "bigint" }),
-    cessMinor: bigint("cess_minor", { mode: "bigint" }),
-    tcsCgstMinor: bigint("tcs_cgst_minor", { mode: "bigint" }),
-    tcsSgstMinor: bigint("tcs_sgst_minor", { mode: "bigint" }),
-    tcsUtgstMinor: bigint("tcs_utgst_minor", { mode: "bigint" }),
-    tcsIgstMinor: bigint("tcs_igst_minor", { mode: "bigint" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    accountType: text("account_type").notNull(),
+    periodStart: date("period_start", { mode: "string" }).notNull(),
+    periodEnd: date("period_end", { mode: "string" }).notNull(),
+    netProceedsMinor: bigint("net_proceeds_minor", { mode: "bigint" }).notNull(),
     currency: char("currency", { length: 3 }).notNull(),
-    extra: jsonb("extra").$type<unknown>(),
-    sourceReportId: text("source_report_id"),
-    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
-    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
   },
   (t) => [
-    index("tax_lines_seller_account_idx").on(t.sellerAccountId),
-    unique("tax_lines_dedup_uidx").on(
+    // One row per month: a re-fetch replaces it, even though the current month's end moves daily.
+    unique("fin_summaries_period_uidx").on(
       t.sellerAccountId,
-      t.reportType,
-      t.amazonOrderId,
-      t.sku,
-      t.invoiceNumber,
+      t.marketplaceId,
+      t.accountType,
+      t.periodStart,
+    ),
+  ],
+);
+
+/** One breakdown of a summary at any depth; `path` joins the breakdown types with "/". */
+export const finSummaryLines = pgTable(
+  "fin_summary_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    summaryId: uuid("summary_id")
+      .notNull()
+      .references(() => finSummaries.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    breakdownType: text("breakdown_type").notNull(),
+    depth: integer("depth").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+  },
+  (t) => [unique("fin_summary_lines_path_uidx").on(t.summaryId, t.path)],
+);
+
+/**
+ * Amazon's account balances (Finances API v2024-06-19 listBalances), one row per seller,
+ * marketplace, account type, Asia/Kolkata day and balance at any depth; `path` joins the balance
+ * types with "/". A re-fetch on the same day replaces that day's rows. Never used for profit.
+ */
+export const finBalances = pgTable(
+  "fin_balances",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    accountType: text("account_type").notNull(),
+    snapshotDate: date("snapshot_date", { mode: "string" }).notNull(),
+    path: text("path").notNull(),
+    balanceType: text("balance_type").notNull(),
+    depth: integer("depth").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    // Kept as Amazon sends it: the docs state no offset; the live India value has one ("+05:30").
+    lastUpdatedTime: text("last_updated_time"),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => [
+    unique("fin_balances_snapshot_uidx").on(
+      t.sellerAccountId,
+      t.marketplaceId,
+      t.accountType,
+      t.snapshotDate,
+      t.path,
     ),
   ],
 );

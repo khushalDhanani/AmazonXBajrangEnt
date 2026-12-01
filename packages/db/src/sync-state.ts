@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, like, or, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import type { Database } from "./db.ts";
 import { syncState, type SyncStream } from "./schema.ts";
@@ -152,4 +152,104 @@ export async function readSyncCursor(
     .where(and(eq(syncState.sellerAccountId, sellerAccountId), eq(syncState.stream, stream)))
     .limit(1);
   return row?.cursorTime ?? null;
+}
+
+export type SyncHealthStatus = "ok" | "stale" | "error" | "never_run" | "manual";
+
+export interface SyncHealthRow {
+  /**
+   * `orders`, `finances`, `finances_summary`, `finances_balances`, `listings`, `returns_report:<report type>`, or
+   * `returns` before any.
+   */
+  stream: string;
+  lastSuccessAt: Date | null;
+  lastError: string | null;
+  status: SyncHealthStatus;
+}
+
+const MINUTE_MS = 60_000;
+/**
+ * Stale after twice the worker's interval: orders 15 min, finances 60 min, returns, the monthly
+ * finance summary and the balances 24 h. Listings
+ * run only by hand while the worker's schedule is off, so they are never stale.
+ * shortcut: copies the worker's default intervals; update these when SYNC_INTERVAL_MINUTES,
+ * FINANCES_SYNC_INTERVAL_MINUTES or the returns schedule change.
+ */
+const STALE_AFTER_MS: Record<string, number | null> = {
+  orders: 2 * 15 * MINUTE_MS,
+  finances: 2 * 60 * MINUTE_MS,
+  finances_summary: 2 * 24 * 60 * MINUTE_MS,
+  finances_balances: 2 * 24 * 60 * MINUTE_MS,
+  listings: null,
+};
+const RETURNS_STALE_AFTER_MS = 2 * 24 * 60 * MINUTE_MS;
+
+function healthStatus(
+  stream: string,
+  lastSuccessAt: Date | null,
+  lastError: string | null,
+  now: Date,
+): SyncHealthStatus {
+  if (lastError !== null) return "error";
+  const staleAfter = stream.startsWith("returns")
+    ? RETURNS_STALE_AFTER_MS
+    : (STALE_AFTER_MS[stream] ?? null);
+  if (staleAfter === null) return lastSuccessAt === null ? "never_run" : "manual";
+  if (lastSuccessAt === null) return "never_run";
+  return now.getTime() - lastSuccessAt.getTime() > staleAfter ? "stale" : "ok";
+}
+
+/**
+ * Last success, last error and status of each sync job for one seller account. Returns use the
+ * per-report-type rows; the old `returns` row is no longer written and is left out.
+ */
+export async function listSyncHealth(
+  db: Database,
+  sellerAccountId: string,
+  now: Date,
+): Promise<SyncHealthRow[]> {
+  const rows = await db
+    .select({
+      stream: syncState.stream,
+      lastSuccessAt: syncState.lastSuccessAt,
+      lastError: syncState.lastError,
+    })
+    .from(syncState)
+    .where(
+      and(
+        eq(syncState.sellerAccountId, sellerAccountId),
+        or(
+          inArray(syncState.stream, [
+            "orders",
+            "finances",
+            "finances_summary",
+            "finances_balances",
+            "listings",
+          ]),
+          like(syncState.stream, "returns\\_report:%"),
+        ),
+      ),
+    );
+  const byStream = new Map(rows.map((row) => [row.stream as string, row]));
+  const returnTypes = [...byStream.keys()].filter((s) => s.startsWith("returns_report:")).sort();
+  // No returns report has run yet: one "returns" row, shown as never run.
+  const streams = [
+    "orders",
+    "finances",
+    "finances_summary",
+    "finances_balances",
+    ...(returnTypes.length > 0 ? returnTypes : ["returns"]),
+    "listings",
+  ];
+  return streams.map((stream) => {
+    const row = byStream.get(stream);
+    const lastSuccessAt = row?.lastSuccessAt ?? null;
+    const lastError = row?.lastError ?? null;
+    return {
+      stream,
+      lastSuccessAt,
+      lastError,
+      status: healthStatus(stream, lastSuccessAt, lastError, now),
+    };
+  });
 }

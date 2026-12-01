@@ -54,11 +54,17 @@ export {
   searchOrdersResponseSchema,
 } from "./schemas.js";
 export {
+  financeBalanceSchema,
   financeBreakdownSchema,
   financeTransactionSchema,
+  financialSummarySchema,
+  listBalancesResponseSchema,
+  listSummaryResponseSchema,
   listTransactionsResponseSchema,
+  type FinanceBalance,
   type FinanceBreakdown,
   type FinanceTransaction,
+  type FinancialSummary,
 } from "./finances.js";
 export { LwaTokenClient, type LwaTokenClientOptions } from "./token-client.js";
 export {

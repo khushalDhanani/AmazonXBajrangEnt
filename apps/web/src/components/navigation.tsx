@@ -2,6 +2,9 @@
 
 import {
   Boxes,
+  CalendarRange,
+  ClipboardCheck,
+  HeartPulse,
   Landmark,
   LayoutDashboard,
   type LucideIcon,
@@ -12,6 +15,7 @@ import {
   ReceiptIndianRupee,
   Settings,
   Truck,
+  Undo2,
   Wallet,
 } from "lucide-react";
 import Link from "next/link";
@@ -35,6 +39,10 @@ const NAV_ITEMS: readonly NavItem[] = [
   { label: "Orders", icon: Package, href: "/orders" },
   { label: "Shipping", icon: Truck },
   { label: "Finance", icon: Wallet, href: "/finance" },
+  { label: "Monthly summary", icon: CalendarRange, href: "/finance-summary" },
+  { label: "Returns to mark", icon: Undo2, href: "/returns-to-mark" },
+  { label: "Data quality", icon: ClipboardCheck, href: "/data-quality" },
+  { label: "Sync health", icon: HeartPulse, href: "/sync-health" },
   { label: "SKU Costs", icon: Boxes, href: "/sku-costs" },
   { label: "GST and Tax", icon: Landmark },
   { label: "Settings", icon: Settings },
