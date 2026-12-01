@@ -67,6 +67,19 @@ test.describe("orders list (synthetic test fixtures)", () => {
     await expect(orderLinks(page)).toHaveCount(SEEDED_ORDER_COUNT);
   });
 
+  test("shows the configured India marketplace by name, in rows and in the filter", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    const table = page.getByRole("table");
+    await expect(table.getByRole("cell", { name: "Amazon.in", exact: true }).first()).toBeVisible();
+    await expect(table.getByText("A21TJRUUN4KGV")).toHaveCount(0);
+    // The option reads "Amazon.in" but still filters by the marketplace ID.
+    await chooseFilter(page, "Marketplace", "Amazon.in");
+    await applyFilters(page);
+    await expect(page).toHaveURL(/marketplace=A21TJRUUN4KGV/);
+  });
+
   test("text search matches order IDs and SKUs", async ({ page }) => {
     await page.goto("/orders");
     const search = page.getByRole("searchbox", { name: "Search" });

@@ -225,7 +225,7 @@ export function OrdersTable({
                   key={column.key}
                   className={cn(
                     "numeric" in column && column.numeric && "text-right",
-                    (column.key === "tracking" || column.key === "marketplace") && "font-mono",
+                    column.key === "tracking" && "font-mono",
                   )}
                 >
                   {cellContent(row, column.key)}
