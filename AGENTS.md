@@ -310,7 +310,7 @@ For changes to `packages/shared` or code used by multiple apps:
 
 - The Orders API has no return status. Returns come from the Reports API v2021-06-30 (`createReport`, then poll `getReport`, then `getReportDocument`, then download): `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (MFN, at most 60 days per request) and `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA` (FBA).
 - Roles (Amazon report type pages, listed with commas and no "and" or "or"): MFN lists Inventory and Order Tracking, Direct to Consumer Shipping (Restricted); FBA lists Pricing, Amazon Fulfillment.
-- Every report row is saved raw (`raw_payloads`, source `returns_report_<reportType>`). FBA rows are mapped with their documented keys into `order_returns`; MFN rows stay raw until the exact header text is verified.
+- Every report row is saved raw (`raw_payloads`, source `returns_report_<reportType>`). FBA rows are mapped with their documented keys into `order_returns`. MFN flat-file rows are also typed into `returns_mfn` and mapped into `order_returns` by their column names, which match the display names in Amazon's docs and were confirmed against real India report files (`apps/worker/src/sync/returns-reports/parsers.ts`, `apps/worker/src/sync/returns-sync.ts:mapMfnReturnRow`).
 - `order_returns` holds one row per return event (unique on seller, fulfillment type, order ID, SKU and return-event ID), so repeat returns add up. The FBA report has no RMA ID or refund amount: keep them null, never zero.
 - "Returned" and "Partially returned" are derived at read time; never overwrite `orders.fulfillment_status`. "Delivered" for MERCHANT orders means every package is `DELIVERED`; FBA delivery is "unknown".
 - Report documents are GZIP-compressed when `compressionAlgorithm` says so, and decoded with the charset from the download's Content-Type. The presigned URL is not an SP-API endpoint: never send the access token to it.
@@ -581,7 +581,6 @@ The following are not confirmed and must not be hardcoded or assumed:
 - Some item-level tax fields.
 - Unverified tax calculation rules.
 - Unverified Amazon API fields or behaviours.
-- The exact column headers of `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (the docs list display names only).
 - Whether the returns reports are available in the India store.
 - The `return-date` format in the FBA returns report.
 
