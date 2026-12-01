@@ -6,3 +6,6 @@ allowBuilds:
 overrides:
   # GHSA-ghv9-86vm-4v8m: cross-spawn <7.1.0 (via shadcn > execa); stays on major 7, which execa expects.
   cross-spawn: ^7.1.2
+  # GHSA-67mh-4wv8-2f99: esbuild <=0.24.2 (via drizzle-kit > @esbuild-kit/esm-loader > @esbuild-kit/core-utils);
+  # the latest drizzle-kit still depends on it, so only that path is moved to the version drizzle-kit itself uses.
+  "@esbuild-kit/core-utils>esbuild": ^0.25.0
