@@ -3,3 +3,6 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: true
+overrides:
+  # GHSA-ghv9-86vm-4v8m: cross-spawn <7.1.0 (via shadcn > execa); stays on major 7, which execa expects.
+  cross-spawn: ^7.1.2
