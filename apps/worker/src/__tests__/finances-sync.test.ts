@@ -134,15 +134,26 @@ describe("finances sync", () => {
       ),
     ).toBe(6);
 
-    // Later run well past lookback: orders that already have transactions are skipped, while
-    // non-cancelled orders that still have 0 transactions (48h+ lag) continue to be checked.
+    // Later run well past lookback: these orders still hold a DEFERRED transaction (the fixture
+    // postage), so they keep being checked until Amazon releases the funds.
     const laterClient = fixtureClient();
     await syncAllAccountsFinances(
       makeDeps(db, laterClient, new Date("2027-02-01T00:00:00.000Z"), 30),
     );
-    expect(laterClient.calls).not.toContain("408-1000002-2222222");
-    expect(laterClient.calls).not.toContain("408-1000003-3333333");
-    expect(laterClient.calls).not.toContain("408-1000010-1010101");
+    expect(laterClient.calls).toContain("408-1000002-2222222");
+    expect(laterClient.calls).toContain("408-1000003-3333333");
+    expect(laterClient.calls).toContain("408-1000010-1010101");
+
+    // Once nothing is DEFERRED, an order past the lookback with transactions is skipped.
+    await testDb?.pool.query(
+      "UPDATE fin_transactions SET transaction_status = 'RELEASED' WHERE amazon_order_id = $1",
+      ["408-1000002-2222222"],
+    );
+    const releasedClient = fixtureClient();
+    await syncAllAccountsFinances(
+      makeDeps(db, releasedClient, new Date("2027-02-01T00:00:00.000Z"), 30),
+    );
+    expect(releasedClient.calls).not.toContain("408-1000002-2222222");
   });
 
   it("skips an account whose finances lease is already held", async (ctx) => {
