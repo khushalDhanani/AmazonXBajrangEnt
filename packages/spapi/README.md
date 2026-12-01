@@ -25,7 +25,7 @@ The only workspace package allowed to call Amazon SP-API. It covers Orders v2026
 
 ## Invariants
 
-- `SPAPI_MODE` defaults to `mock` [src/config.ts:spApiEnvSchema]. In mock mode the client creates no HTTP client and makes no Amazon calls. `searchOrders` returns an empty page, `getOrder` throws NotFound, and report rows are `[]` [src/client.ts:SpApiClient]. Operations that have no safe empty result (for example listings) throw `SpApiValidationError` [src/client.ts:628].
+- `SPAPI_MODE` defaults to `mock` [src/config.ts:spApiEnvSchema]. In mock mode the client creates no HTTP client and makes no Amazon calls. `searchOrders` returns an empty page, `getOrder` throws NotFound, and report rows are `[]` [src/client.ts:SpApiClient]. Operations that have no safe empty result (for example listings) throw `SpApiValidationError` [src/client.ts:697-702].
 - `searchOrders` needs exactly one of `createdAfter` and `lastUpdatedAfter`. `createdBefore` and `lastUpdatedBefore` must be at least 2 minutes in the past [src/client.ts:validateSearchOrdersParams].
 - `includedData` must be a value in `ORDERS_INCLUDED_DATA_VALUES`. `BUYER` and `RECIPIENT` are rejected [src/client.ts:validateIncludedData].
 - Every SP-API request sends `x-amz-access-token` and `user-agent`. There is no AWS signing [src/http-client.ts:requestWithMeta].

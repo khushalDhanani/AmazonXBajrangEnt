@@ -6,8 +6,8 @@ Long-running background process that syncs Amazon SP-API data (orders, returns r
 
 ## Local Interface & Invariants
 
-- `src/index.ts`: refuses to start if migrations are pending, then starts schedulers: orders (`syncIntervalMinutes`), returns (24h), finances (`financesSyncIntervalMinutes`), the monthly finance summary (24h; skipped in mock mode), listings (24h, only with `SYNC_SCHEDULE_ENABLED=true` and a usable `SPAPI_SELLER_ID`; its first run waits 24h unless `LISTINGS_SYNC_ON_START=true`, `src/index.ts:44-71`).
-- In mock mode the returns run is skipped entirely and logs "Returns reports skipped: SPAPI_MODE is mock" (`src/runtime.ts:176-179`).
+- `src/index.ts`: refuses to start if migrations are pending, then starts schedulers: orders (`syncIntervalMinutes`), returns (24h), finances (`financesSyncIntervalMinutes`), the monthly finance summary (24h; skipped in mock mode), listings (24h, only with `SYNC_SCHEDULE_ENABLED=true` and a usable `SPAPI_SELLER_ID`; its first run waits 24h unless `LISTINGS_SYNC_ON_START=true`, `src/index.ts:54-75`).
+- In mock mode the returns run is skipped entirely and logs "Returns reports skipped: SPAPI_MODE is mock" (`src/runtime.ts:186-190`).
 - `src/runtime.ts`: `createWorkerRuntime()` wires database, SP-API clients and a Redis rate limiter per seller account (outside mock mode); `configuredReturnsReportTypes`.
 - `src/scheduler.ts`: `startScheduler`, `createShutdownHandler`, `FORCE_EXIT_MS` (abort in-flight run on shutdown).
 - `src/config.ts`: `loadWorkerConfig` returning `WorkerConfig`.
@@ -15,7 +15,7 @@ Long-running background process that syncs Amazon SP-API data (orders, returns r
 
 ## Worker settings (environment variables)
 
-Read by `loadWorkerConfig` (`src/config.ts:85-107`). All are optional: an unset or empty value uses the default. These are tuning settings, not secrets. Integers must be whole numbers at or above the minimum, and booleans must be `true` or `false`; anything else stops the worker with an error naming the variable.
+Read by `loadWorkerConfig` (`src/config.ts:85-108`). All are optional: an unset or empty value uses the default. These are tuning settings, not secrets. Integers must be whole numbers at or above the minimum, and booleans must be `true` or `false`; anything else stops the worker with an error naming the variable.
 
 | Variable                            | Purpose                                                                                                                                                                                                                                             | Required | Default                                |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------------------------- |
@@ -34,7 +34,7 @@ Read by `loadWorkerConfig` (`src/config.ts:85-107`). All are optional: an unset 
 | `SYNC_SCHEDULE_ENABLED`             | Enables the 24h listings sync schedule; off means no automatic listings calls                                                                                                                                                                       | Optional | `false`                                |
 | `LISTINGS_SYNC_ON_START`            | With the schedule enabled, run the first listings sync at start instead of after 24h                                                                                                                                                                | Optional | `false`                                |
 
-Other variables the worker needs come from other packages and are not listed here: `DATABASE_URL` (`src/runtime.ts:83`), `SPAPI_SELLER_ID` (read by `loadSpApiConfig`, checked by `sellerIdProblem` at `src/runtime.ts:129`, and by `src/seller-id-check.ts:17`), and the SP-API settings read by `loadSpApiConfig` (see [packages/spapi](../../packages/spapi/README.md)).
+Other variables the worker needs come from other packages and are not listed here: `DATABASE_URL` (`src/runtime.ts:93`), `SPAPI_SELLER_ID` (read by `loadSpApiConfig`, checked by `sellerIdProblem` at `src/runtime.ts:139`, and by `src/seller-id-check.ts:17`), and the SP-API settings read by `loadSpApiConfig` (see [packages/spapi](../../packages/spapi/README.md)).
 
 ## Subdirectories & System Boundaries
 
