@@ -47,6 +47,23 @@ test.describe("monthly summary (synthetic test fixtures)", () => {
     );
   });
 
+  test("shows Amazon's latest balances with sub-balances under their parent", async ({ page }) => {
+    await page.goto("/finance-summary");
+    const section = page.getByRole("region", { name: "Balances" });
+    // Fetched at 1 Dec 2026 04:00 UTC, shown in India time.
+    await expect(section).toContainText("As of 1 December 2026. Last updated 1 Dec 2026, 9:30 am.");
+    const table = section.getByRole("table");
+    await expect(table.getByRole("columnheader", { name: "Standard Orders" })).toBeVisible();
+    await expect(table.getByRole("row")).toHaveText([
+      /^Balance\s*Standard Orders$/,
+      /^TOTAL\s*₹1,250\.75$/,
+      /^AVAILABLE\s*₹1,000\.50$/,
+      /^RESERVED\s*₹250\.25$/,
+      /^ACCOUNT_LEVEL_RESERVE\s*₹50\.00$/,
+      /^DEFERRED\s*₹200\.25$/,
+    ]);
+  });
+
   test("a month with no stored summary shows the empty state", async ({ page }) => {
     const response = await page.goto("/finance-summary?month=2026-10");
     expect(response?.status()).toBe(200);

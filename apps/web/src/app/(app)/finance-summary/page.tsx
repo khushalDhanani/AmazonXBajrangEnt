@@ -1,6 +1,8 @@
 import {
   getFinancialSummaryMonth,
+  getLatestFinancialBalances,
   listFinancialSummaryMonths,
+  type StoredFinancialBalance,
   type StoredFinancialSummary,
 } from "@amazonxbaj/db";
 import type { Metadata } from "next";
@@ -32,6 +34,7 @@ const monthLabel = new Intl.DateTimeFormat("en-IN", {
   timeZone: "UTC",
 });
 const labelOf = (periodStart: string) => monthLabel.format(new Date(`${periodStart}T00:00:00Z`));
+const dayLabel = new Intl.DateTimeFormat("en-IN", { dateStyle: "long", timeZone: "UTC" });
 
 /** Sum of one line across account types, or null when a part is missing or not INR. */
 function total(cells: ({ amountMinor: bigint; currency: string } | undefined)[]): string {
@@ -104,6 +107,61 @@ function SummaryTable({ summaries }: { summaries: StoredFinancialSummary[] }) {
   );
 }
 
+/** Latest balances: one row per balance (sub-balances indented), one column per account type. */
+function BalancesTable({ balances }: { balances: StoredFinancialBalance[] }) {
+  const accountTypes = [...new Set(balances.map((b) => b.accountType))];
+  const rows = new Map<string, StoredFinancialBalance>();
+  for (const balance of balances) rows.set(balance.path, balance);
+  // "/" sorts before letters and "_", so every sub-balance follows its parent.
+  const paths = [...rows.keys()].sort();
+
+  return (
+    <Table containerClassName="overflow-auto rounded-xl border bg-card shadow-xs">
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead>Balance</TableHead>
+          {accountTypes.map((accountType) => (
+            <TableHead key={accountType} className="text-right">
+              {accountType}
+            </TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {paths.map((path) => {
+          const row = rows.get(path);
+          return (
+            <TableRow key={path}>
+              <TableCell
+                className={cn(
+                  "font-mono",
+                  row?.depth === 0 && "font-semibold",
+                  row?.depth === 1 && "pl-8",
+                  (row?.depth ?? 0) >= 2 && "pl-14",
+                )}
+              >
+                {row?.balanceType}
+              </TableCell>
+              {accountTypes.map((accountType) => {
+                const amount = balances.find(
+                  (b) => b.accountType === accountType && b.path === path,
+                );
+                return (
+                  <TableCell key={accountType} className="text-right tabular-nums">
+                    {amount
+                      ? formatStoredAmount(amount.amountMinor, amount.currency)
+                      : NOT_AVAILABLE}
+                  </TableCell>
+                );
+              })}
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
 export default async function FinanceSummaryPage({
   searchParams,
 }: {
@@ -121,6 +179,8 @@ export default async function FinanceSummaryPage({
       : (months[0] ?? null);
   const summaries =
     activeAccount && month ? await getFinancialSummaryMonth(db, activeAccount.id, month) : [];
+  const balances = activeAccount ? await getLatestFinancialBalances(db, activeAccount.id) : [];
+  const balancesFetchedAt = balances[0]?.fetchedAt ?? null;
   const fetchedAt = summaries.reduce<Date | null>(
     (latest, s) => (latest && latest > s.fetchedAt ? latest : s.fetchedAt),
     null,
@@ -133,6 +193,26 @@ export default async function FinanceSummaryPage({
         description="Figures as reported by Amazon for the whole account; not reconciled with order data and not used for profit."
         actions={<RefreshButton />}
       />
+      <section aria-labelledby="balances" className="mb-6 space-y-2">
+        <h2 id="balances" className="text-title font-semibold">
+          Balances
+        </h2>
+        {balances.length === 0 ? (
+          <EmptyState
+            title="Balances not synced yet"
+            description="The worker fetches Amazon's account balances once a day. They appear here after it runs."
+          />
+        ) : (
+          <>
+            <p className="text-body text-muted-foreground">
+              As of {dayLabel.format(new Date(`${balances[0]?.snapshotDate}T00:00:00Z`))}. Last
+              updated{" "}
+              {balancesFetchedAt ? formatDateTime(balancesFetchedAt.toISOString()) : NOT_AVAILABLE}.
+            </p>
+            <BalancesTable balances={balances} />
+          </>
+        )}
+      </section>
       {months.length > 0 ? (
         <nav aria-label="Months" className="mb-4 flex flex-wrap gap-2">
           {months.map((m) => (

@@ -11,13 +11,13 @@ Every Selling Partner API Amazon publishes, and which ones this project calls. C
 
 ## What the project calls
 
-| API            | Version     | Operations                                        | Called from                                                                                                  |
-| -------------- | ----------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Orders         | v2026-01-01 | `searchOrders`, `getOrder`                        | `client.ts:297`, `client.ts:332`; worker `orders-sync.ts`, `orders-backfill.ts`                              |
-| Finances       | v2024-06-19 | `listTransactions` (by `ORDER_ID`), `listSummary` | `client.ts:368`, `client.ts:409`; worker `finances-sync.ts`, `finance-summary-sync.ts`, `orders-backfill.ts` |
-| Listings Items | v2021-08-01 | `searchListingsItems`                             | `client.ts:450`; worker `listings-sync.ts`                                                                   |
-| Catalog Items  | v2022-04-01 | `getCatalogItem`                                  | `client.ts:503`; worker `catalog-sync.ts`                                                                    |
-| Reports        | v2021-06-30 | `createReport`, `getReport`, `getReportDocument`  | `client.ts:529-552`; worker `returns-reports/run.ts`, `orders-backfill.ts`                                   |
+| API            | Version     | Operations                                                        | Called from                                                                                                                                               |
+| -------------- | ----------- | ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Orders         | v2026-01-01 | `searchOrders`, `getOrder`                                        | `client.ts:297`, `client.ts:332`; worker `orders-sync.ts`, `orders-backfill.ts`                                                                           |
+| Finances       | v2024-06-19 | `listTransactions` (by `ORDER_ID`), `listSummary`, `listBalances` | `client.ts:368`, `client.ts:409`, `client.ts:451`; worker `finances-sync.ts`, `finance-summary-sync.ts`, `finance-balances-sync.ts`, `orders-backfill.ts` |
+| Listings Items | v2021-08-01 | `searchListingsItems`                                             | `client.ts:450`; worker `listings-sync.ts`                                                                                                                |
+| Catalog Items  | v2022-04-01 | `getCatalogItem`                                                  | `client.ts:503`; worker `catalog-sync.ts`                                                                                                                 |
+| Reports        | v2021-06-30 | `createReport`, `getReport`, `getReportDocument`                  | `client.ts:529-552`; worker `returns-reports/run.ts`, `orders-backfill.ts`                                                                                |
 
 Report types requested (`reports.ts`): `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE`, `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA`, plus optional `GET_XML_RETURNS_DATA_BY_RETURN_DATE`, `GET_XML_MFN_PRIME_RETURNS_REPORT`, `GET_CSV_MFN_PRIME_RETURNS_REPORT`, `GET_XML_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FLAT_FILE_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FBA_FULFILLMENT_CUSTOMER_SHIPMENT_REPLACEMENT_DATA` and `GET_FBA_REIMBURSEMENTS_DATA`.
 
@@ -27,13 +27,13 @@ Operation lists come from the API Reference sections in llms.txt (checked 2026-1
 
 Operations missing from the 5 APIs the project uses:
 
-| API                        | Implemented                                      | Not implemented                                                                                                         |
-| -------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| Orders v2026-01-01         | `searchOrders`, `getOrder`                       | None                                                                                                                    |
-| Finances v2024-06-19       | `listTransactions`, `listSummary`                | `listBalances`                                                                                                          |
-| Listings Items v2021-08-01 | `searchListingsItems`                            | `getListingsItem`, `putListingsItem`, `patchListingsItem`, `deleteListingsItem`                                         |
-| Catalog Items v2022-04-01  | `getCatalogItem`                                 | `searchCatalogItems`                                                                                                    |
-| Reports v2021-06-30        | `createReport`, `getReport`, `getReportDocument` | `getReports`, `cancelReport`, `getReportSchedules`, `getReportSchedule`, `createReportSchedule`, `cancelReportSchedule` |
+| API                        | Implemented                                       | Not implemented                                                                                                         |
+| -------------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Orders v2026-01-01         | `searchOrders`, `getOrder`                        | None                                                                                                                    |
+| Finances v2024-06-19       | `listTransactions`, `listSummary`, `listBalances` | None                                                                                                                    |
+| Listings Items v2021-08-01 | `searchListingsItems`                             | `getListingsItem`, `putListingsItem`, `patchListingsItem`, `deleteListingsItem`                                         |
+| Catalog Items v2022-04-01  | `getCatalogItem`                                  | `searchCatalogItems`                                                                                                    |
+| Reports v2021-06-30        | `createReport`, `getReport`, `getReportDocument`  | `getReports`, `cancelReport`, `getReportSchedules`, `getReportSchedule`, `createReportSchedule`, `cancelReportSchedule` |
 
 APIs not used at all (56):
 

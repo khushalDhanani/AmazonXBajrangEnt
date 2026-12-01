@@ -65,6 +65,13 @@ export {
   type SaveFinTransactionsOptions,
 } from "./finances.ts";
 export {
+  getLatestFinancialBalances,
+  saveFinancialBalances,
+  type BalanceInput,
+  type SaveFinancialBalancesInput,
+  type StoredFinancialBalance,
+} from "./fin-balances.ts";
+export {
   getFinanceSummarySyncStart,
   getFinancialSummaryMonth,
   listFinancialSummaryMonths,

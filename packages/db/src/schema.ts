@@ -23,6 +23,7 @@ export type SyncStream =
   | "returns"
   | "listings"
   | "finances_summary"
+  | "finances_balances"
   /** Per-report-type high-water mark of the returns report ingestion. */
   | `returns_report:${string}`;
 
@@ -308,6 +309,41 @@ export const finSummaryLines = pgTable(
     currency: char("currency", { length: 3 }).notNull(),
   },
   (t) => [unique("fin_summary_lines_path_uidx").on(t.summaryId, t.path)],
+);
+
+/**
+ * Amazon's account balances (Finances API v2024-06-19 listBalances), one row per seller,
+ * marketplace, account type, Asia/Kolkata day and balance at any depth; `path` joins the balance
+ * types with "/". A re-fetch on the same day replaces that day's rows. Never used for profit.
+ */
+export const finBalances = pgTable(
+  "fin_balances",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    accountType: text("account_type").notNull(),
+    snapshotDate: date("snapshot_date", { mode: "string" }).notNull(),
+    path: text("path").notNull(),
+    balanceType: text("balance_type").notNull(),
+    depth: integer("depth").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    // Kept as Amazon sends it: the docs give it in marketplace local time without a stated offset.
+    lastUpdatedTime: text("last_updated_time"),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => [
+    unique("fin_balances_snapshot_uidx").on(
+      t.sellerAccountId,
+      t.marketplaceId,
+      t.accountType,
+      t.snapshotDate,
+      t.path,
+    ),
+  ],
 );
 
 export const taxLines = pgTable(

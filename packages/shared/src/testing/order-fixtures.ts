@@ -795,3 +795,34 @@ export const FINANCE_SUMMARY_FIXTURE = {
     ],
   },
 } as const;
+
+const balance = (balanceType: string, amount: number, children: unknown[] | null = null) => ({
+  partnerMetadata: {
+    partnerId: "SYNTHETICPARTNER",
+    accountType: "Standard Orders",
+    marketplaceId: "A21TJRUUN4KGV",
+  },
+  balanceType,
+  amount: { currencyAmount: amount, currencyCode: "INR" },
+  balances: children,
+  asOfDate: null,
+  lastUpdatedTime: "2026-12-01T09:30:00",
+});
+
+/**
+ * Synthetic listBalances response in the documented shape (top-level balances, sub-balances in
+ * `balances`). Every amount is invented; RESERVED is DEFERRED plus ACCOUNT_LEVEL_RESERVE and TOTAL is
+ * AVAILABLE plus RESERVED. The nesting is not verified against a live India response.
+ */
+export const FINANCE_BALANCES_FIXTURE = {
+  nextToken: null,
+  balances: [
+    balance("TOTAL", 1250.75, [
+      balance("AVAILABLE", 1000.5),
+      balance("RESERVED", 250.25, [
+        balance("DEFERRED", 200.25),
+        balance("ACCOUNT_LEVEL_RESERVE", 50),
+      ]),
+    ]),
+  ],
+} as const;

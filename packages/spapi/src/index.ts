@@ -54,11 +54,14 @@ export {
   searchOrdersResponseSchema,
 } from "./schemas.js";
 export {
+  financeBalanceSchema,
   financeBreakdownSchema,
   financeTransactionSchema,
   financialSummarySchema,
+  listBalancesResponseSchema,
   listSummaryResponseSchema,
   listTransactionsResponseSchema,
+  type FinanceBalance,
   type FinanceBreakdown,
   type FinanceTransaction,
   type FinancialSummary,

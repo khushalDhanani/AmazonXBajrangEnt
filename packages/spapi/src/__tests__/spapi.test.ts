@@ -1,6 +1,7 @@
 import { Writable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import {
+  FINANCE_BALANCES_FIXTURE,
   FINANCE_SUMMARY_FIXTURE,
   FINANCE_TRANSACTION_FIXTURES,
   ORDER_FIXTURES,
@@ -1717,6 +1718,80 @@ describe("Finances API v2024-06-19 listSummary (mocked fetch, synthetic summary)
     await expect(
       client.listFinancialSummaries({ periodStart: "2026-11", periodEnd: "2026-11-30" }),
     ).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("Finances API v2024-06-19 listBalances (mocked fetch, synthetic balances)", () => {
+  function balancesFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|balances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+  const [total] = FINANCE_BALANCES_FIXTURE.balances;
+
+  it("asks for the India marketplace's point-in-time balances and follows nextToken with the same arguments", async () => {
+    const { calls, fetchFn } = balancesFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ balances: [total.balances?.[0]], nextToken: null })
+        : jsonResponse({ balances: [total], nextToken: "page-2" }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const balances = await client.listBalances();
+
+    expect(balances.map((b) => b.balanceType)).toEqual(["TOTAL", "AVAILABLE"]);
+    expect(balances[0]?.balances?.[1]?.balances?.map((b) => b.balanceType)).toEqual([
+      "DEFERRED",
+      "ACCOUNT_LEVEL_RESERVE",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/balances");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.has("asOfDate")).toBe(false);
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listBalances).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("reads balances wrapped in payload, the shape listSummary uses live", async () => {
+    const { fetchFn } = balancesFetch(() => jsonResponse({ payload: FINANCE_BALANCES_FIXTURE }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    const balances = await client.listBalances();
+    expect(balances.map((b) => [b.balanceType, b.amount?.currencyAmount])).toEqual([
+      ["TOTAL", 1250.75],
+    ]);
+  });
+
+  it("rejects a page without a balances array instead of reading it as no balances, and does not retry a 403", async () => {
+    for (const body of [{}, { payload: {} }, { balances: null }]) {
+      const { fetchFn } = balancesFetch(() => jsonResponse(body));
+      const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+      await expect(client.listBalances()).rejects.toThrow();
+    }
+
+    const denied = balancesFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient.listBalances().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|balances");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(await client.listBalances()).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 

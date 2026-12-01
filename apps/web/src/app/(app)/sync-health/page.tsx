@@ -23,6 +23,7 @@ const JOB_LABELS: Record<string, string> = {
   orders: "Orders",
   finances: "Finances",
   finances_summary: "Monthly summary",
+  finances_balances: "Balances",
   returns: "Returns",
   "returns_report:GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE": "Returns (seller-fulfilled report)",
   "returns_report:GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA": "Returns (FBA report)",
