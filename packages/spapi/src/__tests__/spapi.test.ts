@@ -1984,3 +1984,71 @@ describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch
     ).rejects.toBeInstanceOf(SpApiValidationError);
   });
 });
+
+describe("SpApiHttpClient retries and the shared rate limiter", () => {
+  const timeoutErr = () => new DOMException("Timed out", "TimeoutError");
+
+  async function retryAcquires(
+    responses: (Response | Error)[],
+  ): Promise<{ acquires: string[]; result: "ok" | "error" }> {
+    const acquires: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>();
+    for (const response of responses) {
+      if (response instanceof Error) fetchFn.mockRejectedValueOnce(response);
+      else fetchFn.mockResolvedValueOnce(response);
+    }
+    const client = new SpApiHttpClient({
+      baseUrl: "https://sellingpartnerapi-eu.amazon.com",
+      userAgent: "SellerDashboard/0.1 (Language=TypeScript; Platform=Node)",
+      tokenProvider: { getAccessToken: async () => "Atza|token" },
+      rateLimiter: {
+        acquire: async (operation) => {
+          acquires.push(operation);
+        },
+      },
+      fetchFn,
+      sleepFn: async () => undefined,
+      randomFn: () => 0.5,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+    try {
+      await client.request("/orders/2026-01-01/orders", { operation: "searchOrders" });
+      return { acquires, result: "ok" };
+    } catch {
+      return { acquires, result: "error" };
+    }
+  }
+
+  const status = (code: number) =>
+    jsonResponse(code < 400 ? { orders: [] } : { errors: [] }, { status: code });
+
+  it("takes one token for each 5xx retry", async () => {
+    expect(await retryAcquires([status(503), status(503), status(200)])).toEqual({
+      acquires: ["searchOrders", "searchOrders"],
+      result: "ok",
+    });
+  });
+
+  it("takes one token for a retry after a timeout or network error", async () => {
+    expect(await retryAcquires([timeoutErr(), status(200)])).toEqual({
+      acquires: ["searchOrders"],
+      result: "ok",
+    });
+    expect(await retryAcquires([new TypeError("network reset"), status(200)])).toEqual({
+      acquires: ["searchOrders"],
+      result: "ok",
+    });
+  });
+
+  it("takes one token for a retry after a 429", async () => {
+    expect(await retryAcquires([status(429), status(200)])).toEqual({
+      acquires: ["searchOrders"],
+      result: "ok",
+    });
+  });
+
+  it("takes no token in the retry loop for a first-attempt success or a 400", async () => {
+    expect(await retryAcquires([status(200)])).toEqual({ acquires: [], result: "ok" });
+    expect(await retryAcquires([status(400)])).toEqual({ acquires: [], result: "error" });
+  });
+});

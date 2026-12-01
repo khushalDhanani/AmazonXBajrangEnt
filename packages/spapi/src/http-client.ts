@@ -123,6 +123,8 @@ export class SpApiHttpClient {
     const operation = options.operation ?? path;
 
     for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
+      // The caller takes the first attempt's token; every retry (timeout, 5xx or 429) takes its own.
+      if (attempt > 1) await this.rateLimiter?.acquire(operation);
       const accessToken = await this.tokenProvider.getAccessToken();
       const startedAt = this.nowFn();
 
@@ -221,9 +223,6 @@ export class SpApiHttpClient {
       const retryAfterMs = parseRetryAfterMs(response.headers.get("Retry-After"), this.nowFn());
       const delayMs = retryAfterMs ?? this.computeBackoffMs(attempt);
       await this.sleepFn(delayMs);
-      if (response.status === 429 && this.rateLimiter) {
-        await this.rateLimiter.acquire(operation);
-      }
     }
 
     throw new SpApiError({
