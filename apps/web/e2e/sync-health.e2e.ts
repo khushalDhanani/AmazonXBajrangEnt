@@ -19,7 +19,14 @@ test.describe("sync health (synthetic test fixtures)", () => {
 
     // The E2E servers never run a sync, so every job has never run.
     const jobs = page.getByRole("region", { name: "Sync jobs" });
-    for (const job of ["Orders", "Finances", "Monthly summary", "Returns", "Listings"]) {
+    for (const job of [
+      "Orders",
+      "Finances",
+      "Monthly summary",
+      "Balances",
+      "Returns",
+      "Listings",
+    ]) {
       const row = jobs
         .getByRole("row")
         .filter({ has: page.getByRole("cell", { name: job, exact: true }) });

@@ -1,6 +1,7 @@
 import { Writable } from "node:stream";
 import { gzipSync } from "node:zlib";
 import {
+  FINANCE_BALANCES_FIXTURE,
   FINANCE_SUMMARY_FIXTURE,
   FINANCE_TRANSACTION_FIXTURES,
   ORDER_FIXTURES,
@@ -1720,6 +1721,87 @@ describe("Finances API v2024-06-19 listSummary (mocked fetch, synthetic summary)
   });
 });
 
+describe("Finances API v2024-06-19 listBalances (mocked fetch, synthetic balances)", () => {
+  function balancesFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|balances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+  const [total] = FINANCE_BALANCES_FIXTURE.balances;
+
+  it("asks for the India marketplace's point-in-time balances and follows nextToken with the same arguments", async () => {
+    const { calls, fetchFn } = balancesFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ balances: [total.balances?.[0]], nextToken: null })
+        : jsonResponse({ balances: [total], nextToken: "page-2" }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const balances = await client.listBalances();
+
+    expect(balances.map((b) => b.balanceType)).toEqual(["TOTAL", "AVAILABLE"]);
+    expect(balances[0]?.balances?.[1]?.balances?.map((b) => b.balanceType)).toEqual([
+      "DEFERRED",
+      "ACCOUNT_LEVEL_RESERVE",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/balances");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.has("asOfDate")).toBe(false);
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listBalances).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("reads balances wrapped in payload, the shape listSummary uses live", async () => {
+    const { fetchFn } = balancesFetch(() => jsonResponse({ payload: FINANCE_BALANCES_FIXTURE }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    const balances = await client.listBalances();
+    expect(
+      balances.map((b) => [
+        b.partnerMetadata?.accountType,
+        b.balanceType,
+        b.amount?.currencyAmount,
+      ]),
+    ).toEqual([
+      ["COD_FEES", "TOTAL", 300],
+      ["ELECTRONIC_TRANSACTIONS", "TOTAL", 1250.75],
+    ]);
+  });
+
+  it("rejects a page without a balances array instead of reading it as no balances, and does not retry a 403", async () => {
+    for (const body of [{}, { payload: {} }, { balances: null }]) {
+      const { fetchFn } = balancesFetch(() => jsonResponse(body));
+      const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+      await expect(client.listBalances()).rejects.toThrow();
+    }
+
+    const denied = balancesFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient.listBalances().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|balances");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(await client.listBalances()).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
+
 describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch, synthetic data)", () => {
   const SELLER_ID = "SYNTHETICSELLER1";
   const summary = (asin: string) => ({
@@ -1900,5 +1982,73 @@ describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch
     await expect(
       client.getCatalogItem("B0TESTA0001", { marketplaceId: " " }),
     ).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("SpApiHttpClient retries and the shared rate limiter", () => {
+  const timeoutErr = () => new DOMException("Timed out", "TimeoutError");
+
+  async function retryAcquires(
+    responses: (Response | Error)[],
+  ): Promise<{ acquires: string[]; result: "ok" | "error" }> {
+    const acquires: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>();
+    for (const response of responses) {
+      if (response instanceof Error) fetchFn.mockRejectedValueOnce(response);
+      else fetchFn.mockResolvedValueOnce(response);
+    }
+    const client = new SpApiHttpClient({
+      baseUrl: "https://sellingpartnerapi-eu.amazon.com",
+      userAgent: "SellerDashboard/0.1 (Language=TypeScript; Platform=Node)",
+      tokenProvider: { getAccessToken: async () => "Atza|token" },
+      rateLimiter: {
+        acquire: async (operation) => {
+          acquires.push(operation);
+        },
+      },
+      fetchFn,
+      sleepFn: async () => undefined,
+      randomFn: () => 0.5,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+    try {
+      await client.request("/orders/2026-01-01/orders", { operation: "searchOrders" });
+      return { acquires, result: "ok" };
+    } catch {
+      return { acquires, result: "error" };
+    }
+  }
+
+  const status = (code: number) =>
+    jsonResponse(code < 400 ? { orders: [] } : { errors: [] }, { status: code });
+
+  it("takes one token for each 5xx retry", async () => {
+    expect(await retryAcquires([status(503), status(503), status(200)])).toEqual({
+      acquires: ["searchOrders", "searchOrders"],
+      result: "ok",
+    });
+  });
+
+  it("takes one token for a retry after a timeout or network error", async () => {
+    expect(await retryAcquires([timeoutErr(), status(200)])).toEqual({
+      acquires: ["searchOrders"],
+      result: "ok",
+    });
+    expect(await retryAcquires([new TypeError("network reset"), status(200)])).toEqual({
+      acquires: ["searchOrders"],
+      result: "ok",
+    });
+  });
+
+  it("takes one token for a retry after a 429", async () => {
+    expect(await retryAcquires([status(429), status(200)])).toEqual({
+      acquires: ["searchOrders"],
+      result: "ok",
+    });
+  });
+
+  it("takes no token in the retry loop for a first-attempt success or a 400", async () => {
+    expect(await retryAcquires([status(200)])).toEqual({ acquires: [], result: "ok" });
+    expect(await retryAcquires([status(400)])).toEqual({ acquires: [], result: "error" });
   });
 });

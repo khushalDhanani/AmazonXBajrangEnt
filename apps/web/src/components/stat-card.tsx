@@ -1,4 +1,3 @@
-import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 
@@ -7,28 +6,19 @@ export function StatCard({
   label,
   value,
   description,
-  icon: Icon,
 }: {
   label: string;
   value?: ReactNode;
   description?: ReactNode;
-  icon?: LucideIcon;
 }) {
   return (
     <Card size="sm">
       <CardContent>
-        <div className="flex items-start justify-between gap-2">
-          <span className="text-body font-medium text-muted-foreground">{label}</span>
-          {Icon ? (
-            <span className="shrink-0 rounded-lg bg-muted p-1.5 text-muted-foreground">
-              <Icon aria-hidden="true" className="size-4" />
-            </span>
-          ) : null}
-        </div>
+        <p className="text-body font-medium text-muted-foreground">{label}</p>
         {value === undefined ? (
           <p className="mt-2 text-lead font-medium text-muted-foreground">No data yet</p>
         ) : (
-          <p className="mt-2 text-heading font-bold">{value}</p>
+          <p className="mt-2 text-display font-semibold">{value}</p>
         )}
         {description ? (
           <p className="mt-1 text-caption text-muted-foreground">{description}</p>

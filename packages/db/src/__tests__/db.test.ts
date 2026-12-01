@@ -257,7 +257,6 @@ describe("PostgreSQL schema, migrations, and idempotent order persistence", () =
         "order_packages",
         "fin_transactions",
         "fin_breakdown_lines",
-        "tax_lines",
       ]),
     );
 

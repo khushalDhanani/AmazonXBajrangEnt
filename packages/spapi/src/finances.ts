@@ -110,6 +110,52 @@ export const financialSummarySchema = z
 
 export type FinancialSummary = z.infer<typeof financialSummarySchema>;
 
+export interface FinanceBalance {
+  partnerMetadata?: { accountType?: string | null; marketplaceId?: string | null } | null;
+  balanceType?: string | null;
+  amount?: z.infer<typeof financeCurrencySchema> | null;
+  balances?: FinanceBalance[] | null;
+  asOfDate?: string | null;
+  lastUpdatedTime?: string | null;
+  [key: string]: unknown;
+}
+
+/** One balance of listBalances (developer-docs.amazon/sp-api/reference/listbalances), any depth. */
+export const financeBalanceSchema: z.ZodType<FinanceBalance> = z.lazy(() =>
+  z
+    .object({
+      partnerMetadata: z
+        .object({ accountType: z.string().nullish(), marketplaceId: z.string().nullish() })
+        .passthrough()
+        .nullish(),
+      balanceType: z.string().nullish(),
+      amount: financeCurrencySchema.nullish(),
+      balances: z.array(financeBalanceSchema).nullish(),
+      asOfDate: z.string().nullish(),
+      lastUpdatedTime: z.string().nullish(),
+    })
+    .passthrough(),
+);
+
+const balancesPageSchema = z
+  .object({ balances: z.array(financeBalanceSchema), nextToken: z.string().nullish() })
+  .passthrough();
+
+/**
+ * listBalances page. The balances inside are verified against the live India response (1 Dec
+ * 2026). The wrapper is not, because only the parsed list is stored: the docs show `balances` at the
+ * top level, but listSummary's docs did too while its live India response wraps it in `payload`, so
+ * both shapes are accepted. A page without a `balances` array is rejected rather than read as "no
+ * balances".
+ */
+export const listBalancesResponseSchema = z.union([
+  z
+    .object({ payload: balancesPageSchema })
+    .passthrough()
+    .transform((response) => response.payload),
+  balancesPageSchema,
+]);
+
 export const listSummaryResponseSchema = z
   .object({
     payload: z

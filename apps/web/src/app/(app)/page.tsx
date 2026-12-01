@@ -1,5 +1,4 @@
 import { getDashboardSummary, type DashboardSummary } from "@amazonxbaj/db";
-import { AlarmClock, IndianRupee, PackageOpen, Truck } from "lucide-react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
@@ -66,7 +65,6 @@ export default async function DashboardPage() {
           description={
             summary === null ? "Database unavailable" : "Unshipped and partially shipped orders"
           }
-          icon={PackageOpen}
         />
         <StatCard
           label="Late risk"
@@ -76,7 +74,6 @@ export default async function DashboardPage() {
               ? "Database unavailable"
               : "Ship-by deadline overdue or within 24 hours"
           }
-          icon={AlarmClock}
         />
         <StatCard
           label="In transit"
@@ -86,7 +83,6 @@ export default async function DashboardPage() {
               ? "Database unavailable"
               : "Non-returned orders with packages in transit"
           }
-          icon={Truck}
         />
         <StatCard
           label="Fees pending"
@@ -94,7 +90,6 @@ export default async function DashboardPage() {
           description={
             summary === null ? "Database unavailable" : "Non-cancelled orders awaiting transactions"
           }
-          icon={IndianRupee}
         />
       </section>
 
@@ -166,7 +161,7 @@ export default async function DashboardPage() {
                   : null;
                 return (
                   <TableRow key={order.id}>
-                    <TableCell className="font-mono text-caption font-semibold">
+                    <TableCell className="font-mono text-caption font-medium">
                       <Link
                         href={`/orders/${order.id}`}
                         className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

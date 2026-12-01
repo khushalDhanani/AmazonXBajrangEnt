@@ -33,11 +33,12 @@ const returnsScheduler = startScheduler({
   logger: runtime.logger,
 });
 
-// Daily: Amazon's monthly summary of the account (listSummary).
+// Daily: Amazon's monthly summary of the account (listSummary), then its balances (listBalances).
 const financeSummaryScheduler = startScheduler({
   intervalMs: RETURNS_SYNC_INTERVAL_MS,
   run: async () => {
     await runtime.runFinanceSummarySync();
+    await runtime.runFinanceBalancesSync();
   },
   logger: runtime.logger,
 });

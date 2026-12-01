@@ -47,6 +47,7 @@ import {
   type OrdersPageState,
 } from "@/lib/orders-query";
 import { getDb } from "@/server/db";
+import { marketplaceDisplayName } from "@/server/marketplace";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 import type { OrderListRow, OrderSortField } from "@amazonxbaj/db";
 
@@ -68,7 +69,7 @@ function toTableRow(order: OrderListRow): OrdersTableRow {
     purchaseDate: formatDateTime(order.createdTime.toISOString()),
     status: order.displayStatus,
     channel: formatText(order.fulfilledBy),
-    marketplace: formatText(order.marketplaceId),
+    marketplace: formatText(marketplaceDisplayName(order.marketplaceId)),
     items: order.unitsOrdered === null ? formatText(null) : String(order.unitsOrdered),
     total: formatStoredAmount(order.grandTotalMinor, order.currency),
     programs: order.programs ?? [],
@@ -186,7 +187,7 @@ function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketp
         label="Marketplace"
         value={state.marketplace}
         allLabel="All marketplaces"
-        options={marketplaces.map((id) => ({ value: id, label: id }))}
+        options={marketplaces.map((id) => ({ value: id, label: marketplaceDisplayName(id) ?? id }))}
       />
       <FilterSelect
         id="orders-status"

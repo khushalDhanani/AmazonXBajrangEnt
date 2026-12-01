@@ -1,0 +1,5 @@
+# Synthetic AUTH_SECRET test values (not real secrets) in already-pushed commits.
+b130833638dfbc13d20d8a6d810b3bac925ef950:apps/web/e2e/support/e2e-env.ts:generic-api-key:9
+f435312558c0075a0ab3aa9c8742ad346a8696c8:apps/web/e2e/support/serve.ts:generic-api-key:44
+f435312558c0075a0ab3aa9c8742ad346a8696c8:apps/web/src/__tests__/auth.test.ts:generic-api-key:39
+f435312558c0075a0ab3aa9c8742ad346a8696c8:apps/web/src/__tests__/auth.test.ts:generic-api-key:50

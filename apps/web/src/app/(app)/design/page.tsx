@@ -1,4 +1,3 @@
-import { Package } from "lucide-react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
@@ -441,9 +440,8 @@ export default function DesignPage() {
             label="With value"
             value={formatINR(12345678)}
             description="Example description"
-            icon={Package}
           />
-          <StatCard label="Without value" icon={Package} />
+          <StatCard label="Without value" />
         </div>
         <EmptyState title="Empty state" description="Shown when there is nothing to display." />
         <ErrorStateDemo />

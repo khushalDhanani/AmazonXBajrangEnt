@@ -23,6 +23,7 @@ import {
   validateBulkRow,
   type BulkSkuCostRow,
 } from "@/lib/sku-cost-csv";
+import { cn } from "@/lib/utils";
 
 type GstModeInput = "inclusive" | "exclusive";
 
@@ -331,7 +332,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                 />
               </div>
             ))}
-            <div className="grid gap-1">
+            <div className="grid w-32 gap-1">
               <label htmlFor="bulk-gstMode" className="text-caption font-medium">
                 GST mode
               </label>
@@ -339,7 +340,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                 id="bulk-gstMode"
                 value={bulk.gstMode}
                 onChange={(e) => setBulk((b) => ({ ...b, gstMode: e.target.value }))}
-                className={selectClass}
+                className={cn(selectClass, "w-full")}
               >
                 <option value="">Unchanged</option>
                 <option value="exclusive">Exclusive</option>
@@ -481,7 +482,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                       }
                     />
                   </TableCell>
-                  <TableCell className="font-mono text-caption font-semibold">
+                  <TableCell className="font-mono text-caption font-medium">
                     {row.sku}
                     <span className="block font-sans font-normal text-muted-foreground">
                       {row.sources.join(" · ")}

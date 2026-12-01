@@ -18,7 +18,9 @@ import path from "node:path";
 import {
   ensureSellerAccount,
   recordOrderSyncFailure,
+  saveFinancialBalances,
   saveFinancialSummaries,
+  type BalanceInput,
   type FinancialSummaryInput,
   saveFinTransactions,
   saveOrder,
@@ -28,6 +30,7 @@ import {
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
 import {
+  FINANCE_BALANCES_FIXTURE,
   FINANCE_SUMMARY_FIXTURE,
   FINANCE_TRANSACTION_FIXTURES,
   ORDER_FIXTURES,
@@ -162,6 +165,12 @@ async function main(): Promise<void> {
             FINANCE_SUMMARY_FIXTURE.payload.summaries,
           ) as unknown as FinancialSummaryInput[],
           fetchedAt: new Date("2026-12-01T00:00:00.000Z"),
+        });
+        await saveFinancialBalances(database.db, account.id, {
+          marketplaceId: "A21TJRUUN4KGV",
+          snapshotDate: "2026-12-01",
+          balances: structuredClone(FINANCE_BALANCES_FIXTURE.balances) as unknown as BalanceInput[],
+          fetchedAt: new Date("2026-12-01T04:00:00.000Z"),
         });
       }
     }

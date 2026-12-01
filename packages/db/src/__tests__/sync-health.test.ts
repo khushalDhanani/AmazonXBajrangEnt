@@ -41,6 +41,8 @@ describe("listSyncHealth", () => {
       row("finances", minutesAgo(121)),
       // Daily job: just under 48 hours is still OK.
       row("finances_summary", minutesAgo(48 * 60 - 1)),
+      // Daily balances job: just over 48 hours is stale.
+      row("finances_balances", minutesAgo(48 * 60 + 1)),
       // A failed run keeps its old success time but shows the error.
       row("returns_report:GET_SYN_MFN", minutesAgo(10), "Synthetic report failure"),
       row("returns_report:GET_SYN_FBA", null),
@@ -69,6 +71,7 @@ describe("listSyncHealth", () => {
       ["orders", "ok", null],
       ["finances", "stale", null],
       ["finances_summary", "ok", null],
+      ["finances_balances", "stale", null],
       ["returns_report:GET_SYN_FBA", "never_run", null],
       ["returns_report:GET_SYN_MFN", "error", "Synthetic report failure"],
       ["listings", "manual", null],
@@ -88,6 +91,7 @@ describe("listSyncHealth", () => {
       ["orders", "error"],
       ["finances", "never_run"],
       ["finances_summary", "never_run"],
+      ["finances_balances", "never_run"],
       ["returns", "never_run"],
       ["listings", "never_run"],
     ]);

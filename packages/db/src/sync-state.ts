@@ -158,7 +158,7 @@ export type SyncHealthStatus = "ok" | "stale" | "error" | "never_run" | "manual"
 
 export interface SyncHealthRow {
   /**
-   * `orders`, `finances`, `finances_summary`, `listings`, `returns_report:<report type>`, or
+   * `orders`, `finances`, `finances_summary`, `finances_balances`, `listings`, `returns_report:<report type>`, or
    * `returns` before any.
    */
   stream: string;
@@ -169,8 +169,8 @@ export interface SyncHealthRow {
 
 const MINUTE_MS = 60_000;
 /**
- * Stale after twice the worker's interval: orders 15 min, finances 60 min, returns and the monthly
- * finance summary 24 h. Listings
+ * Stale after twice the worker's interval: orders 15 min, finances 60 min, returns, the monthly
+ * finance summary and the balances 24 h. Listings
  * run only by hand while the worker's schedule is off, so they are never stale.
  * shortcut: copies the worker's default intervals; update these when SYNC_INTERVAL_MINUTES,
  * FINANCES_SYNC_INTERVAL_MINUTES or the returns schedule change.
@@ -179,6 +179,7 @@ const STALE_AFTER_MS: Record<string, number | null> = {
   orders: 2 * 15 * MINUTE_MS,
   finances: 2 * 60 * MINUTE_MS,
   finances_summary: 2 * 24 * 60 * MINUTE_MS,
+  finances_balances: 2 * 24 * 60 * MINUTE_MS,
   listings: null,
 };
 const RETURNS_STALE_AFTER_MS = 2 * 24 * 60 * MINUTE_MS;
@@ -218,7 +219,13 @@ export async function listSyncHealth(
       and(
         eq(syncState.sellerAccountId, sellerAccountId),
         or(
-          inArray(syncState.stream, ["orders", "finances", "finances_summary", "listings"]),
+          inArray(syncState.stream, [
+            "orders",
+            "finances",
+            "finances_summary",
+            "finances_balances",
+            "listings",
+          ]),
           like(syncState.stream, "returns\\_report:%"),
         ),
       ),
@@ -230,6 +237,7 @@ export async function listSyncHealth(
     "orders",
     "finances",
     "finances_summary",
+    "finances_balances",
     ...(returnTypes.length > 0 ? returnTypes : ["returns"]),
     "listings",
   ];

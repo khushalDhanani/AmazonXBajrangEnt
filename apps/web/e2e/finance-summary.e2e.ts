@@ -18,15 +18,14 @@ test.describe("monthly summary (synthetic test fixtures)", () => {
 
     const month = page.getByRole("region", { name: "November 2026" });
     const table = month.getByRole("table");
-    await expect(table.getByRole("columnheader", { name: "COD_FEES" })).toBeVisible();
-    await expect(
-      table.getByRole("columnheader", { name: "ELECTRONIC_TRANSACTIONS" }),
-    ).toBeVisible();
+    // Amazon's codes read as words; the exact code stays available on hover.
+    await expect(table.getByRole("columnheader", { name: "COD fees" })).toBeVisible();
+    await expect(table.getByTitle("ELECTRONIC_TRANSACTIONS")).toHaveText("Electronic transactions");
 
     // Advertising is named, only the prepaid account has it, and the total adds the parts.
-    const advertising = table.getByRole("row").filter({ hasText: "ADVERTISING" });
+    const advertising = table.getByRole("row").filter({ hasText: "Advertising" });
     await expect(advertising.getByRole("cell")).toHaveText([
-      "ADVERTISING",
+      "Advertising",
       "Not available",
       "-₹120.00",
       "-₹120.00",
@@ -45,6 +44,25 @@ test.describe("monthly summary (synthetic test fixtures)", () => {
       "aria-current",
       "page",
     );
+  });
+
+  test("shows Amazon's latest balances with sub-balances under their parent", async ({ page }) => {
+    await page.goto("/finance-summary");
+    const section = page.getByRole("region", { name: "Balances" });
+    // Fetched at 1 Dec 2026 04:00 UTC, shown in India time.
+    await expect(section).toContainText("As of 1 December 2026. Last updated 1 Dec 2026, 9:30 am.");
+    const table = section.getByRole("table");
+    for (const accountType of ["COD fees", "Electronic transactions"]) {
+      await expect(table.getByRole("columnheader", { name: accountType })).toBeVisible();
+    }
+    await expect(table.getByRole("row")).toHaveText([
+      /^Balance\s*COD fees\s*Electronic transactions$/,
+      /^Total\s*₹300\.00\s*₹1,250\.75$/,
+      /^Available\s*₹250\.00\s*₹1,000\.50$/,
+      /^Reserved\s*₹50\.00\s*₹250\.25$/,
+      /^Account level reserve\s*₹0\.00\s*₹50\.00$/,
+      /^Deferred\s*₹50\.00\s*₹200\.25$/,
+    ]);
   });
 
   test("a month with no stored summary shows the empty state", async ({ page }) => {

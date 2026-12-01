@@ -67,6 +67,19 @@ test.describe("orders list (synthetic test fixtures)", () => {
     await expect(orderLinks(page)).toHaveCount(SEEDED_ORDER_COUNT);
   });
 
+  test("shows the configured India marketplace by name, in rows and in the filter", async ({
+    page,
+  }) => {
+    await page.goto("/orders");
+    const table = page.getByRole("table");
+    await expect(table.getByRole("cell", { name: "Amazon.in", exact: true }).first()).toBeVisible();
+    await expect(table.getByText("A21TJRUUN4KGV")).toHaveCount(0);
+    // The option reads "Amazon.in" but still filters by the marketplace ID.
+    await chooseFilter(page, "Marketplace", "Amazon.in");
+    await applyFilters(page);
+    await expect(page).toHaveURL(/marketplace=A21TJRUUN4KGV/);
+  });
+
   test("text search matches order IDs and SKUs", async ({ page }) => {
     await page.goto("/orders");
     const search = page.getByRole("searchbox", { name: "Search" });
@@ -231,7 +244,7 @@ test.describe("orders list (synthetic test fixtures)", () => {
     expect(Math.abs(after - before)).toBeLessThan(2);
   });
 
-  test("uses the dense type scale: 12px nav, buttons and table cells, 11px badges", async ({
+  test("uses the comfortable type scale: 14px nav, buttons and table cells, 12px badges", async ({
     page,
   }) => {
     await page.goto("/orders");
@@ -239,10 +252,10 @@ test.describe("orders list (synthetic test fixtures)", () => {
       locator.evaluate((element) => getComputedStyle(element).fontSize);
 
     const nav = page.getByRole("navigation", { name: "Main" });
-    expect(await fontSize(nav.getByRole("link", { name: "Orders" }))).toBe("12px");
-    expect(await fontSize(page.getByRole("button", { name: "Refresh" }))).toBe("12px");
-    expect(await fontSize(page.getByRole("table").getByRole("cell").nth(1))).toBe("12px");
+    expect(await fontSize(nav.getByRole("link", { name: "Orders" }))).toBe("14px");
+    expect(await fontSize(page.getByRole("button", { name: "Refresh" }))).toBe("14px");
+    expect(await fontSize(page.getByRole("table").getByRole("cell").nth(1))).toBe("14px");
     const badge = page.getByRole("table").getByText("Shipped", { exact: true }).first();
-    expect(await badge.evaluate((element) => getComputedStyle(element).fontSize)).toBe("11px");
+    expect(await badge.evaluate((element) => getComputedStyle(element).fontSize)).toBe("12px");
   });
 });
