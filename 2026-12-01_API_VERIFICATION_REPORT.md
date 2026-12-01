@@ -10,7 +10,7 @@ Sources:
 
 ## Invented: no API or doc behind it
 
-1. `tax_lines` table (`packages/db/src/schema.ts:349`), in the schema since the initial setup. Columns `report_type` (B2B/B2C), `hsn_code`, `invoice_number`, `source_report_id`. Nothing writes or reads it, no Amazon report type is tied to it, and it has 0 rows. The columns are guesses about a GST report the project never fetches.
+1. ~~`tax_lines` table~~: removed on 2026-12-01 by migration `0016_wakeful_omega_sentinel` (it had 0 rows and nothing read or wrote it).
 
 ## Not proven against the API
 
@@ -58,6 +58,6 @@ Sources:
 
 ## Open decisions
 
-- Item 1: delete the unused `tax_lines` table (needs a migration) or keep it.
+- Item 1: done (table dropped).
 - Item 2: have the GST and TCS profit rules confirmed by a CA.
 - Item 3: verify `listBalances` on the first live sync (the Balances job on Sync health shows an error if Amazon refuses it).
