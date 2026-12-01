@@ -588,6 +588,17 @@ Keep raw API payloads when necessary.
 
 Ask before hardcoding or implementing any of these unconfirmed values or behaviours.
 
+## Seen in this account's data
+
+Found in the development database on 2026-12-01: 659 Finances transactions posted 2026-10-29 to 2026-12-01, and 14 returns report runs. This is what Amazon sent for this one MFN account, not what the docs confirm. Other names may appear later, so the items above stay unconfirmed.
+
+- Fee names (`AmazonFees`, each with `Base` and `Tax` lines): `Commission`, `FixedClosingFee`, `MFNPostageFee` (some with `Tax/IGST` below `Tax`), `RefundCommission`.
+- Other breakdown types: `ProductCharges/OurPricePrincipal`, `PromoRebates/OurPriceDiscount`, `Tax/OurPriceTax`, `Tax/OurPriceTaxDiscount`.
+- TCS: `TaxCollectedAtSource` with `TCS-IGST`, `TCS-CGST` and `TCS-SGST`.
+- TDS: no lines seen.
+- Item-level tax: not seen. The worker does not request the `TAX` dataset.
+- Returns reports: `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` returned `DONE` for all 14 runs (2026-09-30 to 2026-12-01). FBA reports were never requested, so the FBA `return-date` format is still unknown.
+
 # Restricted Files and Operations
 
 - `.env`: never read, edit or print.
