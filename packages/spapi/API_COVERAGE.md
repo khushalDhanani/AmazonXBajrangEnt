@@ -21,6 +21,26 @@ Every Selling Partner API Amazon publishes, and which ones this project calls. C
 
 Report types requested (`reports.ts`): `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE`, `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA`, plus optional `GET_XML_RETURNS_DATA_BY_RETURN_DATE`, `GET_XML_MFN_PRIME_RETURNS_REPORT`, `GET_CSV_MFN_PRIME_RETURNS_REPORT`, `GET_XML_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FLAT_FILE_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FBA_FULFILLMENT_CUSTOMER_SHIPMENT_REPLACEMENT_DATA` and `GET_FBA_REIMBURSEMENTS_DATA`.
 
+## Not implemented
+
+Operation lists come from the API Reference sections in llms.txt (checked 2026-12-01).
+
+Operations missing from the 5 APIs the project uses:
+
+| API                        | Implemented                                      | Not implemented                                                                                                         |
+| -------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| Orders v2026-01-01         | `searchOrders`, `getOrder`                       | None                                                                                                                    |
+| Finances v2024-06-19       | `listTransactions`, `listSummary`                | `listBalances`                                                                                                          |
+| Listings Items v2021-08-01 | `searchListingsItems`                            | `getListingsItem`, `putListingsItem`, `patchListingsItem`, `deleteListingsItem`                                         |
+| Catalog Items v2022-04-01  | `getCatalogItem`                                 | `searchCatalogItems`                                                                                                    |
+| Reports v2021-06-30        | `createReport`, `getReport`, `getReportDocument` | `getReports`, `cancelReport`, `getReportSchedules`, `getReportSchedule`, `createReportSchedule`, `cancelReportSchedule` |
+
+APIs not used at all (56):
+
+- Seller APIs (41): A+ Content Management, Action Items, Action Plans, Amazon Warehousing and Distribution, App Integrations, Application Management, Customer Feedback, Data Kiosk, Easy Ship, External Fulfillment Inventory, External Fulfillment Location, External Fulfillment Returns, External Fulfillment Shipping, FBA Inbound Eligibility, FBA Inventory, Feeds, Fulfillment Inbound, Fulfillment Outbound, Listings Restrictions, Merchant Fulfillment, Messaging, Messaging Automations, Notifications, Product Fees, Product Pricing, Product Type Definitions, Promotions, Replenishment, Sales, Seller Wallet, Sellers, Services, Shipping (unconfirmed), Solicitations, Supply Sources, Support, Tokens, Tracking, Transfers, Uploads, Vehicles. India availability of each is not verified; Tracking launched in the US store only.
+- Brazil only (3): Delivery By Amazon, Invoices (Brazil Only), Shipment Invoicing.
+- Vendor only (12): Finance Remittance, Invoices v2026-06-25 and the 10 Vendor and Vendor Direct Fulfillment APIs.
+
 ## All APIs
 
 Sellers and Vendors come from the Models page. Category is our own grouping. "Not stated" means the docs do not say.
