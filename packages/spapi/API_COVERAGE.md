@@ -37,9 +37,27 @@ Operations missing from the 5 APIs the project uses:
 
 APIs not used at all (56):
 
-- Seller APIs (41): A+ Content Management, Action Items, Action Plans, Amazon Warehousing and Distribution, App Integrations, Application Management, Customer Feedback, Data Kiosk, Easy Ship, External Fulfillment Inventory, External Fulfillment Location, External Fulfillment Returns, External Fulfillment Shipping, FBA Inbound Eligibility, FBA Inventory, Feeds, Fulfillment Inbound, Fulfillment Outbound, Listings Restrictions, Merchant Fulfillment, Messaging, Messaging Automations, Notifications, Product Fees, Product Pricing, Product Type Definitions, Promotions, Replenishment, Sales, Seller Wallet, Sellers, Services, Shipping, Solicitations, Supply Sources, Support, Tokens, Tracking, Transfers, Uploads, Vehicles. India availability of each is not verified; Tracking launched in the US store only.
+- Seller APIs (41): A+ Content Management, Action Items, Action Plans, Amazon Warehousing and Distribution, App Integrations, Application Management, Customer Feedback, Data Kiosk, Easy Ship, External Fulfillment Inventory, External Fulfillment Location, External Fulfillment Returns, External Fulfillment Shipping, FBA Inbound Eligibility, FBA Inventory, Feeds, Fulfillment Inbound, Fulfillment Outbound, Listings Restrictions, Merchant Fulfillment, Messaging, Messaging Automations, Notifications, Product Fees, Product Pricing, Product Type Definitions, Promotions, Replenishment, Sales, Seller Wallet, Sellers, Services, Shipping, Solicitations, Supply Sources, Support, Tokens, Tracking, Transfers, Uploads, Vehicles. India availability is below.
 - Brazil only (3): Delivery By Amazon, Invoices (Brazil Only), Shipment Invoicing.
 - Vendor only (12): Finance Remittance, Invoices v2026-06-25 and the 10 Vendor and Vendor Direct Fulfillment APIs.
+
+### India availability of the 41 unused seller APIs
+
+Checked 2026-12-01 against each API's overview page and OpenAPI model, docs only (no Amazon calls). The India store uses the EU endpoint (`sellingpartnerapi-eu.amazon.com`, per the SP-API endpoints page), so an API listed for the EU region can be called for India, but that alone does not prove the India store supports it.
+
+- Yes, the docs say so (5):
+  - FBA Inventory: "available in all marketplaces".
+  - Support: "available in all Amazon stores".
+  - Fulfillment Inbound v2024-03-20: has fields "only used for the India (IN - A21TJRUUN4KGV) marketplace".
+  - Fulfillment Outbound v2026-07-04: `PRIORITY` shipping "only available in Canada, India, and Mexico"; payment information "only available in India".
+  - Shipping v2: has an "India Amazon shipping business" value.
+- No, the docs list stores without India (5):
+  - Amazon Warehousing and Distribution: US store.
+  - Customer Feedback: United States, United Kingdom, France, Italy, Germany, Spain, Japan.
+  - Tracking: United States only.
+  - Transfers: DE, FR, IT, ES, SE, NL, PL and BE.
+  - External Fulfillment Location: sandbox only.
+- Not stated (31): the docs give regions only (NA, EU, FE, or EU), never a store list. A+ Content Management, Action Items, Action Plans (NA, EU), App Integrations, Application Management, Data Kiosk ("available globally in all SP-API Regions"), Easy Ship, External Fulfillment Inventory, External Fulfillment Returns, External Fulfillment Shipping, FBA Inbound Eligibility, Feeds, Listings Restrictions, Merchant Fulfillment, Messaging, Messaging Automations, Notifications, Product Fees, Product Pricing, Product Type Definitions, Promotions, Replenishment ("wherever Amazon Subscribe & Save is live"), Sales, Seller Wallet, Sellers, Services, Solicitations, Supply Sources, Tokens, Uploads, Vehicles (EU). Easy Ship, External Fulfillment Inventory and External Fulfillment Shipping use the India marketplace ID in their model examples; an example is not a support statement.
 
 ## All APIs
 
@@ -135,5 +153,6 @@ Sellers and Vendors come from the Models page. Category is our own grouping. "No
 - Models: https://developer-docs.amazon/sp-api/docs/sp-api-models
 - OpenAPI models: https://github.com/amzn/selling-partner-api-models/tree/main/models
 - Release notes: https://developer-docs.amazon/sp-api/docs/sp-api-release-notes.md
+- Endpoints: https://developer-docs.amazon/sp-api/docs/sp-api-endpoints.md
 - Deprecation schedule: https://developer-docs.amazon/sp-api/docs/sp-api-deprecations.md
 - Index: https://developer-docs.amazon/llms.txt
