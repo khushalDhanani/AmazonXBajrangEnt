@@ -42,7 +42,7 @@ export const SEEDED_ORDER_COUNT = 12;
 export function orderLinks(page: Page): Locator {
   return page.getByRole("table").getByRole("link", { name: /^\d{3}-\d{7}-\d{7}$/ });
 }
-export const NOT_FOUND_TEXT = "This page could not be found.";
+export const NOT_FOUND_TEXT = "This page does not exist";
 
 export const E2E_AUTH = {
   username: E2E_ENV.AUTH_USERNAME,

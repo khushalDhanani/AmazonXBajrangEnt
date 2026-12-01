@@ -481,7 +481,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                       }
                     />
                   </TableCell>
-                  <TableCell className="font-mono text-caption font-semibold">
+                  <TableCell className="font-mono text-caption font-medium">
                     {row.sku}
                     <span className="block font-sans font-normal text-muted-foreground">
                       {row.sources.join(" · ")}

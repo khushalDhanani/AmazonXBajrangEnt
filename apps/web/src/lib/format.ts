@@ -116,3 +116,34 @@ export function formatRelativeDeadline(iso: string, now: Date): RelativeDeadline
 export function formatText(value: string | number | null): string {
   return value === null || value === "" ? EMPTY : String(value);
 }
+
+const CODE_ACRONYMS = new Set([
+  "ASIN",
+  "CGST",
+  "COD",
+  "FBA",
+  "GST",
+  "IGST",
+  "MFN",
+  "SGST",
+  "SKU",
+  "TCS",
+  "TDS",
+]);
+
+/**
+ * Shows an Amazon code such as `COD_FEES` in sentence case (`COD fees`). Only underscores and
+ * letter case change; callers keep the exact code available (for example in a `title`).
+ */
+export function formatCode(code: string): string {
+  return code
+    .split("_")
+    .filter(Boolean)
+    .map((word, index) => {
+      if (CODE_ACRONYMS.has(word)) return word;
+      if (word === "AMAZON") return "Amazon";
+      const lower = word.toLowerCase();
+      return index === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower;
+    })
+    .join(" ");
+}

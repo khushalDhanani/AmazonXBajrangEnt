@@ -20,7 +20,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
-import { formatDateTime, formatStoredAmount, NOT_AVAILABLE } from "@/lib/format";
+import { formatCode, formatDateTime, formatStoredAmount, NOT_AVAILABLE } from "@/lib/format";
 import { getDb } from "@/server/db";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
@@ -65,7 +65,7 @@ function SummaryTable({ summaries }: { summaries: StoredFinancialSummary[] }) {
           <TableHead>Line</TableHead>
           {summaries.map((summary) => (
             <TableHead key={summary.accountType} className="text-right">
-              {summary.accountType}
+              <span title={summary.accountType}>{formatCode(summary.accountType)}</span>
             </TableHead>
           ))}
           <TableHead className="text-right">Total</TableHead>
@@ -77,8 +77,10 @@ function SummaryTable({ summaries }: { summaries: StoredFinancialSummary[] }) {
           const cells = summaries.map((summary) => cell(summary, path));
           return (
             <TableRow key={path}>
-              <TableCell className={cn("font-mono", line?.depth === 0 ? "font-semibold" : "pl-8")}>
-                {line?.breakdownType}
+              <TableCell className={cn(line?.depth === 0 ? "font-semibold" : "pl-8")}>
+                {line ? (
+                  <span title={line.breakdownType}>{formatCode(line.breakdownType)}</span>
+                ) : null}
               </TableCell>
               {cells.map((amount, index) => (
                 <TableCell key={summaries[index]?.accountType} className="text-right tabular-nums">
@@ -122,7 +124,7 @@ function BalancesTable({ balances }: { balances: StoredFinancialBalance[] }) {
           <TableHead>Balance</TableHead>
           {accountTypes.map((accountType) => (
             <TableHead key={accountType} className="text-right">
-              {accountType}
+              <span title={accountType}>{formatCode(accountType)}</span>
             </TableHead>
           ))}
         </TableRow>
@@ -134,13 +136,12 @@ function BalancesTable({ balances }: { balances: StoredFinancialBalance[] }) {
             <TableRow key={path}>
               <TableCell
                 className={cn(
-                  "font-mono",
                   row?.depth === 0 && "font-semibold",
                   row?.depth === 1 && "pl-8",
                   (row?.depth ?? 0) >= 2 && "pl-14",
                 )}
               >
-                {row?.balanceType}
+                {row ? <span title={row.balanceType}>{formatCode(row.balanceType)}</span> : null}
               </TableCell>
               {accountTypes.map((accountType) => {
                 const amount = balances.find(

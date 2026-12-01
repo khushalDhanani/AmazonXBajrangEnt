@@ -2,7 +2,7 @@ import type { OrderDetail } from "@amazonxbaj/db";
 import { PageHeader } from "@/components/page-header";
 import { getStatusPresentation, StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
-import { formatText } from "@/lib/format";
+import { formatCode, formatText } from "@/lib/format";
 import { formatStoredDateTime } from "./section";
 
 /**
@@ -71,8 +71,8 @@ export function OrderHeader({
             <dt>Programs:</dt>
             <dd className="flex flex-wrap gap-1">
               {programs.map((program) => (
-                <Badge key={program} variant="outline">
-                  {program}
+                <Badge key={program} variant="outline" title={program}>
+                  {formatCode(program)}
                 </Badge>
               ))}
             </dd>

@@ -111,8 +111,7 @@ function NavList({
             className={cn(
               itemClass,
               "text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-              active &&
-                "bg-primary text-primary-foreground shadow-2xs hover:bg-primary hover:text-primary-foreground",
+              active && "bg-accent font-medium text-accent-foreground",
               collapsed && "justify-center px-0",
             )}
           >
@@ -157,7 +156,7 @@ export function SidebarNav() {
       >
         <BrandMark />
         <div className={cn("min-w-0 flex-1", collapsed && "sr-only")}>
-          <div className="text-lead font-bold tracking-tight">{PRODUCT_NAME}</div>
+          <div className="text-lead font-semibold tracking-tight">{PRODUCT_NAME}</div>
           <div className="text-caption font-medium text-muted-foreground">{PRODUCT_TAGLINE}</div>
         </div>
         <Button
@@ -193,7 +192,7 @@ export function MobileNav() {
       <SheetContent side="left" className="w-60 gap-2 p-3">
         <SheetHeader className="flex-row items-center gap-2.5 px-1 py-2">
           <BrandMark />
-          <SheetTitle className="text-lead font-bold tracking-tight">{PRODUCT_NAME}</SheetTitle>
+          <SheetTitle className="text-lead font-semibold tracking-tight">{PRODUCT_NAME}</SheetTitle>
         </SheetHeader>
         <nav aria-label="Main">
           <NavList onNavigate={() => setOpen(false)} />

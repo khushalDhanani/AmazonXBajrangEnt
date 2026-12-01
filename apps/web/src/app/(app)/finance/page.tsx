@@ -4,7 +4,7 @@ import {
   type FinanceFilterStatus,
   type FinanceOrderRow,
 } from "@amazonxbaj/db";
-import { AlertCircle, Clock, Hourglass, ReceiptIndianRupee, Search, Wallet } from "lucide-react";
+import { AlertCircle, Search } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
@@ -327,7 +327,7 @@ export default async function FinancePage({
             <TableBody>
               {financeData.rows.map((row) => (
                 <TableRow key={row.id}>
-                  <TableCell className="font-mono text-caption font-semibold">
+                  <TableCell className="font-mono text-caption font-medium">
                     <Link
                       href={`/orders/${row.id}`}
                       className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -457,7 +457,6 @@ export default async function FinancePage({
           label="Net settlement"
           value={formatStoredAmount(aggregates.netSettlementMinor, aggregates.currency)}
           description={netSettlementDescription}
-          icon={Wallet}
         />
         <StatCard
           label="Deferred"
@@ -467,7 +466,6 @@ export default async function FinancePage({
               ? `Amazon, not yet released, ${aggregates.deferredOrdersCount} order(s)`
               : "No deferred orders"
           }
-          icon={Hourglass}
         />
         <StatCard
           label="Amazon fees"
@@ -477,13 +475,11 @@ export default async function FinancePage({
               ? `Posted transactions, ${aggregates.postedOrdersCount} order(s)`
               : "No posted orders yet"
           }
-          icon={ReceiptIndianRupee}
         />
         <StatCard
           label="Fees pending"
           value={String(aggregates.pendingOrdersCount)}
           description="Non-cancelled orders awaiting transactions"
-          icon={Clock}
         />
       </section>
 

@@ -28,8 +28,8 @@ test.describe("order detail (synthetic test fixtures)", () => {
       await expect(main.getByText(removed, { exact: true })).toHaveCount(0);
     }
 
-    const facts = main.getByRole("definition").filter({ hasText: "PRIME" });
-    await expect(facts.getByText("PRIME", { exact: true })).toBeVisible();
+    const facts = main.getByRole("definition").filter({ hasText: "Prime" });
+    await expect(facts.getByTitle("PRIME")).toHaveText("Prime");
 
     const items = main.getByRole("region", { name: "Items and costs" }).getByRole("table");
     for (const column of ["Item", "ASIN", "SKU", "Qty", "Unit price", "COGS / unit", "GST"]) {
@@ -63,7 +63,9 @@ test.describe("order detail (synthetic test fixtures)", () => {
     await expect(json).not.toContainText('"recipient"');
   });
 
-  test("body text is compact (12–13px) and sections follow the reading order", async ({ page }) => {
+  test("order facts use the 12px caption size and sections follow the reading order", async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
@@ -72,8 +74,7 @@ test.describe("order detail (synthetic test fixtures)", () => {
     const fontSize = await main
       .getByText("Purchased:", { exact: true })
       .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
-    expect(fontSize).toBeGreaterThanOrEqual(11);
-    expect(fontSize).toBeLessThanOrEqual(13);
+    expect(fontSize).toBe(12);
 
     // Header, Profit, Items and costs, Shipment, then Details.
     const tops: number[] = [];

@@ -21,6 +21,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { formatCode } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 /** One order, already formatted on the server (no bigint or Date crosses to the browser). */
@@ -134,8 +135,8 @@ function cellContent(row: OrdersTableRow, key: OrderColumnKey) {
       ) : (
         <span className="flex gap-1">
           {row.programs.map((program) => (
-            <Badge key={program} variant="outline">
-              {program}
+            <Badge key={program} variant="outline" title={program}>
+              {formatCode(program)}
             </Badge>
           ))}
         </span>
@@ -211,7 +212,7 @@ export function OrdersTable({
         <TableBody>
           {rows.map((row) => (
             <TableRow key={row.id}>
-              <TableCell className="font-mono text-caption font-semibold">
+              <TableCell className="font-mono text-caption font-medium">
                 <Link
                   href={`/orders/${row.id}`}
                   className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"

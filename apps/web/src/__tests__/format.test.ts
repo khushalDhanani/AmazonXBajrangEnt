@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatCode,
   formatDateTime,
   formatINR,
   formatRelativeDeadline,
@@ -96,5 +97,19 @@ describe("formatText", () => {
     expect(formatText(0)).toBe("0");
     expect(formatText(null)).toBe("—");
     expect(formatText("")).toBe("—");
+  });
+});
+
+describe("formatCode", () => {
+  it("turns an Amazon code into sentence case and keeps known acronyms", () => {
+    expect(formatCode("COD_FEES")).toBe("COD fees");
+    expect(formatCode("ACCOUNT_LEVEL_RESERVE")).toBe("Account level reserve");
+    expect(formatCode("AMAZON_SERVICE_CHARGES_AND_FEES")).toBe("Amazon service charges and fees");
+    expect(formatCode("FBA_AMAZON_FEES")).toBe("FBA Amazon fees");
+    expect(formatCode("PRIME")).toBe("Prime");
+  });
+
+  it("ignores empty segments from leading, trailing or doubled underscores", () => {
+    expect(formatCode("_TOTAL__TCS_")).toBe("Total TCS");
   });
 });

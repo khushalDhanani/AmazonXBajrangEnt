@@ -1,6 +1,15 @@
 {
   "enabledPlugins": {
     "ponytail@ponytail": true,
-    "egm@egm": true
+    "egm@egm": true,
+    "unslop@heydamir": true
+  },
+  "extraKnownMarketplaces": {
+    "heydamir": {
+      "source": {
+        "source": "github",
+        "repo": "heydamir/unslop"
+      }
+    }
   }
 }
