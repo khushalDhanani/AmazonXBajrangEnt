@@ -18,6 +18,8 @@
     "db:migrate": "pnpm --filter @amazonxbaj/db db:migrate",
     "db:check": "pnpm --filter @amazonxbaj/db db:check",
     "db:seed": "pnpm --filter @amazonxbaj/db db:seed",
+    "db:backup": "scripts/db-backup.sh",
+    "db:restore-check": "scripts/db-restore-check.sh",
     "prepare": "husky"
   },
   "devDependencies": {

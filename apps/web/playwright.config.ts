@@ -34,6 +34,7 @@ export default defineConfig({
     {
       name: "desktop",
       testMatch: [
+        "auth.e2e.ts",
         "routes.e2e.ts",
         "navigation.e2e.ts",
         "orders.e2e.ts",
@@ -43,6 +44,10 @@ export default defineConfig({
         "order-detail.e2e.ts",
         "returns.e2e.ts",
         "finance.e2e.ts",
+        "returns-marks.e2e.ts",
+        "data-quality.e2e.ts",
+        "sync-health.e2e.ts",
+        "finance-summary.e2e.ts",
       ],
       use: { baseURL: baseURL("seeded"), viewport: { width: 1280, height: 800 } },
     },

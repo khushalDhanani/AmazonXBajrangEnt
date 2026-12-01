@@ -111,4 +111,56 @@ describe("catalog titles sync (fake client, synthetic data)", () => {
     ).rejects.toBeInstanceOf(SpApiAuthError);
     expect(calls).toBe(1);
   });
+
+  it("uses each seller account's marketplace_id when syncing catalog titles", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const ukAccount = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      ukAccount.id,
+    ]);
+    const order = ORDER_FIXTURES[0];
+    if (!order) throw new Error("Expected ORDER_FIXTURES[0]");
+    await saveOrder(db, ukAccount.id, {
+      ...order,
+      salesChannel: { marketplaceId: "A1F83G8C2ARO7P" },
+    });
+
+    const seen: { accountId: string; clientMarketplace?: string; queryMarketplace?: string }[] = [];
+    const [result] = await syncAllAccountsCatalogTitles({
+      db,
+      createClient: (accountId, clientMarketplace) => ({
+        async getCatalogItem(asin, options) {
+          seen.push({
+            accountId,
+            clientMarketplace,
+            queryMarketplace: options?.marketplaceId,
+          });
+          return {
+            asin,
+            summaries: [
+              { marketplaceId: options?.marketplaceId ?? "", itemName: `UK Title ${asin}` },
+            ],
+          };
+        },
+      }),
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+
+    expect(result).toMatchObject({ fetched: 1, failures: 0 });
+    expect(seen).toEqual([
+      {
+        accountId: ukAccount.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        queryMarketplace: "A1F83G8C2ARO7P",
+      },
+    ]);
+    const rows = await pool.query<{ marketplace_id: string; item_name: string | null }>(
+      "SELECT marketplace_id, item_name FROM catalog_items",
+    );
+    expect(rows.rows).toEqual([
+      { marketplace_id: "A1F83G8C2ARO7P", item_name: "UK Title B0TESTKURT01" },
+    ]);
+  });
 });

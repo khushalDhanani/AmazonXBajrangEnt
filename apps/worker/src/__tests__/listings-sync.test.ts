@@ -219,4 +219,68 @@ describe("listings sync (fake client, synthetic data)", () => {
     const kurti = (await listSkuCatalog(db)).rows.find((r) => r.sku === "KURTI-BL-M");
     expect(kurti?.title).toBeNull();
   });
+
+  it("syncs each seller account against its own marketplace_id", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const first = await ensureSellerAccount(db, "India store");
+    const second = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      second.id,
+    ]);
+
+    const seen: { accountId: string; clientMarketplace?: string; queryMarketplace?: string }[] = [];
+    const results = await syncAllAccountsListings({
+      db,
+      createClient: (accountId, clientMarketplace) => ({
+        async searchAllListingsItems(options) {
+          seen.push({
+            accountId,
+            clientMarketplace,
+            queryMarketplace: options?.marketplaceId,
+          });
+          return [
+            {
+              sku: `SKU-${accountId.slice(0, 6)}`,
+              summaries: [
+                {
+                  marketplaceId: options?.marketplaceId ?? "",
+                  asin: `B0${accountId.slice(0, 8)}`,
+                  itemName: "Multi marketplace item",
+                },
+              ],
+            },
+          ];
+        },
+        async getCatalogItem() {
+          return null;
+        },
+      }),
+      logger: silentLogger,
+      trigger: "manual",
+      now: () => RUN_AT,
+    });
+
+    expect(results.map((r) => r.status)).toEqual(["success", "success"]);
+    expect(seen).toEqual([
+      {
+        accountId: first.id,
+        clientMarketplace: "A21TJRUUN4KGV",
+        queryMarketplace: "A21TJRUUN4KGV",
+      },
+      {
+        accountId: second.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        queryMarketplace: "A1F83G8C2ARO7P",
+      },
+    ]);
+    const storedListings = await pool.query<{ seller_account_id: string; marketplace_id: string }>(
+      "SELECT seller_account_id, marketplace_id FROM listing_items ORDER BY created_at",
+    );
+    expect(storedListings.rows).toEqual([
+      { seller_account_id: first.id, marketplace_id: "A21TJRUUN4KGV" },
+      { seller_account_id: second.id, marketplace_id: "A1F83G8C2ARO7P" },
+    ]);
+  });
 });

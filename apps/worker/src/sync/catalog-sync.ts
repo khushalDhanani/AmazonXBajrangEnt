@@ -6,6 +6,7 @@ import {
   type Database,
 } from "@amazonxbaj/db";
 import { SpApiAuthError, SpApiError, type SpApiClient } from "@amazonxbaj/spapi";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import type { WorkerLogger } from "./orders-sync.js";
 
 const CATALOG_RAW_SOURCE = "catalog_items_v2022_04_01";
@@ -38,12 +39,13 @@ export async function syncCatalogTitles(input: {
   db: Database;
   client: CatalogClient;
   logger: WorkerLogger;
-  marketplaceId: string;
+  marketplaceId?: string;
   accountId: string;
   trigger: "manual" | "schedule";
   signal?: AbortSignal;
 }): Promise<CatalogTitlesResult> {
-  const { db, client, logger, marketplaceId, accountId } = input;
+  const { db, client, logger, accountId } = input;
+  const marketplaceId = await resolveAccountMarketplaceId(db, accountId, input.marketplaceId);
   const asins = await listAsinsMissingCatalog(db, accountId, marketplaceId);
   const result: CatalogTitlesResult = {
     accountId,
@@ -64,7 +66,7 @@ export async function syncCatalogTitles(input: {
       "Calling Amazon SP-API: getCatalogItem",
     );
     try {
-      const item = await client.getCatalogItem(asin);
+      const item = await client.getCatalogItem(asin, { marketplaceId });
       if (item) {
         await saveRawPayload(db, {
           sellerAccountId: accountId,
@@ -103,24 +105,31 @@ export async function syncCatalogTitles(input: {
 /** Runs syncCatalogTitles for every seller account; stops after an SpApiAuthError. */
 export async function syncAllAccountsCatalogTitles(deps: {
   db: Database;
-  createClient: (sellerAccountId: string) => CatalogClient;
+  createClient: (sellerAccountId: string, marketplaceId?: string) => CatalogClient;
   logger: WorkerLogger;
-  marketplaceId: string;
+  /** Optional fallback when seller_accounts.marketplace_id is absent (unused when set in DB). */
+  marketplaceId?: string;
   signal?: AbortSignal;
 }): Promise<CatalogTitlesResult[]> {
   const accounts = await deps.db
-    .select({ id: sellerAccounts.id })
+    .select({ id: sellerAccounts.id, marketplaceId: sellerAccounts.marketplaceId })
     .from(sellerAccounts)
     .orderBy(sellerAccounts.createdAt);
   const results: CatalogTitlesResult[] = [];
   for (const account of accounts) {
     if (deps.signal?.aborted) break;
+    const marketplaceId = await resolveAccountMarketplaceId(
+      deps.db,
+      account.id,
+      account.marketplaceId,
+      deps.marketplaceId,
+    );
     results.push(
       await syncCatalogTitles({
         db: deps.db,
-        client: deps.createClient(account.id),
+        client: deps.createClient(account.id, marketplaceId),
         logger: deps.logger,
-        marketplaceId: deps.marketplaceId,
+        marketplaceId,
         accountId: account.id,
         trigger: "manual",
         signal: deps.signal,

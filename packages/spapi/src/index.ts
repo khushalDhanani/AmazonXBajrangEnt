@@ -54,11 +54,17 @@ export {
   searchOrdersResponseSchema,
 } from "./schemas.js";
 export {
+  financeBalanceSchema,
   financeBreakdownSchema,
   financeTransactionSchema,
+  financialSummarySchema,
+  listBalancesResponseSchema,
+  listSummaryResponseSchema,
   listTransactionsResponseSchema,
+  type FinanceBalance,
   type FinanceBreakdown,
   type FinanceTransaction,
+  type FinancialSummary,
 } from "./finances.js";
 export { LwaTokenClient, type LwaTokenClientOptions } from "./token-client.js";
 export {
@@ -72,16 +78,25 @@ export {
   validateSearchOrdersParams,
   type FulfilledBy,
   type GetOrderOptions,
+  type MarketplaceQueryOptions,
   type OrdersIncludedData,
+  type InvalidOrderPayload,
   type SearchAllOrdersOptions,
+  type SearchOrdersPage,
   type SearchOrdersParams,
+  type DownloadReportOptions,
+  type ReportDownload,
   type SpApiClientDependencies,
 } from "./client.js";
 export { syncOrders, type SyncOrdersOptions } from "./sync-orders.js";
 export {
+  decodeReportBytes,
   decodeReportDocument,
+  FBA_RETURNS_REPORT_TYPES,
   MFN_RETURNS_MAX_RANGE_DAYS,
+  OPTIONAL_MFN_RETURNS_REPORT_TYPES,
   parseTabDelimitedReport,
+  REPORT_PROCESSING_STATUSES,
   RETURNS_REPORT_TYPES,
   type Report,
   type ReportDocument,

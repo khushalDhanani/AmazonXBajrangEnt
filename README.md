@@ -2,6 +2,20 @@
 
 Monorepo for the Amazon India seller dashboard (orders, shipping, fees, GST).
 
+## Blueprint
+
+System boundaries. Each package has its own contract README (interface, invariants, side effects).
+
+- [`apps/web`](./apps/web/README.md): Next.js dashboard; reads synced data from PostgreSQL only, never calls SP-API.
+- [`apps/worker`](./apps/worker/README.md): background sync of orders, finances, listings and returns reports into PostgreSQL.
+- [`packages/spapi`](./packages/spapi/README.md): the only code that calls Amazon SP-API; `SPAPI_MODE` defaults to `mock`.
+- [`packages/db`](./packages/db/README.md): schema, migrations and repository helpers; imports only `shared`.
+- [`packages/shared`](./packages/shared/README.md): shared Orders types and IST day helpers; imports no workspace package.
+
+Global invariants: UI never calls SP-API while serving a page; rate limits are shared per seller account through Redis; money is integer minor units, missing is `null`, never zero; schema changes only through generated migrations.
+
+Shared resources: PostgreSQL (port 5433), Redis (port 6379), Amazon SP-API (EU endpoint, worker only).
+
 ## Prerequisites
 
 - **Node.js** >= 20 (LTS)
@@ -30,6 +44,23 @@ Monorepo for the Amazon India seller dashboard (orders, shipping, fees, GST).
    ```bash
    pnpm install
    ```
+
+### Database outside Docker (managed Postgres)
+
+Migration `0008` runs `CREATE EXTENSION IF NOT EXISTS "pg_trgm"` (for order search). On a
+managed database the app's user may not be allowed to create extensions, so have a database
+admin create it once, before the first `pnpm db:migrate`:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+```
+
+Some providers must allow the extension first (on Azure, add `PG_TRGM` to the
+`azure.extensions` server parameter). The local Docker database needs none of this.
+
+Migration `0008` also fills `orders.display_status` for every existing order in one `UPDATE`.
+That is instant on a new or small database. Before migrating a large database that already has
+orders and has not applied `0008`, plan to run that fill as a separate batched script instead.
 
 ## Amazon SP-API (Orders API v2026-01-01)
 
@@ -111,7 +142,8 @@ access token, refreshes it 60 seconds before `expires_in` runs out, and sends it
   The first run backfills `SYNC_BACKFILL_DAYS` by created time. Later runs use
   `lastUpdatedAfter = cursor`, and the cursor is stored as the run start minus
   `SYNC_OVERLAP_MINUTES` so no update is missed. Saves are idempotent upserts keyed on the order
-  ID, and the cursor moves only after a fully successful run.
+  ID. The cursor moves past a time window only after all its pages are fetched; an order that
+  fails is kept in `order_sync_failures` and retried, and does not hold the cursor back.
 
 In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` from
 `@amazonxbaj/spapi` yields schema-validated orders across all pages.
@@ -135,15 +167,89 @@ In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` fr
   Merchant-fulfilled tracking is in `packages[]`. Statuses are `UPPER_SNAKE_CASE`.
 - **Not confirmed:** the claim that orders older than 2 years are not returned (except in JP, AU
   and SG) does not appear in the Orders documentation I checked. Verify it before relying on it.
-- **Returns and delivery:** the worker pulls the MFN and FBA returns reports once a day for the
-  last `RETURNS_LOOKBACK_DAYS` (default 60), in windows of at most 60 days, with retries and the
-  shared rate limits. FBA returns are saved per return event; MFN rows are stored raw until their
-  column headers are verified. Orders show "Returned" or "Partially returned" next to Amazon's
-  status (which is never changed), "Delivered" for merchant orders whose packages are all
-  delivered, and "Delivery unknown" for FBA orders. Run `pnpm db:migrate` to create the
-  `order_returns` table.
+- **Returns and delivery:** see [Returns reports](#returns-reports). Orders show "Returned" or
+  "Partially returned" next to Amazon's status (which is never changed), "Delivered" for
+  merchant orders whose packages are all delivered, and "Delivery unknown" for FBA orders.
 - **Not built:** event-driven sync through `ORDER_CHANGE` notifications. It would need the
   Notifications API and an Amazon SQS or EventBridge destination; polling is used instead.
+
+## Returns reports
+
+The worker ingests returns through the Reports API 2021-06-30: `createReport`, then polling
+`getReport` with exponential backoff and jitter, then `getReportDocument` and an immediate
+download (the presigned URL expires after five minutes), gunzipped when `compressionAlgorithm`
+is `GZIP`. It runs once a day, and on demand with the commands below. Mock mode makes no
+requests.
+
+### Report types and roles
+
+| Report type                                                                                                                                                                                                          | Stored as                         | Roles                                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------- |
+| `GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE` (always)                                                                                                                                                                 | `returns_mfn` (typed), raw file   | Inventory and Order Tracking, Direct to Consumer Shipping (Restricted)                |
+| `GET_XML_RETURNS_DATA_BY_RETURN_DATE`, `GET_XML_MFN_PRIME_RETURNS_REPORT`, `GET_CSV_MFN_PRIME_RETURNS_REPORT`, `GET_XML_MFN_SKU_RETURN_ATTRIBUTES_REPORT`, `GET_FLAT_FILE_MFN_SKU_RETURN_ATTRIBUTES_REPORT` (opt-in) | raw file only                     | As above; the Prime reports and the flat-file SKU attributes report also need Pricing |
+| `GET_FBA_FULFILLMENT_CUSTOMER_RETURNS_DATA`, `GET_FBA_REIMBURSEMENTS_DATA` (opt-in)                                                                                                                                  | `fba_report_rows` (raw), raw file | Pricing and Amazon Fulfillment                                                        |
+| `GET_FBA_FULFILLMENT_CUSTOMER_SHIPMENT_REPLACEMENT_DATA` (opt-in)                                                                                                                                                    | `fba_report_rows` (raw), raw file | Amazon Fulfillment                                                                    |
+
+Request these roles when you register the app (step 1 above). The seller-fulfilled reports
+exclude FBA returns and returnless refunds, and cover at most 60 days per request.
+
+### Settings (`.env`)
+
+| Variable                       | Meaning                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------- |
+| `RETURNS_LOOKBACK_DAYS`        | First run of a report type starts this many days back (default 60)               |
+| `RETURNS_OVERLAP_DAYS`         | Each later run starts this many days before the high-water mark (default 2)      |
+| `RETURNS_OPTIONAL_MFN_REPORTS` | Comma-separated optional seller-fulfilled report types (default none)            |
+| `RETURNS_FBA_ENABLED`          | `true` also requests the three FBA reports (default `false`)                     |
+| `REPORTS_CHARSET`              | Charset for report files; empty uses Content-Type, else UTF-8, else windows-1252 |
+
+### Commands
+
+```bash
+pnpm --filter @amazonxbaj/worker returns:sync [--dry-run]
+pnpm --filter @amazonxbaj/worker returns:backfill --from 2026-06-01 --to 2026-11-30 --types mfn,fba [--dry-run]
+pnpm --filter @amazonxbaj/worker returns:reparse [--apply]
+```
+
+- `returns:sync` runs one scheduled pass: per report type, from its high-water mark minus the
+  overlap to now, in windows of at most 60 days.
+- `returns:backfill` requests an Asia/Kolkata date range (`--to` inclusive). `mfn` means the
+  flat file plus any optional MFN reports; `fba` means the three FBA reports.
+- `--dry-run` requests and parses the reports but writes nothing.
+- `returns:reparse` rebuilds `order_returns` from the stored raw rows, with no Amazon calls.
+
+### Tables
+
+- `report_runs`: one row per request and window, with Amazon's `processingStatus`, or
+  `TIMED_OUT` / `FAILED`. `CANCELLED`, `FATAL` and any undocumented status are recorded and
+  never crash the run; that window's high-water mark does not move, so it is requested again.
+- `raw_report_files`: the document bytes exactly as downloaded, with compression, charset,
+  size and SHA-256, so any report can be re-parsed.
+- `returns_mfn`: one row per returned order item, with every column of the real India header.
+  Key: order ID, order item ID, return request date and Amazon RMA ID, so two returns of one
+  item on the same day are two rows. Many rows have no RMA ID; those share one key (`NULLS NOT
+DISTINCT`), so a later report updates the row.
+  Unknown columns, and values that cannot be typed (for example an amount without a currency
+  code), are kept as text in `extra`. Return type, reason, policy, resolution, status, A-to-Z
+  and SafeT claim fields are Amazon's text as sent; `returns_mfn_distinct_values` lists their
+  distinct values with counts.
+- `fba_report_rows`: FBA rows kept raw. No FBA report with data has been seen for this account
+  yet, so no typed columns are defined.
+
+Re-running the same range is idempotent: data tables keep the same row counts (only
+`report_runs` and `raw_report_files` record each new request), and a later report updates a
+return's row instead of adding one.
+
+### Differences from common assumptions
+
+- `DONE_NO_DATA` is not a documented status in Reports API 2021-06-30; the documented ones are
+  `IN_QUEUE`, `IN_PROGRESS`, `DONE`, `CANCELLED` and `FATAL`. What `CANCELLED` means is not
+  confirmed, so it is never treated as "no data".
+- The India flat file does contain SafeT claim columns next to `A-to-Z Claim`.
+- The docs do not state India availability for the seller-fulfilled returns reports; the flat
+  file works for this account.
+- Waiting uses polling. A `REPORT_PROCESSING_FINISHED` (SQS) consumer is a marked extension
+  point in `packages/spapi/src/client.ts` (`downloadReport`) and is not built.
 
 ## Commands
 
@@ -183,3 +289,67 @@ In code, `syncOrders(client, { since, until, marketplaceIds, includedData })` fr
   ```bash
   docker compose down
   ```
+
+## Backup and restore
+
+The app database lives in the Docker volume `postgres_data`. Both commands run the Postgres tools
+inside the `postgres` container, so they need no password on this machine and never read `.env`.
+
+- Back up now (custom-format dump to `~/AmazonXBaj-backups`; backups older than 14 days are deleted
+  after a successful dump):
+
+  ```bash
+  pnpm db:backup
+  ```
+
+- Check that the newest backup restores (into the scratch database `seller_dashboard_restore_check`,
+  dropped afterwards). It fails on a restore error, a missing table or a different migration count,
+  lists row counts, and writes `restore-check-<UTC time>.log` next to the backups:
+
+  ```bash
+  pnpm db:restore-check
+  ```
+
+  Pass a file to check an older backup: `pnpm db:restore-check ~/AmazonXBaj-backups/<file>.dump`.
+
+### Daily backup at 02:00 (macOS launchd)
+
+Save this as `~/Library/LaunchAgents/com.amazonxbaj.db-backup.plist`, replacing `/path/to/AmazonXBaj`
+and `/Users/<you>`. launchd runs a missed backup when the Mac wakes up; Docker must be running.
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.amazonxbaj.db-backup</string>
+  <key>ProgramArguments</key>
+  <array><string>/path/to/AmazonXBaj/scripts/db-backup.sh</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/Users/&lt;you&gt;/AmazonXBaj-backups/backup.log</string>
+  <key>StandardErrorPath</key><string>/Users/&lt;you&gt;/AmazonXBaj-backups/backup.log</string>
+</dict>
+</plist>
+```
+
+Then load it:
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.amazonxbaj.db-backup.plist
+```
+
+### Restoring the real database (destructive)
+
+This replaces the contents of the app database with the backup. Stop the app first so nothing writes
+during the restore, then start it again:
+
+```bash
+docker compose stop web worker
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --exit-on-error' < ~/AmazonXBaj-backups/<file>.dump
+docker compose start web worker
+```
+
+Backups stay on this machine: they do not protect against losing the disk or the Mac.

@@ -134,15 +134,26 @@ describe("finances sync", () => {
       ),
     ).toBe(6);
 
-    // Later run well past lookback: orders that already have transactions are skipped, while
-    // non-cancelled orders that still have 0 transactions (48h+ lag) continue to be checked.
+    // Later run well past lookback: these orders still hold a DEFERRED transaction (the fixture
+    // postage), so they keep being checked until Amazon releases the funds.
     const laterClient = fixtureClient();
     await syncAllAccountsFinances(
       makeDeps(db, laterClient, new Date("2027-02-01T00:00:00.000Z"), 30),
     );
-    expect(laterClient.calls).not.toContain("408-1000002-2222222");
-    expect(laterClient.calls).not.toContain("408-1000003-3333333");
-    expect(laterClient.calls).not.toContain("408-1000010-1010101");
+    expect(laterClient.calls).toContain("408-1000002-2222222");
+    expect(laterClient.calls).toContain("408-1000003-3333333");
+    expect(laterClient.calls).toContain("408-1000010-1010101");
+
+    // Once nothing is DEFERRED, an order past the lookback with transactions is skipped.
+    await testDb?.pool.query(
+      "UPDATE fin_transactions SET transaction_status = 'RELEASED' WHERE amazon_order_id = $1",
+      ["408-1000002-2222222"],
+    );
+    const releasedClient = fixtureClient();
+    await syncAllAccountsFinances(
+      makeDeps(db, releasedClient, new Date("2027-02-01T00:00:00.000Z"), 30),
+    );
+    expect(releasedClient.calls).not.toContain("408-1000002-2222222");
   });
 
   it("skips an account whose finances lease is already held", async (ctx) => {
@@ -244,5 +255,53 @@ describe("finances sync", () => {
     const state = await readState(account.id);
     expect(state?.cursor_time).toBeNull();
     expect(state?.lease_until).toBeNull();
+  });
+
+  it("passes each account's marketplace_id to createClient and listOrderTransactions", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const first = await ensureSellerAccount(db, "India store");
+    const second = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      second.id,
+    ]);
+    const targetOrder = ORDER_FIXTURES[0];
+    if (!targetOrder) throw new Error("Expected ORDER_FIXTURES[0]");
+    await saveOrder(db, first.id, targetOrder);
+    await saveOrder(db, second.id, targetOrder);
+
+    const calls: { accountId: string; clientMarketplace?: string; queryMarketplace?: string }[] =
+      [];
+    const results = await syncAllAccountsFinances({
+      db,
+      createClient: (accountId, clientMarketplace) => ({
+        async listOrderTransactions(_orderId, options) {
+          calls.push({
+            accountId,
+            clientMarketplace,
+            queryMarketplace: options?.marketplaceId,
+          });
+          return [];
+        },
+      }),
+      logger: silentLogger,
+      lookbackDays: 30,
+      now: () => RUN_AT,
+    });
+
+    expect(results.map((r) => r.status)).toEqual(["success", "success"]);
+    expect(calls).toEqual([
+      {
+        accountId: first.id,
+        clientMarketplace: "A21TJRUUN4KGV",
+        queryMarketplace: "A21TJRUUN4KGV",
+      },
+      {
+        accountId: second.id,
+        clientMarketplace: "A1F83G8C2ARO7P",
+        queryMarketplace: "A1F83G8C2ARO7P",
+      },
+    ]);
   });
 });

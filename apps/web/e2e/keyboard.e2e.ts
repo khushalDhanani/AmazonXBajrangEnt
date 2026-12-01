@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { expectVisibleFocus, tabTo } from "./support/helpers";
+import { expectVisibleFocus, signIn, tabTo } from "./support/helpers";
 
 test.describe("keyboard use", () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
   test("the first Tab reveals the skip link, which moves focus to the main content", async ({
     page,
   }) => {
@@ -36,7 +39,7 @@ test.describe("keyboard use", () => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: "Main" });
     const visited: string[] = [];
-    for (let press = 0; press < 9; press += 1) {
+    for (let press = 0; press < 13; press += 1) {
       await page.keyboard.press("Tab");
       visited.push(await page.evaluate(() => document.activeElement?.textContent?.trim() ?? ""));
     }
@@ -46,8 +49,9 @@ test.describe("keyboard use", () => {
         label,
       ).toBe(false);
     }
-    // Dashboard, Orders, Finance and SKU Costs.
-    await expect(nav.getByRole("link")).toHaveCount(4);
+    // Dashboard, Orders, Finance, Monthly summary, Returns to mark, Data quality, Sync health and
+    // SKU Costs.
+    await expect(nav.getByRole("link")).toHaveCount(8);
   });
 
   test("the theme menu opens, changes theme and closes with the keyboard", async ({ page }) => {

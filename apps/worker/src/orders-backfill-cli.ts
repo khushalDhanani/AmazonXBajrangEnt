@@ -6,7 +6,8 @@
  *
  * Options: --with-finance, --with-returns (order mode also needs --from/--to for the returns
  * range), --window-days <n> (optional split of the range; the searchOrders reference states no
- * maximum range), --seller-account-id <uuid> (required when more than one account exists).
+ * maximum range), --seller-account-id <uuid> (required when more than one account exists),
+ * --allow-remote-db (required to target a non-localhost DATABASE_URL).
  * Default is a dry run: prints the planned Amazon calls and stops. --execute runs it.
  * --from/--to are Asia/Kolkata calendar days, --to inclusive.
  */
@@ -23,6 +24,7 @@ import {
 } from "@amazonxbaj/spapi";
 import { Redis } from "ioredis";
 import {
+  assertBackfillDatabaseAllowed,
   istDayRange,
   planBackfill,
   runBackfill,
@@ -30,11 +32,10 @@ import {
   type BackfillOptions,
 } from "./sync/orders-backfill.js";
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
 function parseOptions(now: Date): {
   options: BackfillOptions;
   execute: boolean;
+  allowRemoteDb: boolean;
   sellerAccountId: string | undefined;
 } {
   const { values } = parseArgs({
@@ -46,6 +47,7 @@ function parseOptions(now: Date): {
       "with-finance": { type: "boolean", default: false },
       "with-returns": { type: "boolean", default: false },
       "seller-account-id": { type: "string" },
+      "allow-remote-db": { type: "boolean", default: false },
       "dry-run": { type: "boolean", default: false },
       execute: { type: "boolean", default: false },
     },
@@ -87,6 +89,7 @@ function parseOptions(now: Date): {
       returnsRange: values["with-returns"] ? range : null,
     },
     execute: values.execute,
+    allowRemoteDb: values["allow-remote-db"],
     sellerAccountId: values["seller-account-id"],
   };
 }
@@ -104,20 +107,24 @@ function loggingRateLimiter(inner: RateLimiter, log: (operation: string) => void
 
 async function main(): Promise<number> {
   const now = new Date();
-  const { options, execute, sellerAccountId } = parseOptions(now);
+  const { options, execute, allowRemoteDb, sellerAccountId } = parseOptions(now);
   const spApiConfig = loadSpApiConfig();
 
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL environment variable is required");
-  if (!LOCAL_HOSTS.has(new URL(connectionString).hostname)) {
-    throw new Error("orders:backfill runs only against a local dev database (localhost)");
-  }
+  const dbTarget = assertBackfillDatabaseAllowed(connectionString, allowRemoteDb);
   await assertNoPendingMigrations(connectionString);
   const { db, pool } = createDb(connectionString);
   let redis: Redis | null = null;
 
   try {
-    const accounts = await db.select({ id: sellerAccounts.id }).from(sellerAccounts);
+    const accounts = await db
+      .select({
+        id: sellerAccounts.id,
+        name: sellerAccounts.name,
+        marketplaceId: sellerAccounts.marketplaceId,
+      })
+      .from(sellerAccounts);
     const account = sellerAccountId
       ? accounts.find((a) => a.id === sellerAccountId)
       : accounts.length === 1
@@ -132,7 +139,11 @@ async function main(): Promise<number> {
     }
 
     const plan = planBackfill(options);
-    console.log(`${execute ? "EXECUTE" : "DRY RUN"} (SPAPI_MODE=${spApiConfig.mode})`);
+    console.log(
+      `${execute ? "EXECUTE" : "DRY RUN"} (SPAPI_MODE=${spApiConfig.mode}, ` +
+        `account=${account.name}, marketplace=${account.marketplaceId}, ` +
+        `db=${dbTarget.host}/${dbTarget.database}${dbTarget.isLocal ? "" : " [REMOTE]"})`,
+    );
     for (const w of plan.orderWindows) {
       console.log(
         `  orders window: createdAfter=${w.start.toISOString()} createdBefore=${w.end.toISOString()}`,
@@ -177,7 +188,7 @@ async function main(): Promise<number> {
       ? new RedisRateLimiter({ redis, sellerAccountId: account.id })
       : new TokenBucketRateLimiter();
     const client = createSpApiClient({
-      config: spApiConfig,
+      config: { ...spApiConfig, marketplaceId: account.marketplaceId },
       logger,
       rateLimiter: loggingRateLimiter(inner, (operation) =>
         logger.info({ operation, mode: spApiConfig.mode }, "Amazon call starting"),
@@ -186,7 +197,7 @@ async function main(): Promise<number> {
 
     const before = await snapshotState(db, account.id);
     const result = await runBackfill(
-      { db, client, logger, marketplaceId: spApiConfig.marketplaceId },
+      { db, client, logger, marketplaceId: account.marketplaceId },
       account.id,
       options,
     );

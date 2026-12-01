@@ -737,3 +737,92 @@ export const FINANCE_TRANSACTION_FIXTURES: Readonly<
     ),
   ],
 };
+
+const summaryLine = (breakdownType: string, amount: number, children: unknown[] | null = null) => ({
+  breakdownType,
+  breakdownAmount: { currencyAmount: amount, currencyCode: "INR" },
+  breakdowns: children,
+});
+
+/**
+ * Synthetic listSummary payload for November 2026 in the live India shape (payload.summaries,
+ * breakdownAmount, null leaf breakdowns). Every amount is invented; groups add up to their lines
+ * and each net proceeds to its groups.
+ */
+export const FINANCE_SUMMARY_FIXTURE = {
+  payload: {
+    nextToken: null,
+    summaries: [
+      {
+        partnerMetadata: {
+          partnerId: "SYNTHETICPARTNER",
+          accountType: "COD_FEES",
+          marketplaceId: "A21TJRUUN4KGV",
+        },
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-30",
+        netProceeds: { currencyAmount: 850.25, currencyCode: "INR" },
+        relatedIdentifiers: null,
+        breakdowns: [
+          summaryLine("EARNINGS", 1000.5, [
+            summaryLine("SALES", 900),
+            summaryLine("PRODUCT_TAX", 110.5),
+            summaryLine("PROMOTIONAL_REBATES", -10),
+          ]),
+          summaryLine("AMAZON_SERVICE_CHARGES_AND_FEES", -150.25, [
+            summaryLine("AMAZON_FEES", -150.25),
+          ]),
+        ],
+      },
+      {
+        partnerMetadata: {
+          partnerId: "SYNTHETICPARTNER",
+          accountType: "ELECTRONIC_TRANSACTIONS",
+          marketplaceId: "A21TJRUUN4KGV",
+        },
+        periodStart: "2026-11-01",
+        periodEnd: "2026-11-30",
+        netProceeds: { currencyAmount: 1500, currencyCode: "INR" },
+        relatedIdentifiers: null,
+        breakdowns: [
+          summaryLine("EARNINGS", 2000, [summaryLine("SALES", 2000)]),
+          summaryLine("AMAZON_SERVICE_CHARGES_AND_FEES", -500, [
+            summaryLine("ADVERTISING", -120),
+            summaryLine("AMAZON_FEES", -380),
+          ]),
+        ],
+      },
+    ],
+  },
+} as const;
+
+const balance = (balanceType: string, amount: number, children: unknown[] | null = null) => ({
+  partnerMetadata: {
+    partnerId: "SYNTHETICPARTNER",
+    accountType: "Standard Orders",
+    marketplaceId: "A21TJRUUN4KGV",
+  },
+  balanceType,
+  amount: { currencyAmount: amount, currencyCode: "INR" },
+  balances: children,
+  asOfDate: null,
+  lastUpdatedTime: "2026-12-01T09:30:00",
+});
+
+/**
+ * Synthetic listBalances response in the documented shape (top-level balances, sub-balances in
+ * `balances`). Every amount is invented; RESERVED is DEFERRED plus ACCOUNT_LEVEL_RESERVE and TOTAL is
+ * AVAILABLE plus RESERVED. The nesting is not verified against a live India response.
+ */
+export const FINANCE_BALANCES_FIXTURE = {
+  nextToken: null,
+  balances: [
+    balance("TOTAL", 1250.75, [
+      balance("AVAILABLE", 1000.5),
+      balance("RESERVED", 250.25, [
+        balance("DEFERRED", 200.25),
+        balance("ACCOUNT_LEVEL_RESERVE", 50),
+      ]),
+    ]),
+  ],
+} as const;

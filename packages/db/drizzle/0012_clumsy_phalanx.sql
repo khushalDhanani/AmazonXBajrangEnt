@@ -1,0 +1,1 @@
+ALTER TABLE "returns_mfn" ADD CONSTRAINT "returns_mfn_seller_item_request_rma_uidx" UNIQUE NULLS NOT DISTINCT("seller_account_id","order_id","order_item_id","return_request_date","amazon_rma_id");

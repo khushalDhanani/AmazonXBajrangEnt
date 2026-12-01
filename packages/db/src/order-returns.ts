@@ -1,4 +1,5 @@
 import type { Database } from "./db.ts";
+import { refreshOrderDisplayStatus } from "./display-status.ts";
 import { inArray } from "drizzle-orm";
 import { orderReturns, rawPayloads, type ReturnFulfillmentType } from "./schema.ts";
 
@@ -60,6 +61,12 @@ export async function saveOrderReturns(
           },
         });
     }
+
+    await refreshOrderDisplayStatus(
+      tx,
+      sellerAccountId,
+      returns.map((input) => input.amazonOrderId),
+    );
   });
 
   return returns.length;

@@ -2,7 +2,9 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   char,
+  customType,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -14,7 +16,21 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
-export type SyncStream = "orders" | "finances" | "reports" | "returns" | "listings";
+export type SyncStream =
+  | "orders"
+  | "finances"
+  | "reports"
+  | "returns"
+  | "listings"
+  | "finances_summary"
+  | "finances_balances"
+  /** Per-report-type high-water mark of the returns report ingestion. */
+  | `returns_report:${string}`;
+
+/** Raw bytes (Postgres bytea). */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType: () => "bytea",
+});
 export type ReturnFulfillmentType = "MFN" | "FBA";
 export type TaxReportType = "B2B" | "B2C";
 
@@ -82,6 +98,7 @@ export const orders = pgTable(
     createdTime: timestamp("created_time", { withTimezone: true, mode: "date" }).notNull(),
     lastUpdatedTime: timestamp("last_updated_time", { withTimezone: true, mode: "date" }).notNull(),
     fulfillmentStatus: text("fulfillment_status"),
+    displayStatus: text("display_status"),
     fulfilledBy: text("fulfilled_by"),
     serviceLevel: text("service_level"),
     shipByLatest: timestamp("ship_by_latest", { withTimezone: true, mode: "date" }),
@@ -96,7 +113,10 @@ export const orders = pgTable(
     index("orders_seller_account_idx").on(t.sellerAccountId),
     index("orders_seller_created_desc_idx").on(t.sellerAccountId, t.createdTime.desc()),
     index("orders_seller_fulfillment_status_idx").on(t.sellerAccountId, t.fulfillmentStatus),
+    index("orders_seller_display_status_idx").on(t.sellerAccountId, t.displayStatus),
     index("orders_seller_last_updated_idx").on(t.sellerAccountId, t.lastUpdatedTime),
+    index("orders_amazon_order_id_trgm_idx").using("gin", t.amazonOrderId.op("gin_trgm_ops")),
+    index("orders_seller_order_id_trgm_idx").using("gin", t.sellerOrderId.op("gin_trgm_ops")),
     unique("orders_seller_amazon_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
   ],
 );
@@ -128,6 +148,8 @@ export const orderItems = pgTable(
   (t) => [
     index("order_items_seller_account_idx").on(t.sellerAccountId),
     index("order_items_seller_sku_idx").on(t.sellerAccountId, t.sku),
+    index("order_items_sku_trgm_idx").using("gin", t.sku.op("gin_trgm_ops")),
+    index("order_items_asin_trgm_idx").using("gin", t.asin.op("gin_trgm_ops")),
     unique("order_items_order_item_uidx").on(t.orderId, t.amazonOrderItemId),
   ],
 );
@@ -239,6 +261,88 @@ export const finBreakdownLines = pgTable(
   (t) => [
     index("fin_breakdown_lines_seller_account_idx").on(t.sellerAccountId),
     index("fin_breakdown_lines_tx_idx").on(t.finTransactionId),
+  ],
+);
+
+/**
+ * Amazon's account-level money summary (Finances API v2024-06-19 listSummary), one row per seller,
+ * marketplace, account type and month (`period_start` is the 1st). Figures as Amazon reports them; never used for profit.
+ */
+export const finSummaries = pgTable(
+  "fin_summaries",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    accountType: text("account_type").notNull(),
+    periodStart: date("period_start", { mode: "string" }).notNull(),
+    periodEnd: date("period_end", { mode: "string" }).notNull(),
+    netProceedsMinor: bigint("net_proceeds_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => [
+    // One row per month: a re-fetch replaces it, even though the current month's end moves daily.
+    unique("fin_summaries_period_uidx").on(
+      t.sellerAccountId,
+      t.marketplaceId,
+      t.accountType,
+      t.periodStart,
+    ),
+  ],
+);
+
+/** One breakdown of a summary at any depth; `path` joins the breakdown types with "/". */
+export const finSummaryLines = pgTable(
+  "fin_summary_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    summaryId: uuid("summary_id")
+      .notNull()
+      .references(() => finSummaries.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    breakdownType: text("breakdown_type").notNull(),
+    depth: integer("depth").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+  },
+  (t) => [unique("fin_summary_lines_path_uidx").on(t.summaryId, t.path)],
+);
+
+/**
+ * Amazon's account balances (Finances API v2024-06-19 listBalances), one row per seller,
+ * marketplace, account type, Asia/Kolkata day and balance at any depth; `path` joins the balance
+ * types with "/". A re-fetch on the same day replaces that day's rows. Never used for profit.
+ */
+export const finBalances = pgTable(
+  "fin_balances",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    marketplaceId: text("marketplace_id").notNull(),
+    accountType: text("account_type").notNull(),
+    snapshotDate: date("snapshot_date", { mode: "string" }).notNull(),
+    path: text("path").notNull(),
+    balanceType: text("balance_type").notNull(),
+    depth: integer("depth").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "bigint" }).notNull(),
+    currency: char("currency", { length: 3 }).notNull(),
+    // Kept as Amazon sends it: the docs give it in marketplace local time without a stated offset.
+    lastUpdatedTime: text("last_updated_time"),
+    fetchedAt: timestamp("fetched_at", { withTimezone: true, mode: "date" }).notNull(),
+  },
+  (t) => [
+    unique("fin_balances_snapshot_uidx").on(
+      t.sellerAccountId,
+      t.marketplaceId,
+      t.accountType,
+      t.snapshotDate,
+      t.path,
+    ),
   ],
 );
 
@@ -380,6 +484,78 @@ export const orderCostTreatments = pgTable(
 );
 
 /**
+ * The seller's mark for one returned order item: whether the returned units' COGS and packing
+ * were recovered or lost. `returnedQuantity` is the seller's count of returned units, used only
+ * when the returns reports give none; null means "use the reports". An item without a row falls
+ * back to the order-level mark in `order_cost_treatments`.
+ */
+export const orderItemCostTreatments = pgTable(
+  "order_item_cost_treatments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    amazonOrderItemId: text("amazon_order_item_id").notNull(),
+    treatment: text("treatment").notNull(),
+    returnedQuantity: integer("returned_quantity"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("order_item_cost_treatments_seller_item_uidx").on(
+      t.sellerAccountId,
+      t.amazonOrderId,
+      t.amazonOrderItemId,
+    ),
+    check(
+      "order_item_cost_treatments_treatment_check",
+      sql`${t.treatment} IN ('recovered', 'lost')`,
+    ),
+    check(
+      "order_item_cost_treatments_returned_quantity_check",
+      sql`${t.returnedQuantity} IS NULL OR ${t.returnedQuantity} >= 0`,
+    ),
+  ],
+);
+
+/**
+ * History of the seller's per-SKU costs. Each save adds a version effective from that moment;
+ * an order uses the version in force at its purchase date, and orders bought before the first
+ * version use the first version. `sku_costs` keeps the current value.
+ */
+export const skuCostVersions = pgTable(
+  "sku_cost_versions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    sku: text("sku").notNull(),
+    cogsMinor: bigint("cogs_minor", { mode: "bigint" }),
+    packagingMinor: bigint("packaging_minor", { mode: "bigint" }),
+    gstRateBp: integer("gst_rate_bp"),
+    gstMode: text("gst_mode"),
+    currency: char("currency", { length: 3 }).notNull(),
+    effectiveFrom: timestamp("effective_from", { withTimezone: true, mode: "date" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("sku_cost_versions_seller_sku_effective_idx").on(
+      t.sellerAccountId,
+      t.sku,
+      t.effectiveFrom,
+    ),
+    check(
+      "sku_cost_versions_gst_rate_bp_check",
+      sql`${t.gstRateBp} >= 0 AND ${t.gstRateBp} <= 10000`,
+    ),
+    check("sku_cost_versions_gst_mode_check", sql`${t.gstMode} IN ('inclusive', 'exclusive')`),
+  ],
+);
+
+/**
  * Seller listings from Listings Items API v2021-08-01 searchListingsItems (`summaries`), one row
  * per SKU and marketplace. Nullable fields are null when Amazon returned no value. `lastSeenAt`
  * is the start of the latest sync run that returned this SKU; a row whose `lastSeenAt` is older
@@ -432,4 +608,208 @@ export const catalogItems = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
   },
   (t) => [unique("catalog_items_marketplace_asin_uidx").on(t.marketplaceId, t.asin)],
+);
+
+/**
+ * Dead-letter table for orders that failed to save during orders sync so one poison order never
+ * blocks cursor advancement. Payloads are PII-redacted before storage.
+ */
+export const orderSyncFailures = pgTable(
+  "order_sync_failures",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    amazonOrderId: text("amazon_order_id").notNull(),
+    orderLastUpdatedTime: timestamp("order_last_updated_time", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    errorMessage: text("error_message").notNull(),
+    payload: jsonb("payload").$type<unknown>().notNull(),
+    failureCount: integer("failure_count").notNull().default(1),
+    firstFailedAt: timestamp("first_failed_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    lastFailedAt: timestamp("last_failed_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    quarantinedAt: timestamp("quarantined_at", { withTimezone: true, mode: "date" }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("order_sync_failures_seller_account_idx").on(t.sellerAccountId),
+    unique("order_sync_failures_seller_order_uidx").on(t.sellerAccountId, t.amazonOrderId),
+  ],
+);
+
+/**
+ * Web sign-in sessions. The session cookie carries the row's ID; a session is valid only while
+ * its row exists, has not expired and has not been revoked (logout revokes it).
+ */
+export const webSessions = pgTable(
+  "web_sessions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    username: text("username").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true, mode: "date" }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [index("web_sessions_expires_at_idx").on(t.expiresAt)],
+);
+
+/**
+ * One Reports API 2021-06-30 request for one report type and window: its Amazon report ID,
+ * processing outcome and row counts. Status is Amazon's processingStatus as sent (DONE,
+ * CANCELLED, FATAL, …), or TIMED_OUT / FAILED for our own polling or download failures.
+ */
+export const reportRuns = pgTable(
+  "report_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportType: text("report_type").notNull(),
+    amazonReportId: text("amazon_report_id"),
+    windowStart: timestamp("window_start", { withTimezone: true, mode: "date" }).notNull(),
+    windowEnd: timestamp("window_end", { withTimezone: true, mode: "date" }).notNull(),
+    status: text("status").notNull(),
+    documentId: text("document_id"),
+    requestedAt: timestamp("requested_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true, mode: "date" }),
+    error: text("error"),
+    rowsParsed: integer("rows_parsed"),
+    rowsUpserted: integer("rows_upserted"),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("report_runs_seller_type_window_idx").on(t.sellerAccountId, t.reportType, t.windowStart),
+  ],
+);
+
+/** The report document exactly as downloaded (before decompression), so it can be re-parsed. */
+export const rawReportFiles = pgTable(
+  "raw_report_files",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportRunId: uuid("report_run_id")
+      .notNull()
+      .references(() => reportRuns.id, { onDelete: "cascade" }),
+    reportType: text("report_type").notNull(),
+    documentId: text("document_id").notNull(),
+    compression: text("compression"),
+    /** Charset used to decode `content` (from Content-Type, else detected). */
+    charset: text("charset").notNull(),
+    byteSize: integer("byte_size").notNull(),
+    sha256: char("sha256", { length: 64 }).notNull(),
+    content: bytea("content").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [unique("raw_report_files_run_uidx").on(t.reportRunId)],
+);
+
+/**
+ * GET_FLAT_FILE_RETURNS_DATA_BY_RETURN_DATE rows (seller-fulfilled returns), one per returned
+ * order item. Columns follow the real India report header; any other column goes to `extra`.
+ * Money is integer minor units with `currency_code`; blank amounts are null, never 0. Return
+ * type, reason, policy, resolution, status and claim fields are Amazon's text as sent.
+ * Key: order, order item and return request date (the RMA ID is missing on many rows).
+ */
+export const returnsMfn = pgTable(
+  "returns_mfn",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportRunId: uuid("report_run_id").references(() => reportRuns.id, { onDelete: "set null" }),
+    orderId: text("order_id").notNull(),
+    orderItemId: text("order_item_id").notNull(),
+    returnRequestDate: timestamp("return_request_date", {
+      withTimezone: true,
+      mode: "date",
+    }).notNull(),
+    orderDate: timestamp("order_date", { withTimezone: true, mode: "date" }),
+    returnRequestStatus: text("return_request_status"),
+    amazonRmaId: text("amazon_rma_id"),
+    merchantRmaId: text("merchant_rma_id"),
+    labelType: text("label_type"),
+    labelCostMinor: bigint("label_cost_minor", { mode: "bigint" }),
+    currencyCode: char("currency_code", { length: 3 }),
+    returnCarrier: text("return_carrier"),
+    trackingId: text("tracking_id"),
+    labelToBePaidBy: text("label_to_be_paid_by"),
+    aToZClaim: text("a_to_z_claim"),
+    isPrime: text("is_prime"),
+    asin: text("asin"),
+    merchantSku: text("merchant_sku"),
+    itemName: text("item_name"),
+    returnQuantity: integer("return_quantity"),
+    returnReason: text("return_reason"),
+    inPolicy: text("in_policy"),
+    returnType: text("return_type"),
+    resolution: text("resolution"),
+    invoiceNumber: text("invoice_number"),
+    returnDeliveryDate: timestamp("return_delivery_date", { withTimezone: true, mode: "date" }),
+    orderAmountMinor: bigint("order_amount_minor", { mode: "bigint" }),
+    orderQuantity: integer("order_quantity"),
+    safetActionReason: text("safet_action_reason"),
+    safetClaimId: text("safet_claim_id"),
+    safetClaimState: text("safet_claim_state"),
+    safetClaimCreationTime: timestamp("safet_claim_creation_time", {
+      withTimezone: true,
+      mode: "date",
+    }),
+    safetClaimReimbursementAmountMinor: bigint("safet_claim_reimbursement_amount_minor", {
+      mode: "bigint",
+    }),
+    refundedAmountMinor: bigint("refunded_amount_minor", { mode: "bigint" }),
+    category: text("category"),
+    /** Columns not in the known header, as sent. */
+    extra: jsonb("extra").$type<Record<string, string>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    // RMA ID in the key: two returns of one item on the same day are both kept. NULLS NOT DISTINCT
+    // so rows without an RMA ID still merge into one.
+    unique("returns_mfn_seller_item_request_rma_uidx")
+      .on(t.sellerAccountId, t.orderId, t.orderItemId, t.returnRequestDate, t.amazonRmaId)
+      .nullsNotDistinct(),
+    index("returns_mfn_seller_order_idx").on(t.sellerAccountId, t.orderId),
+  ],
+);
+
+/**
+ * Rows of the FBA reports (customer returns, replacements, reimbursements), kept raw: no real
+ * FBA report with data has been seen for this account, so no typed columns are defined yet.
+ * One row per distinct row content per report type.
+ */
+export const fbaReportRows = pgTable(
+  "fba_report_rows",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerAccountId: uuid("seller_account_id")
+      .notNull()
+      .references(() => sellerAccounts.id, { onDelete: "cascade" }),
+    reportRunId: uuid("report_run_id").references(() => reportRuns.id, { onDelete: "set null" }),
+    reportType: text("report_type").notNull(),
+    rowHash: char("row_hash", { length: 64 }).notNull(),
+    row: jsonb("row").$type<Record<string, string>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique("fba_report_rows_seller_type_hash_uidx").on(t.sellerAccountId, t.reportType, t.rowHash),
+  ],
 );

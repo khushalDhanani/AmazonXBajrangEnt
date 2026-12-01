@@ -7,12 +7,15 @@ import {
   type Database,
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import type { Order, SearchOrdersResponse } from "@amazonxbaj/shared";
+import type { Order } from "@amazonxbaj/shared";
+import type { InvalidOrderPayload, SearchOrdersPage } from "@amazonxbaj/spapi";
+import { parseIstDay } from "@amazonxbaj/shared";
 import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
 import {
   createSpApiLogger,
   financeTransactionSchema,
   RETURNS_REPORT_TYPES,
+  SpApiAuthError,
   SpApiError,
   type GetOrderOptions,
   type ReportRequest,
@@ -21,8 +24,8 @@ import {
 } from "@amazonxbaj/spapi";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  assertBackfillDatabaseAllowed,
   istDayRange,
-  parseIstDay,
   planBackfill,
   runBackfill,
   snapshotState,
@@ -65,7 +68,7 @@ const fixtures = (): Order[] => structuredClone([...ORDER_FIXTURES]);
 
 /** Mocked Amazon responses only; `pages` is served for every searchOrders window. */
 function mockClient(
-  pages: (SearchOrdersResponse | Error)[] = [{ orders: fixtures() }],
+  pages: (SearchOrdersPage | Error)[] = [{ orders: fixtures(), invalidOrders: [] }],
 ): MockClient {
   const client: MockClient = {
     searchCalls: [],
@@ -156,12 +159,37 @@ describe("backfill plan (dry run makes no calls)", () => {
 });
 
 describe("orders backfill (mocked Amazon responses)", () => {
+  it("reports an order that failed schema validation instead of dropping it", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const invalid = {
+      index: 2,
+      orderId: "408-SYNTH-BAD-1",
+      lastUpdatedTime: null,
+      payload: { orderId: "408-SYNTH-BAD-1" },
+      issues: [{ code: "invalid_type", path: ["orderItems"], message: "Expected array" }],
+    } as unknown as InvalidOrderPayload;
+    const client = mockClient([{ orders: fixtures().slice(0, 2), invalidOrders: [invalid] }]);
+
+    const result = await runBackfill(deps(db, client), account.id, rangeOptions());
+
+    expect(result.complete).toBe(false);
+    expect(result.orders).toMatchObject({ found: 3, saved: 2, failed: 1 });
+    expect(result.problems).toContain(
+      "408-SYNTH-BAD-1: Order failed schema validation: orderItems: Expected array",
+    );
+  });
+
   it("range mode follows every page with createdAfter/createdBefore and never BUYER/RECIPIENT", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
     const all = fixtures();
-    const client = mockClient([{ orders: all.slice(0, 5) }, { orders: all.slice(5) }]);
+    const client = mockClient([
+      { invalidOrders: [], orders: all.slice(0, 5) },
+      { invalidOrders: [], orders: all.slice(5) },
+    ]);
 
     const result = await runBackfill(deps(db, client), account.id, rangeOptions());
 
@@ -199,27 +227,67 @@ describe("orders backfill (mocked Amazon responses)", () => {
     expect(await count("orders", account.id)).toBe(12);
   });
 
-  it("stops on a failed page, reports it as incomplete and keeps what was saved", async (ctx) => {
+  it("continues remaining windows, finance and returns when one window fails", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const all = fixtures();
+    let windowIndex = 0;
+    const baseClient = mockClient([]);
+    const windowClient: BackfillClient = {
+      ...baseClient,
+      async *searchAllOrderPages(params, options) {
+        baseClient.searchCalls.push({ params, options });
+        const idx = windowIndex++;
+        if (idx === 0) {
+          yield { invalidOrders: [], orders: all.slice(0, 4) };
+          throw new SpApiError({ status: 500, errors: [] });
+        }
+        if (idx === 1) {
+          yield { invalidOrders: [], orders: all.slice(4, 6) };
+          return;
+        }
+        yield { invalidOrders: [], orders: all.slice(6, 8) };
+      },
+    };
+
+    const result = await runBackfill(deps(db, windowClient), account.id, {
+      target: { kind: "range", range: SEP_RANGE, windowDays: 10 },
+      withFinance: true,
+      returnsRange: SEP_RANGE,
+    });
+
+    expect(result.complete).toBe(false);
+    expect(result.problems).toHaveLength(1);
+    expect(result.problems[0]).toContain("stopped at page 2");
+    expect(result.orders).toMatchObject({ found: 8, saved: 8, failed: 0 });
+    expect(await count("orders", account.id)).toBe(8);
+    expect(baseClient.searchCalls).toHaveLength(3);
+    expect(baseClient.financeCalls).toHaveLength(8);
+    expect(baseClient.reportCalls).toHaveLength(2);
+  });
+
+  it("stops immediately on an auth error without calling remaining windows, finance or returns", async (ctx) => {
     if (!testDb) return ctx.skip(skipReason);
     const { db } = testDb;
     const account = await ensureSellerAccount(db, "My store");
     const client = mockClient([
-      { orders: fixtures().slice(0, 4) },
-      new SpApiError({ status: 500, errors: [] }),
+      { invalidOrders: [], orders: fixtures().slice(0, 2) },
+      new SpApiAuthError({ status: 400, code: "invalid_grant" }),
     ]);
 
     const result = await runBackfill(deps(db, client), account.id, {
-      ...rangeOptions(10),
+      target: { kind: "range", range: SEP_RANGE, windowDays: 10 },
       withFinance: true,
+      returnsRange: SEP_RANGE,
     });
 
     expect(result.complete).toBe(false);
-    expect(result.problems.join(" ")).toContain("stopped at page 2");
-    expect(result.orders).toMatchObject({ found: 4, saved: 4 });
-    expect(await count("orders", account.id)).toBe(4);
-    // No further windows and no dependent calls after the failure.
+    expect(result.problems.join(" ")).toContain("stopped:");
+    expect(result.orders).toMatchObject({ found: 2, saved: 2 });
     expect(client.searchCalls).toHaveLength(1);
     expect(client.financeCalls).toHaveLength(0);
+    expect(client.reportCalls).toHaveLength(0);
   });
 
   it("re-running creates no duplicates and reports unchanged orders", async (ctx) => {
@@ -255,7 +323,11 @@ describe("orders backfill (mocked Amazon responses)", () => {
       return orders;
     };
     const run = (orders: Order[]) =>
-      runBackfill(deps(db, mockClient([{ orders }])), account.id, rangeOptions());
+      runBackfill(
+        deps(db, mockClient([{ orders, invalidOrders: [] }])),
+        account.id,
+        rangeOptions(),
+      );
 
     // Fixture lastUpdatedTime is 2026-11-20; a newer copy replaces it.
     expect((await run(withLastUpdated("2026-11-26T00:00:00Z"))).orders).toMatchObject({
@@ -369,5 +441,108 @@ describe("orders backfill (mocked Amazon responses)", () => {
       [RETURNS_REPORT_TYPES.FBA, "2026-07-31T00:00:00.000Z"],
       [RETURNS_REPORT_TYPES.FBA, "2026-09-29T00:00:00.000Z"],
     ]);
+  });
+
+  it("uses the target account's seller_accounts.marketplace_id for orders, finances, and returns", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db, pool } = testDb;
+    const ukAccount = await ensureSellerAccount(db, "UK store");
+    await pool.query("UPDATE seller_accounts SET marketplace_id = $1 WHERE id = $2", [
+      "A1F83G8C2ARO7P",
+      ukAccount.id,
+    ]);
+
+    const financeMarketplaces: (string | undefined)[] = [];
+    const baseClient = mockClient([
+      { invalidOrders: [], orders: fixtures().filter((order) => order.orderId === FINANCE_ORDER) },
+    ]);
+    const recordingClient: BackfillClient = {
+      ...baseClient,
+      async listOrderTransactions(amazonOrderId, options) {
+        financeMarketplaces.push(options?.marketplaceId);
+        return baseClient.listOrderTransactions(amazonOrderId, options);
+      },
+    };
+
+    const result = await runBackfill(
+      { db, client: recordingClient, logger: silentLogger },
+      ukAccount.id,
+      {
+        target: { kind: "range", range: SEP_RANGE, windowDays: null },
+        withFinance: true,
+        returnsRange: SEP_RANGE,
+      },
+    );
+
+    expect(result.complete).toBe(true);
+    expect(baseClient.searchCalls[0]?.params.marketplaceIds).toEqual(["A1F83G8C2ARO7P"]);
+    expect(financeMarketplaces).toEqual(["A1F83G8C2ARO7P"]);
+    expect(baseClient.reportCalls.map((r) => r.marketplaceIds)).toEqual([
+      ["A1F83G8C2ARO7P"],
+      ["A1F83G8C2ARO7P"],
+    ]);
+  });
+
+  it("deduplicates finance lookups across repeated window matches and never double-counts concurrent saves", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason);
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const batch = fixtures().slice(0, 6);
+
+    const [runA, runB] = await Promise.all([
+      runBackfill(deps(db, mockClient([{ invalidOrders: [], orders: batch }])), account.id, {
+        target: { kind: "range", range: SEP_RANGE, windowDays: 15 },
+        withFinance: true,
+        returnsRange: null,
+      }),
+      runBackfill(deps(db, mockClient([{ invalidOrders: [], orders: batch }])), account.id, {
+        target: { kind: "range", range: SEP_RANGE, windowDays: 15 },
+        withFinance: false,
+        returnsRange: null,
+      }),
+    ]);
+
+    expect(runA.complete).toBe(true);
+    expect(runB.complete).toBe(true);
+    expect(runA.orders.saved + runB.orders.saved).toBe(batch.length);
+    expect(await count("orders", account.id)).toBe(batch.length);
+    // Repeated matches across the two windows only trigger one finance lookup per unique order.
+    expect(runA.finance.ordersChecked).toBe(batch.length);
+  });
+});
+
+describe("backfill database host guard", () => {
+  it("allows localhost variants by default without leaking credentials", () => {
+    for (const host of ["localhost", "LOCALHOST", "127.0.0.1", "[::1]"]) {
+      const target = assertBackfillDatabaseAllowed(
+        `postgres://seller_user:super-secret@${host}:5433/seller_dashboard?sslmode=disable`,
+        false,
+      );
+      expect(target).toEqual({
+        host: host.toLowerCase(),
+        database: "seller_dashboard",
+        isLocal: true,
+      });
+    }
+  });
+
+  it("rejects non-localhost databases unless allowRemoteDb is true", () => {
+    const remoteUrl = "postgres://seller_user:super-secret@prod-db.internal:5432/prod_orders";
+    expect(() => assertBackfillDatabaseAllowed(remoteUrl, false)).toThrow(/--allow-remote-db/);
+    try {
+      assertBackfillDatabaseAllowed(remoteUrl, false);
+    } catch (error) {
+      expect(error instanceof Error ? error.message : "").not.toContain("super-secret");
+    }
+
+    expect(assertBackfillDatabaseAllowed(remoteUrl, true)).toEqual({
+      host: "prod-db.internal",
+      database: "prod_orders",
+      isLocal: false,
+    });
+  });
+
+  it("rejects invalid database URLs", () => {
+    expect(() => assertBackfillDatabaseAllowed("not-a-url", true)).toThrow(/valid URL/);
   });
 });

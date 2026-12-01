@@ -256,6 +256,23 @@ describe("finances persistence and sync order selection", () => {
     await saveOrder(db, account.id, fixtureOrder);
     await saveFinTransactions(db, account.id, fixtureTransactions("408-1000003-3333333"));
 
+    // 7. Old order whose funds are still DEFERRED -> selected, so a late release is fetched.
+    await saveOrder(db, account.id, makeOrder("408-0000007-0000007", "2026-10-10T00:00:00.000Z"));
+    await saveFinTransactions(
+      db,
+      account.id,
+      [
+        {
+          transactionId: "TX-OLD-7",
+          transactionType: "Shipment",
+          transactionStatus: "DEFERRED",
+          postedDate: "2026-10-11T00:00:00.000Z",
+          totalAmount: { currencyCode: "INR", currencyAmount: 500 },
+        },
+      ],
+      { amazonOrderId: "408-0000007-0000007" },
+    );
+
     // 6. Another account's order -> excluded.
     await saveOrder(
       db,
@@ -267,8 +284,28 @@ describe("finances persistence and sync order selection", () => {
     expect(orderIds.sort()).toEqual([
       "408-0000001-0000001",
       "408-0000004-0000004",
+      "408-0000007-0000007",
       "408-1000003-3333333",
     ]);
+
+    // Once the release lands, the old order is no longer re-checked.
+    await saveFinTransactions(
+      db,
+      account.id,
+      [
+        {
+          transactionId: "TX-OLD-7",
+          transactionType: "Shipment",
+          transactionStatus: "DEFERRED_RELEASED",
+          postedDate: "2026-10-11T00:00:00.000Z",
+          totalAmount: { currencyCode: "INR", currencyAmount: 500 },
+        },
+      ],
+      { amazonOrderId: "408-0000007-0000007" },
+    );
+    expect(await listOrderIdsForFinanceSync(db, account.id, lookbackSince)).not.toContain(
+      "408-0000007-0000007",
+    );
   });
 
   it("stores each item line's ProductContext SKU/ASIN exactly as returned, null when absent", async () => {

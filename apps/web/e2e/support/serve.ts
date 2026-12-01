@@ -17,6 +17,11 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   ensureSellerAccount,
+  recordOrderSyncFailure,
+  saveFinancialBalances,
+  saveFinancialSummaries,
+  type BalanceInput,
+  type FinancialSummaryInput,
   saveFinTransactions,
   saveOrder,
   saveOrderReturns,
@@ -24,7 +29,13 @@ import {
   type FinanceTransactionInput,
 } from "@amazonxbaj/db";
 import { createTestDatabase, type TestDatabase } from "@amazonxbaj/db/testing";
-import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import {
+  FINANCE_BALANCES_FIXTURE,
+  FINANCE_SUMMARY_FIXTURE,
+  FINANCE_TRANSACTION_FIXTURES,
+  ORDER_FIXTURES,
+} from "@amazonxbaj/shared/testing";
+import { E2E_ENV } from "./e2e-env.ts";
 import { RETURN_FIXTURES } from "./return-fixtures.ts";
 
 type Mode = "seeded" | "empty" | "db-error";
@@ -32,14 +43,6 @@ type Mode = "seeded" | "empty" | "db-error";
 const WEB_DIR = path.resolve(import.meta.dirname, "../..");
 const REPO_ROOT = path.resolve(WEB_DIR, "../..");
 const MODES: readonly Mode[] = ["seeded", "empty", "db-error"];
-
-/** Fixed E2E environment: mock SP-API only (no Amazon calls) and a non-India server timezone. */
-const E2E_ENV = {
-  SPAPI_MODE: "mock",
-  TZ: "UTC",
-  SELLER_NAME: "E2E store",
-  DASHBOARD_NOW_ISO: "2026-11-27T12:00:00.000Z",
-} as const;
 
 function argument(name: string): string {
   const prefix = `--${name}=`;
@@ -128,6 +131,20 @@ async function main(): Promise<void> {
           await saveOrder(database.db, account.id, order);
         }
         await saveOrderReturns(database.db, account.id, RETURN_FIXTURES);
+        // Synthetic dead-letter rows: one quarantined order, one waiting for a retry.
+        for (const [amazonOrderId, quarantineAfter] of [
+          ["408-SYNTH-QUARANTINED", 1],
+          ["408-SYNTH-RETRYING", 3],
+        ] as const) {
+          await recordOrderSyncFailure(database.db, {
+            sellerAccountId: account.id,
+            amazonOrderId,
+            orderLastUpdatedTime: null,
+            errorMessage: "Order failed schema validation: orderItems: Expected array",
+            payload: { orderId: amazonOrderId },
+            quarantineAfter,
+          });
+        }
         for (const [orderId, rawTxs] of Object.entries(FINANCE_TRANSACTION_FIXTURES)) {
           const txs = rawTxs as unknown as FinanceTransactionInput[];
           for (const tx of txs) {
@@ -140,6 +157,21 @@ async function main(): Promise<void> {
           }
           await saveFinTransactions(database.db, account.id, txs, { amazonOrderId: orderId });
         }
+        await saveFinancialSummaries(database.db, account.id, {
+          marketplaceId: "A21TJRUUN4KGV",
+          periodStart: "2026-11-01",
+          periodEnd: "2026-11-30",
+          summaries: structuredClone(
+            FINANCE_SUMMARY_FIXTURE.payload.summaries,
+          ) as unknown as FinancialSummaryInput[],
+          fetchedAt: new Date("2026-12-01T00:00:00.000Z"),
+        });
+        await saveFinancialBalances(database.db, account.id, {
+          marketplaceId: "A21TJRUUN4KGV",
+          snapshotDate: "2026-12-01",
+          balances: structuredClone(FINANCE_BALANCES_FIXTURE.balances) as unknown as BalanceInput[],
+          fetchedAt: new Date("2026-12-01T04:00:00.000Z"),
+        });
       }
     }
 

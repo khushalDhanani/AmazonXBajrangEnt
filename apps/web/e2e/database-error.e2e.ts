@@ -1,6 +1,11 @@
 import { expect, test } from "@playwright/test";
+import { signInWithoutDatabase } from "./support/helpers";
 
 test.describe("database unavailable", () => {
+  test.beforeEach(async ({ page }) => {
+    // Signing in needs the database (it stores the session), so place a signed cookie instead.
+    await signInWithoutDatabase(page);
+  });
   test("Orders shows the error state with a retry action and no internal details", async ({
     page,
   }) => {
@@ -32,6 +37,34 @@ test.describe("database unavailable", () => {
 
   test("SKU Costs shows the error state with retry", async ({ page }) => {
     await page.goto("/sku-costs");
+    const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+
+  test("Returns to mark shows the error state with retry", async ({ page }) => {
+    await page.goto("/returns-to-mark");
+    const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+
+  test("Data quality shows the error state with retry", async ({ page }) => {
+    await page.goto("/data-quality");
+    const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+
+  test("Monthly summary shows the error state with retry", async ({ page }) => {
+    await page.goto("/finance-summary");
+    const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
+    await expect(alert).toBeVisible();
+    await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();
+  });
+
+  test("Sync health shows the error state with retry", async ({ page }) => {
+    await page.goto("/sync-health");
     const alert = page.getByRole("alert").filter({ hasText: "This page couldn't load" });
     await expect(alert).toBeVisible();
     await expect(alert.getByRole("button", { name: "Try again" })).toBeVisible();

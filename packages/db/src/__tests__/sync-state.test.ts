@@ -2,11 +2,16 @@ import { count, eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   acquireLease,
+  advanceSyncCursor,
   ensureSellerAccount,
+  listUnresolvedOrderSyncFailures,
   markSyncFailure,
   markSyncSuccess,
+  orderSyncFailures,
+  recordOrderSyncFailure,
   releaseLease,
   renewLease,
+  resolveOrderSyncFailure,
   sellerAccounts,
   syncState,
 } from "../index.ts";
@@ -146,5 +151,88 @@ describe("sync_state leases", () => {
     );
 
     await expect(markSyncSuccess(db, account.id, "reports", cursor)).rejects.toThrow();
+  });
+
+  it("advanceSyncCursor moves cursor_time monotonically without clearing last_error", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason ?? "PostgreSQL unreachable");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "Monotonic store");
+    await acquireLease(db, account.id, "orders", 600);
+    await markSyncFailure(db, account.id, "orders", "partial failure");
+
+    const t1 = new Date("2026-11-20T10:00:00.000Z");
+    const t2 = new Date("2026-11-20T12:00:00.000Z");
+    const older = new Date("2026-11-20T09:00:00.000Z");
+
+    await advanceSyncCursor(db, account.id, "orders", t1);
+    const state = await readState(db, account.id);
+    expect(state?.cursorTime?.toISOString()).toBe(t1.toISOString());
+    expect(state?.lastError).toBe("partial failure");
+    expect(state?.lastSuccessAt).toBeNull();
+
+    await advanceSyncCursor(db, account.id, "orders", t2);
+    expect((await readState(db, account.id))?.cursorTime?.toISOString()).toBe(t2.toISOString());
+
+    await advanceSyncCursor(db, account.id, "orders", older);
+    expect((await readState(db, account.id))?.cursorTime?.toISOString()).toBe(t2.toISOString());
+
+    await expect(advanceSyncCursor(db, account.id, "reports", t1)).rejects.toThrow();
+  });
+});
+
+describe("order_sync_failures dead-letter helpers", () => {
+  it("records failures with PII redacted, increments counts, quarantines, and resolves", async (ctx) => {
+    if (!testDb) return ctx.skip(skipReason ?? "PostgreSQL unreachable");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "Dead-letter store");
+
+    const first = await recordOrderSyncFailure(db, {
+      sellerAccountId: account.id,
+      amazonOrderId: "408-0000001-0000001",
+      orderLastUpdatedTime: null,
+      errorMessage: "Invalid timestamp",
+      payload: { orderId: "408-0000001-0000001", buyer: { name: "Synthetic PII" } },
+      quarantineAfter: 2,
+    });
+    expect(first.failureCount).toBe(1);
+    expect(first.quarantinedAt).toBeNull();
+    expect(first.payload).toEqual({ orderId: "408-0000001-0000001" });
+
+    const second = await recordOrderSyncFailure(db, {
+      sellerAccountId: account.id,
+      amazonOrderId: "408-0000001-0000001",
+      orderLastUpdatedTime: new Date("2026-11-20T10:00:00.000Z"),
+      errorMessage: "Still failing",
+      payload: { orderId: "408-0000001-0000001", recipient: { phone: "000" } },
+      quarantineAfter: 2,
+    });
+    expect(second.failureCount).toBe(2);
+    expect(second.quarantinedAt).toBeInstanceOf(Date);
+    expect(second.payload).toEqual({ orderId: "408-0000001-0000001" });
+
+    const unresolved = await listUnresolvedOrderSyncFailures(db, account.id);
+    expect(unresolved).toHaveLength(1);
+
+    await resolveOrderSyncFailure(db, account.id, "408-0000001-0000001");
+    expect(await listUnresolvedOrderSyncFailures(db, account.id)).toHaveLength(0);
+
+    // A later failure on a previously resolved order starts a fresh count at 1.
+    const reopened = await recordOrderSyncFailure(db, {
+      sellerAccountId: account.id,
+      amazonOrderId: "408-0000001-0000001",
+      orderLastUpdatedTime: null,
+      errorMessage: "Regressed",
+      payload: { orderId: "408-0000001-0000001" },
+      quarantineAfter: 2,
+    });
+    expect(reopened.failureCount).toBe(1);
+    expect(reopened.quarantinedAt).toBeNull();
+    expect(reopened.resolvedAt).toBeNull();
+
+    const rows = await db
+      .select()
+      .from(orderSyncFailures)
+      .where(eq(orderSyncFailures.sellerAccountId, account.id));
+    expect(rows).toHaveLength(1);
   });
 });

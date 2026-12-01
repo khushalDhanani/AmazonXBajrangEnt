@@ -1,12 +1,14 @@
+import { IST_OFFSET_MS, istDayStart } from "@amazonxbaj/shared";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import type { Database } from "./db.ts";
-import type { GstMode } from "./finance-summary.ts";
+import { costVersionsAt, type GstMode } from "./finance-summary.ts";
 import {
   catalogItems,
   finBreakdownLines,
   listingItems,
   orderItems,
   sellerAccounts,
+  skuCostVersions,
   skuCosts,
   syncState,
 } from "./schema.ts";
@@ -62,23 +64,29 @@ export interface ListingsSyncInfo {
  */
 export async function listSkuCatalog(
   db: Database,
+  sellerAccountId?: string,
 ): Promise<{ syncs: ListingsSyncInfo[]; rows: SkuCatalogRow[] }> {
+  const accountsQuery = db
+    .select({
+      id: sellerAccounts.id,
+      name: sellerAccounts.name,
+      cursorTime: syncState.cursorTime,
+      lastSuccessAt: syncState.lastSuccessAt,
+      lastError: syncState.lastError,
+    })
+    .from(sellerAccounts)
+    .leftJoin(
+      syncState,
+      and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "listings")),
+    );
   const [accounts, listings, ordered, financed, costs, catalog] = await Promise.all([
-    db
-      .select({
-        id: sellerAccounts.id,
-        name: sellerAccounts.name,
-        cursorTime: syncState.cursorTime,
-        lastSuccessAt: syncState.lastSuccessAt,
-        lastError: syncState.lastError,
-      })
-      .from(sellerAccounts)
-      .leftJoin(
-        syncState,
-        and(eq(syncState.sellerAccountId, sellerAccounts.id), eq(syncState.stream, "listings")),
-      )
-      .orderBy(asc(sellerAccounts.createdAt)),
-    db.select().from(listingItems),
+    (sellerAccountId
+      ? accountsQuery.where(eq(sellerAccounts.id, sellerAccountId))
+      : accountsQuery
+    ).orderBy(asc(sellerAccounts.createdAt)),
+    sellerAccountId
+      ? db.select().from(listingItems).where(eq(listingItems.sellerAccountId, sellerAccountId))
+      : db.select().from(listingItems),
     db
       .selectDistinct({
         sellerAccountId: orderItems.sellerAccountId,
@@ -86,7 +94,11 @@ export async function listSkuCatalog(
         asin: orderItems.asin,
       })
       .from(orderItems)
-      .where(isNotNull(orderItems.sku)),
+      .where(
+        sellerAccountId
+          ? and(eq(orderItems.sellerAccountId, sellerAccountId), isNotNull(orderItems.sku))
+          : isNotNull(orderItems.sku),
+      ),
     db
       .selectDistinct({
         sellerAccountId: finBreakdownLines.sellerAccountId,
@@ -94,8 +106,17 @@ export async function listSkuCatalog(
         asin: finBreakdownLines.asin,
       })
       .from(finBreakdownLines)
-      .where(isNotNull(finBreakdownLines.sku)),
-    db.select().from(skuCosts),
+      .where(
+        sellerAccountId
+          ? and(
+              eq(finBreakdownLines.sellerAccountId, sellerAccountId),
+              isNotNull(finBreakdownLines.sku),
+            )
+          : isNotNull(finBreakdownLines.sku),
+      ),
+    sellerAccountId
+      ? db.select().from(skuCosts).where(eq(skuCosts.sellerAccountId, sellerAccountId))
+      : db.select().from(skuCosts),
     db.select().from(catalogItems),
   ]);
 
@@ -220,35 +241,49 @@ export interface UpsertSkuCostInput {
   /** Undefined keeps the saved value; null clears it. */
   gstMode?: GstMode | null;
   currency?: string;
+  /**
+   * When the price starts; absent = now. A past date adds a version from that day: fields left out
+   * come from the version in force then, and later versions still win after their own dates.
+   */
+  effectiveFrom?: Date;
+}
+
+/** A SKU cost save was rejected because of its input (not a server failure). */
+export class SkuCostInputError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SkuCostInputError";
+  }
 }
 
 const SUPPORTED_COST_CURRENCIES = new Set(["INR"]);
 
 /**
- * Validates and upserts the seller's COGS and packaging cost for a SKU.
+ * Validates and upserts the seller's COGS and packaging cost for a SKU, and records the saved
+ * values as a new cost version effective from now (in the same transaction).
  */
 export async function upsertSkuCost(
-  db: Pick<Database, "select" | "selectDistinct" | "insert">,
+  db: Pick<Database, "select" | "selectDistinct" | "insert" | "transaction">,
   input: UpsertSkuCostInput,
   /** requireAmazonSku rejects a SKU that no listing, Orders API item or Finances line has. */
   options: { requireAmazonSku?: boolean } = {},
 ): Promise<typeof skuCosts.$inferSelect> {
   const sku = input.sku.trim();
   if (!sku) {
-    throw new Error("SKU must not be empty");
+    throw new SkuCostInputError("SKU must not be empty");
   }
   if (input.cogsMinor != null && input.cogsMinor < 0n) {
-    throw new Error("COGS must be zero or positive");
+    throw new SkuCostInputError("COGS must be zero or positive");
   }
   if (input.packagingMinor != null && input.packagingMinor < 0n) {
-    throw new Error("Packaging cost must be zero or positive");
+    throw new SkuCostInputError("Packaging cost must be zero or positive");
   }
   if (
     input.gstRateBp !== undefined &&
     input.gstRateBp !== null &&
     (!Number.isInteger(input.gstRateBp) || input.gstRateBp < 0 || input.gstRateBp > 10000)
   ) {
-    throw new Error("GST % must be between 0 and 100");
+    throw new SkuCostInputError("GST % must be between 0 and 100");
   }
   if (
     input.gstMode !== undefined &&
@@ -256,7 +291,7 @@ export async function upsertSkuCost(
     input.gstMode !== "inclusive" &&
     input.gstMode !== "exclusive"
   ) {
-    throw new Error("GST mode must be inclusive or exclusive");
+    throw new SkuCostInputError("GST mode must be inclusive or exclusive");
   }
   // Only fields that were given are written, so a partial save never clears other inputs.
   const fields = {
@@ -266,9 +301,18 @@ export async function upsertSkuCost(
     ...(input.gstMode !== undefined ? { gstMode: input.gstMode } : {}),
   };
 
+  if (input.effectiveFrom !== undefined) {
+    if (Number.isNaN(input.effectiveFrom.getTime())) {
+      throw new SkuCostInputError("Effective date is not a valid date");
+    }
+    if (input.effectiveFrom.getTime() > Date.now()) {
+      throw new SkuCostInputError("Effective date must be today or earlier");
+    }
+  }
+
   const currency = (input.currency ?? "INR").trim().toUpperCase();
   if (!SUPPORTED_COST_CURRENCIES.has(currency)) {
-    throw new Error(`Unsupported currency: ${currency}`);
+    throw new SkuCostInputError(`Unsupported currency: ${currency}`);
   }
 
   let sellerAccountId = input.sellerAccountId?.trim();
@@ -279,7 +323,7 @@ export async function upsertSkuCost(
       .where(eq(sellerAccounts.id, sellerAccountId))
       .limit(1);
     if (!account) {
-      throw new Error("Seller account not found");
+      throw new SkuCostInputError("Seller account not found");
     }
   } else {
     const [first] = await db
@@ -288,37 +332,95 @@ export async function upsertSkuCost(
       .orderBy(asc(sellerAccounts.createdAt))
       .limit(1);
     if (!first) {
-      throw new Error("No seller account exists yet");
+      throw new SkuCostInputError("No seller account exists yet");
     }
     sellerAccountId = first.id;
   }
   if (options.requireAmazonSku && !(await listKnownSkus(db, sellerAccountId)).has(sku)) {
-    throw new Error(`SKU not found in Amazon data: ${sku}`);
+    throw new SkuCostInputError(`SKU not found in Amazon data: ${sku}`);
   }
 
-  const now = new Date();
-  const [saved] = await db
-    .insert(skuCosts)
-    .values({
-      sellerAccountId,
-      sku,
-      ...fields,
-      currency,
-    })
-    .onConflictDoUpdate({
-      target: [skuCosts.sellerAccountId, skuCosts.sku],
-      set: {
+  const accountId = sellerAccountId;
+  // A date of today (IST) means "from now": its 00:00 start would lose to a version saved earlier today.
+  const todayStart = istDayStart(new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10));
+  const effectiveFrom =
+    input.effectiveFrom && input.effectiveFrom < todayStart ? input.effectiveFrom : undefined;
+  if (effectiveFrom !== undefined) {
+    return db.transaction(async (tx) => {
+      const versions = await tx
+        .select()
+        .from(skuCostVersions)
+        .where(and(eq(skuCostVersions.sellerAccountId, accountId), eq(skuCostVersions.sku, sku)))
+        .orderBy(asc(skuCostVersions.effectiveFrom), asc(skuCostVersions.createdAt));
+      const base = costVersionsAt(versions, effectiveFrom).get(sku);
+      const values = {
+        cogsMinor: base?.cogsMinor ?? null,
+        packagingMinor: base?.packagingMinor ?? null,
+        gstRateBp: base?.gstRateBp ?? null,
+        gstMode: base?.gstMode ?? null,
         ...fields,
         currency,
-        updatedAt: now,
-      },
-    })
-    .returning();
-
-  if (!saved) {
-    throw new Error(`Failed to save cost for SKU ${sku}`);
+      };
+      await tx
+        .insert(skuCostVersions)
+        .values({ sellerAccountId: accountId, sku, ...values, effectiveFrom });
+      // A later version is still in force today, so the current row keeps its values.
+      if (versions.some((v) => v.effectiveFrom.getTime() > effectiveFrom.getTime())) {
+        const [current] = await tx
+          .select()
+          .from(skuCosts)
+          .where(and(eq(skuCosts.sellerAccountId, accountId), eq(skuCosts.sku, sku)))
+          .limit(1);
+        if (current) return current;
+      }
+      const [saved] = await tx
+        .insert(skuCosts)
+        .values({ sellerAccountId: accountId, sku, ...values })
+        .onConflictDoUpdate({
+          target: [skuCosts.sellerAccountId, skuCosts.sku],
+          set: { ...values, updatedAt: new Date() },
+        })
+        .returning();
+      if (!saved) throw new Error(`Failed to save cost for SKU ${sku}`);
+      return saved;
+    });
   }
-  return saved;
+  return db.transaction(async (tx) => {
+    const now = new Date();
+    const [saved] = await tx
+      .insert(skuCosts)
+      .values({
+        sellerAccountId: accountId,
+        sku,
+        ...fields,
+        currency,
+      })
+      .onConflictDoUpdate({
+        target: [skuCosts.sellerAccountId, skuCosts.sku],
+        set: {
+          ...fields,
+          currency,
+          updatedAt: now,
+        },
+      })
+      .returning();
+
+    if (!saved) {
+      throw new Error(`Failed to save cost for SKU ${sku}`);
+    }
+    // Orders bought from now on use these values; earlier orders keep the version they had.
+    await tx.insert(skuCostVersions).values({
+      sellerAccountId: accountId,
+      sku,
+      cogsMinor: saved.cogsMinor,
+      packagingMinor: saved.packagingMinor,
+      gstRateBp: saved.gstRateBp,
+      gstMode: saved.gstMode,
+      currency: saved.currency,
+      effectiveFrom: now,
+    });
+    return saved;
+  });
 }
 
 /** SKUs Amazon returned for an account: listings, Orders API items and Finances ProductContext. */
@@ -352,17 +454,17 @@ export async function bulkUpsertSkuCosts(
   sellerAccountId: string,
   rows: readonly Omit<UpsertSkuCostInput, "sellerAccountId">[],
 ): Promise<number> {
-  if (rows.length === 0) throw new Error("No rows to save");
+  if (rows.length === 0) throw new SkuCostInputError("No rows to save");
   const skus = rows.map((row) => row.sku.trim());
   const duplicates = [...new Set(skus.filter((sku, i) => skus.indexOf(sku) !== i))];
   if (duplicates.length > 0) {
-    throw new Error(`Duplicate SKUs in one save: ${duplicates.join(", ")}`);
+    throw new SkuCostInputError(`Duplicate SKUs in one save: ${duplicates.join(", ")}`);
   }
   await db.transaction(async (tx) => {
     const known = await listKnownSkus(tx, sellerAccountId);
     const unknown = skus.filter((sku) => !known.has(sku));
     if (unknown.length > 0) {
-      throw new Error(`SKUs not found in Amazon data: ${unknown.join(", ")}`);
+      throw new SkuCostInputError(`SKUs not found in Amazon data: ${unknown.join(", ")}`);
     }
     for (const row of rows) {
       await upsertSkuCost(tx, { ...row, sellerAccountId });

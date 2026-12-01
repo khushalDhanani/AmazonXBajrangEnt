@@ -1,9 +1,15 @@
 import { Writable } from "node:stream";
 import { gzipSync } from "node:zlib";
-import { FINANCE_TRANSACTION_FIXTURES, ORDER_FIXTURES } from "@amazonxbaj/shared/testing";
+import {
+  FINANCE_BALANCES_FIXTURE,
+  FINANCE_SUMMARY_FIXTURE,
+  FINANCE_TRANSACTION_FIXTURES,
+  ORDER_FIXTURES,
+} from "@amazonxbaj/shared/testing";
 import { describe, expect, it, vi } from "vitest";
 import {
   createSpApiClient,
+  decodeReportBytes,
   createSpApiLogger,
   loadSpApiConfig,
   LwaTokenClient,
@@ -113,7 +119,7 @@ function createFixtureOrdersApi(pageSize: number) {
 }
 
 describe("loadSpApiConfig", () => {
-  it("defaults SPAPI_MODE to mock, strictSchema by NODE_ENV, and requires credentials in non-mock modes", () => {
+  it("defaults SPAPI_MODE to mock, strictSchema to true (even in production), and requires credentials in non-mock modes", () => {
     const mockDevConfig = loadSpApiConfig({ NODE_ENV: "development" });
     expect(mockDevConfig.mode).toBe("mock");
     expect(mockDevConfig.marketplaceId).toBe("A21TJRUUN4KGV");
@@ -121,7 +127,7 @@ describe("loadSpApiConfig", () => {
     expect(mockDevConfig.strictSchema).toBe(true);
 
     const prodConfig = loadSpApiConfig({ NODE_ENV: "production" });
-    expect(prodConfig.strictSchema).toBe(false);
+    expect(prodConfig.strictSchema).toBe(true);
 
     const overrideProdConfig = loadSpApiConfig({
       NODE_ENV: "production",
@@ -592,8 +598,13 @@ describe("Schema validation", () => {
       ],
     };
 
+    const validOrder = ORDER_FIXTURES[0];
+    const mixedPayload = {
+      orders: [validOrder, { ...validOrder, orderId: "408-BAD-1", orderItems: 7 }],
+    };
+    let servePayload: unknown = brokenPayload;
     const strictFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
-      jsonResponse(brokenPayload, {
+      jsonResponse(servePayload, {
         headers: { "x-amzn-RequestId": "req-schema-fail" },
       }),
     );
@@ -611,15 +622,44 @@ describe("Schema validation", () => {
       logger: createSpApiLogger({ level: "silent" }),
     });
 
-    await expect(
-      strictClient.searchOrders({
+    const search = (client: typeof strictClient) =>
+      client.searchOrders({
         marketplaceIds: ["A21TJRUUN4KGV"],
         createdAfter: "2026-11-01T00:00:00.000Z",
-      }),
-    ).rejects.toMatchObject({
+      });
+
+    // Strict mode: a broken order no longer fails the page; it comes back for dead-lettering.
+    const brokenPage = await search(strictClient);
+    expect(brokenPage.orders).toEqual([]);
+    expect(brokenPage.invalidOrders).toMatchObject([
+      { index: 0, orderId: null, lastUpdatedTime: "2026-11-20T09:00:00.000Z" },
+    ]);
+    expect(brokenPage.invalidOrders[0]?.issues.length).toBeGreaterThan(0);
+
+    // A valid order on the same page still comes through.
+    servePayload = mixedPayload;
+    const mixedPage = await search(strictClient);
+    expect(mixedPage.orders.map((order) => order.orderId)).toEqual([validOrder?.orderId]);
+    expect(mixedPage.invalidOrders).toMatchObject([{ index: 1, orderId: "408-BAD-1" }]);
+    expect(mixedPage.requestId).toBe("req-schema-fail");
+
+    // searchAllOrders cannot dead-letter, so it still fails closed on an invalid order.
+    await expect(async () => {
+      for await (const order of strictClient.searchAllOrders({
+        marketplaceIds: ["A21TJRUUN4KGV"],
+        createdAfter: "2026-11-01T00:00:00.000Z",
+      })) {
+        expect(order).toBeDefined();
+      }
+    }).rejects.toMatchObject({ name: "SpApiSchemaError" });
+
+    // A malformed page envelope still throws.
+    servePayload = { orders: "not-an-array" };
+    await expect(search(strictClient)).rejects.toMatchObject({
       name: "SpApiSchemaError",
       requestId: "req-schema-fail",
     } satisfies Partial<SpApiSchemaError>);
+    servePayload = brokenPayload;
 
     // Non-strict mode logs warning and returns raw body
     const { stream, getLines } = createMemoryLogStream();
@@ -642,8 +682,66 @@ describe("Schema validation", () => {
       createdAfter: "2026-11-01T00:00:00.000Z",
     });
 
-    expect(rawResult).toEqual(brokenPayload);
+    expect(rawResult).toEqual({
+      ...brokenPayload,
+      invalidOrders: [],
+      requestId: "req-schema-fail",
+    });
     expect(getLines().some((line) => line.includes("schema validation"))).toBe(true);
+
+    // SPAPI_STRICT_SCHEMA=false parsed through loadSpApiConfig also allows raw getOrder responses.
+    const brokenOrderPayload = {
+      payload: {
+        orderId: "408-RAW-GETORDER-1",
+        orderItems: "unexpected-shape",
+      },
+    };
+    const envNonStrictConfig = loadSpApiConfig({
+      SPAPI_MODE: "live",
+      LWA_CLIENT_ID: "cid",
+      LWA_CLIENT_SECRET: "csec",
+      SP_API_REFRESH_TOKEN: "rtok",
+      SPAPI_STRICT_SCHEMA: "false",
+    });
+    const orderStrictFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResponse(brokenOrderPayload, {
+        headers: { "x-amzn-RequestId": "req-get-order-drift" },
+      }),
+    );
+    const strictOrderClient = createSpApiClient({
+      config: createLiveConfig({ strictSchema: true }),
+      tokenClient: new LwaTokenClient({
+        clientId: "cid",
+        clientSecret: "csec",
+        refreshToken: "rtok",
+        fetchFn: async () => jsonResponse({ access_token: "Atza|tok", expires_in: 3600 }),
+        logger: createSpApiLogger({ level: "silent" }),
+      }),
+      fetchFn: orderStrictFetch,
+      logger: createSpApiLogger({ level: "silent" }),
+    });
+    await expect(strictOrderClient.getOrder("408-RAW-GETORDER-1")).rejects.toMatchObject({
+      name: "SpApiSchemaError",
+      requestId: "req-get-order-drift",
+    });
+
+    const envLogs = createMemoryLogStream();
+    const envLogger = createSpApiLogger({ level: "warn", destination: envLogs.stream });
+    const envNonStrictClient = createSpApiClient({
+      config: envNonStrictConfig,
+      tokenClient: new LwaTokenClient({
+        clientId: "cid",
+        clientSecret: "csec",
+        refreshToken: "rtok",
+        fetchFn: async () => jsonResponse({ access_token: "Atza|tok", expires_in: 3600 }),
+        logger: envLogger,
+      }),
+      fetchFn: orderStrictFetch,
+      logger: envLogger,
+    });
+    const rawOrderResult = await envNonStrictClient.getOrder("408-RAW-GETORDER-1");
+    expect(rawOrderResult).toEqual(brokenOrderPayload);
+    expect(envLogs.getLines().some((line) => line.includes("schema validation"))).toBe(true);
   });
 });
 
@@ -719,6 +817,31 @@ describe("searchOrders validation and pagination", () => {
       status: 404,
     });
     await expect(client.getOrder("   ")).rejects.toBeInstanceOf(SpApiValidationError);
+
+    const requestIdClient = createSpApiClient({
+      config: createLiveConfig(),
+      fetchFn: vi
+        .fn<typeof fetch>()
+        .mockImplementationOnce(async () =>
+          jsonResponse({ access_token: "Atza|t", expires_in: 3600 }),
+        )
+        .mockImplementationOnce(
+          async () =>
+            new Response(JSON.stringify({ orders: ORDER_FIXTURES.slice(0, 1) }), {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "x-amzn-RequestId": "req-orders-page-1",
+              },
+            }),
+        ),
+      logger: createSpApiLogger({ level: "silent" }),
+      rateLimiter: { acquire: async () => undefined },
+    });
+    const pageWithReqId = await requestIdClient.searchOrders({
+      createdAfter: "2026-11-01T00:00:00.000Z",
+    });
+    expect(pageWithReqId.requestId).toBe("req-orders-page-1");
   });
 
   it("mock mode never calls Amazon and returns no orders (no built-in sample data)", async () => {
@@ -731,6 +854,7 @@ describe("searchOrders validation and pagination", () => {
 
     expect(await client.searchOrders({ createdAfter: "2000-01-01T00:00:00.000Z" })).toEqual({
       orders: [],
+      invalidOrders: [],
     });
     const all = [];
     for await (const order of client.searchAllOrders({
@@ -1286,6 +1410,74 @@ describe("Reports API v2021-06-30 (mocked fetch, synthetic report rows)", () => 
     expect(calls.filter((c) => c.url.pathname === "/reports/2021-06-30/reports")).toHaveLength(2);
   });
 
+  it("downloadReport returns DONE with the bytes as downloaded, after reporting the reportId", async () => {
+    const gz = gzipSync(Buffer.from(FBA_TSV, "utf8"));
+    const { client, sleeps } = reportsApi(["IN_QUEUE", "IN_PROGRESS", "DONE"], gz, {
+      "content-type": "text/plain; charset=UTF-8",
+    });
+    const created: string[] = [];
+    const result = await client.downloadReport(request, {
+      onCreated: (reportId) => {
+        created.push(reportId);
+      },
+    });
+    expect(created).toEqual(["R1"]);
+    expect(result).toMatchObject({
+      outcome: "DONE",
+      reportId: "R1",
+      documentId: "D1",
+      compression: "GZIP",
+      charset: "utf-8",
+    });
+    if (result.outcome !== "DONE") throw new Error("expected DONE");
+    expect(Buffer.from(result.bytes).equals(gz)).toBe(true);
+    expect(result.text).toBe(FBA_TSV);
+    // Default backoff: about 5 s, then about 10 s (jitter keeps each between half and full).
+    expect(sleeps).toHaveLength(2);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(2500);
+    expect(sleeps[0]).toBeLessThanOrEqual(5000);
+    expect(sleeps[1]).toBeGreaterThanOrEqual(5000);
+    expect(sleeps[1]).toBeLessThanOrEqual(10000);
+  });
+
+  it("downloadReport returns CANCELLED, FATAL, unknown statuses and timeouts without throwing", async () => {
+    for (const status of ["CANCELLED", "FATAL", "SOMETHING_NEW"]) {
+      const { client, calls } = reportsApi([status], new Uint8Array());
+      expect(await client.downloadReport(request)).toEqual({
+        outcome: "TERMINAL",
+        reportId: "R1",
+        status,
+      });
+      expect(calls.some((c) => c.url.href === DOCUMENT_URL)).toBe(false);
+    }
+    const { client } = reportsApi(["IN_QUEUE", "IN_PROGRESS", "IN_QUEUE"], new Uint8Array());
+    expect(await client.downloadReport(request, { maxPolls: 2, pollDelayMs: () => 1 })).toEqual({
+      outcome: "TIMED_OUT",
+      reportId: "R1",
+      status: "IN_PROGRESS",
+    });
+  });
+
+  it("decodeReportBytes tries strict UTF-8, then windows-1252, unless a charset is given", () => {
+    const utf8 = Buffer.from("order-id\tamount\n408-1\t\u20b9 499 caf\u00e9\n", "utf8");
+    expect(decodeReportBytes(utf8, undefined, null)).toEqual({
+      text: "order-id\tamount\n408-1\t\u20b9 499 caf\u00e9\n",
+      charset: "utf-8",
+    });
+    // 0xE9 alone is invalid UTF-8; windows-1252 reads it as "é" (and 0x80 as "€").
+    const cp1252 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80]);
+    expect(decodeReportBytes(cp1252, undefined, null)).toEqual({
+      text: "caf\u00e9 \u20ac",
+      charset: "windows-1252",
+    });
+    expect(decodeReportBytes(gzipSync(cp1252), "GZIP", null).text).toBe("caf\u00e9 \u20ac");
+    // A configured charset wins over both the Content-Type and detection.
+    const latin1 = Buffer.from("caf\u00e9", "latin1");
+    expect(decodeReportBytes(latin1, undefined, "text/plain; charset=UTF-8", "ISO-8859-1")).toEqual(
+      { text: "caf\u00e9", charset: "iso-8859-1" },
+    );
+  });
+
   it("mock mode returns no rows and makes no request", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     const client = createSpApiClient({
@@ -1375,12 +1567,231 @@ describe("Finances API v2024-06-19 listTransactions (mocked fetch, synthetic tra
     expect(transactions[0]?.items?.[0]?.description).toBeNull();
   });
 
+  // Documented listTransactions query parameters (Amazon model finances_2024-06-19.json).
+  const DOCUMENTED_PARAMS = new Set([
+    "postedAfter",
+    "postedBefore",
+    "marketplaceId",
+    "transactionStatus",
+    "relatedIdentifierName",
+    "relatedIdentifierValue",
+    "nextToken",
+  ]);
+  function financesFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|finances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+
+  it("sends only documented query parameters and never a transactionStatus filter (CT-02, CT-05)", async () => {
+    const { calls, fetchFn } = financesFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ payload: { transactions: [refund] } })
+        : jsonResponse({ payload: { transactions: [sale], nextToken: "page-2" } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    await client.listOrderTransactions(ORDER_ID);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      for (const name of url.searchParams.keys()) expect(DOCUMENTED_PARAMS.has(name)).toBe(true);
+      // The client filters by order only; it sends no transactionStatus value at all.
+      expect(url.searchParams.has("transactionStatus")).toBe(false);
+    }
+  });
+
+  it("rejects a payload whose documented amount has the wrong type (CT-06)", async () => {
+    const wrongType = structuredClone(sale) as Record<string, unknown>;
+    wrongType.totalAmount = { currencyCode: "INR", currencyAmount: "737.98" };
+    const { fetchFn } = financesFetch(() =>
+      jsonResponse({ payload: { transactions: [wrongType] } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    await expect(client.listOrderTransactions(ORDER_ID)).rejects.toThrow(/currencyAmount|number/);
+  });
+
+  it("does not retry 403 or 404 (CT-07)", async () => {
+    for (const status of [403, 404]) {
+      const { calls, fetchFn } = financesFetch(() =>
+        jsonResponse(
+          { errors: [{ code: "Synthetic", message: "synthetic" }] },
+          { status, headers: { "x-amzn-RequestId": `req-${status}` } },
+        ),
+      );
+      const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+      await expect(client.listOrderTransactions(ORDER_ID)).rejects.toBeInstanceOf(SpApiError);
+      expect(calls).toHaveLength(1);
+    }
+  });
+
+  it("blocks any real network call from tests through the global fetch (CT-15)", () => {
+    // ".invalid" never resolves (RFC 2606), so this reaches no host even if the guard is broken.
+    expect(() =>
+      fetch("https://sellingpartnerapi.invalid/finances/2024-06-19/transactions"),
+    ).toThrow(/Blocked network call to sellingpartnerapi.invalid/);
+  });
+
   it("returns no transactions in mock mode without any request, and rejects an empty order ID", async () => {
     const fetchFn = vi.fn<typeof fetch>();
     const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
     expect(await client.listOrderTransactions(ORDER_ID)).toEqual([]);
     expect(fetchFn).not.toHaveBeenCalled();
     await expect(client.listOrderTransactions(" ")).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("Finances API v2024-06-19 listSummary (mocked fetch, synthetic summary)", () => {
+  function summaryFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|summary", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+
+  it("sends the date range for the India marketplace and follows nextToken with the same arguments", async () => {
+    const [cod, prepaid] = FINANCE_SUMMARY_FIXTURE.payload.summaries;
+    const { calls, fetchFn } = summaryFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ payload: { summaries: [prepaid], nextToken: null } })
+        : jsonResponse({ payload: { summaries: [cod], nextToken: "page-2" } }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const summaries = await client.listFinancialSummaries({
+      periodStart: "2026-11-01",
+      periodEnd: "2026-11-30",
+    });
+
+    expect(summaries.map((s) => s.partnerMetadata.accountType)).toEqual([
+      "COD_FEES",
+      "ELECTRONIC_TRANSACTIONS",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/summary");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.get("periodStart")).toBe("2026-11-01");
+      expect(url.searchParams.get("periodEnd")).toBe("2026-11-30");
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listSummary).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("rejects a response without payload and does not retry a 403", async () => {
+    const missing = summaryFetch(() => jsonResponse({ summaries: [] }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn: missing.fetchFn });
+    await expect(
+      client.listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" }),
+    ).rejects.toThrow();
+
+    const denied = summaryFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient
+      .listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|summary");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request, and rejects malformed dates", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(
+      await client.listFinancialSummaries({ periodStart: "2026-11-01", periodEnd: "2026-11-30" }),
+    ).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await expect(
+      client.listFinancialSummaries({ periodStart: "2026-11", periodEnd: "2026-11-30" }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+  });
+});
+
+describe("Finances API v2024-06-19 listBalances (mocked fetch, synthetic balances)", () => {
+  function balancesFetch(handler: (url: URL) => Response) {
+    const calls: URL[] = [];
+    const fetchFn = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.href === "https://api.amazon.com/auth/o2/token") {
+        return jsonResponse({ access_token: "Atza|balances", expires_in: 3600 });
+      }
+      calls.push(url);
+      return handler(url);
+    });
+    return { calls, fetchFn };
+  }
+  const [total] = FINANCE_BALANCES_FIXTURE.balances;
+
+  it("asks for the India marketplace's point-in-time balances and follows nextToken with the same arguments", async () => {
+    const { calls, fetchFn } = balancesFetch((url) =>
+      url.searchParams.get("nextToken")
+        ? jsonResponse({ balances: [total.balances?.[0]], nextToken: null })
+        : jsonResponse({ balances: [total], nextToken: "page-2" }),
+    );
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+
+    const balances = await client.listBalances();
+
+    expect(balances.map((b) => b.balanceType)).toEqual(["TOTAL", "AVAILABLE"]);
+    expect(balances[0]?.balances?.[1]?.balances?.map((b) => b.balanceType)).toEqual([
+      "DEFERRED",
+      "ACCOUNT_LEVEL_RESERVE",
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const url of calls) {
+      expect(url.pathname).toBe("/finances/2024-06-19/balances");
+      expect(url.searchParams.get("marketplaceIds")).toBe("A21TJRUUN4KGV");
+      expect(url.searchParams.has("asOfDate")).toBe(false);
+    }
+    expect(calls[1]?.searchParams.get("nextToken")).toBe("page-2");
+    expect(OPERATION_RATE_LIMITS.listBalances).toEqual({ ratePerSecond: 0.5, burst: 10 });
+  });
+
+  it("reads balances wrapped in payload, the shape listSummary uses live", async () => {
+    const { fetchFn } = balancesFetch(() => jsonResponse({ payload: FINANCE_BALANCES_FIXTURE }));
+    const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+    const balances = await client.listBalances();
+    expect(balances.map((b) => [b.balanceType, b.amount?.currencyAmount])).toEqual([
+      ["TOTAL", 1250.75],
+    ]);
+  });
+
+  it("rejects a page without a balances array instead of reading it as no balances, and does not retry a 403", async () => {
+    for (const body of [{}, { payload: {} }, { balances: null }]) {
+      const { fetchFn } = balancesFetch(() => jsonResponse(body));
+      const client = createSpApiClient({ config: createLiveConfig(), fetchFn });
+      await expect(client.listBalances()).rejects.toThrow();
+    }
+
+    const denied = balancesFetch(() =>
+      jsonResponse({ errors: [{ code: "Unauthorized", message: "synthetic" }] }, { status: 403 }),
+    );
+    const deniedClient = createSpApiClient({ config: createLiveConfig(), fetchFn: denied.fetchFn });
+    const error = await deniedClient.listBalances().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SpApiError);
+    expect(String((error as Error).message)).not.toContain("Atza|balances");
+    expect(denied.calls).toHaveLength(1);
+  });
+
+  it("returns nothing in mock mode without a request", async () => {
+    const fetchFn = vi.fn<typeof fetch>();
+    const client = createSpApiClient({ config: createLiveConfig({ mode: "mock" }), fetchFn });
+    expect(await client.listBalances()).toEqual([]);
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 });
 
@@ -1525,5 +1936,44 @@ describe("Listings Items v2021-08-01 and Catalog Items v2022-04-01 (mocked fetch
     expect(calls[0]?.searchParams.get("includedData")).toBe("summaries");
     expect(await client.getCatalogItem("B0MISSING01")).toBeNull();
     expect(OPERATION_RATE_LIMITS.getCatalogItem).toEqual({ ratePerSecond: 2, burst: 2 });
+  });
+
+  it("supports per-call marketplaceId override on finances, listings, and catalog methods", async () => {
+    const UK_MARKETPLACE = "A1F83G8C2ARO7P";
+    const { calls, fetchFn } = liveFetch((url) => {
+      if (url.pathname.startsWith("/finances/")) {
+        return jsonResponse({ payload: { transactions: [] } });
+      }
+      if (url.pathname.startsWith("/listings/")) {
+        return jsonResponse({ numberOfResults: 0, items: [] });
+      }
+      return jsonResponse({
+        asin: "B0TESTA0001",
+        summaries: [{ marketplaceId: UK_MARKETPLACE, itemName: "UK item" }],
+      });
+    });
+
+    const client = createSpApiClient({
+      config: createLiveConfig({ sellerId: "A1SELLER12345" }),
+      fetchFn,
+    });
+
+    await client.listOrderTransactions("408-0000001-0000001", { marketplaceId: UK_MARKETPLACE });
+    await client.searchAllListingsItems({ marketplaceId: UK_MARKETPLACE });
+    await client.getCatalogItem("B0TESTA0001", { marketplaceId: UK_MARKETPLACE });
+
+    expect(calls[0]?.searchParams.get("marketplaceId")).toBe(UK_MARKETPLACE);
+    expect(calls[1]?.searchParams.get("marketplaceIds")).toBe(UK_MARKETPLACE);
+    expect(calls[2]?.searchParams.get("marketplaceIds")).toBe(UK_MARKETPLACE);
+
+    await expect(
+      client.listOrderTransactions("408-0000001-0000001", { marketplaceId: " " }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
+    await expect(client.searchAllListingsItems({ marketplaceId: "" })).rejects.toBeInstanceOf(
+      SpApiValidationError,
+    );
+    await expect(
+      client.getCatalogItem("B0TESTA0001", { marketplaceId: " " }),
+    ).rejects.toBeInstanceOf(SpApiValidationError);
   });
 });

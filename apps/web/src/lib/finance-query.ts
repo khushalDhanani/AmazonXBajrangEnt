@@ -3,7 +3,8 @@ import type {
   FinanceOrdersQuery,
   ProfitUnavailableReason,
 } from "@amazonxbaj/db";
-import { DEFAULT_PAGE_SIZE, istDayStart, PAGE_SIZES } from "@/lib/orders-query";
+import { istDayStart } from "@amazonxbaj/shared";
+import { DEFAULT_PAGE_SIZE, PAGE_SIZES } from "@/lib/orders-query";
 export {
   formatGstRateInput,
   formatPaiseInput,
@@ -30,6 +31,8 @@ export const PROFIT_UNAVAILABLE_LABELS: Record<ProfitUnavailableReason, string> 
   pending: "Pending finances",
   deferred: "Deferred, not yet released",
   finance_unavailable: "Not available",
+  currency_mismatch: "Cost currency differs from order",
+  tax_lines_missing: "GST lines missing",
   not_applicable: "Not applicable",
 };
 

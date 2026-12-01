@@ -1,8 +1,8 @@
+import { istDayStart } from "@amazonxbaj/shared";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PAGE_SIZE,
   hasActiveFilters,
-  istDayStart,
   ordersHref,
   parseOrdersPageState,
   sortHref,
@@ -23,6 +23,8 @@ describe("parseOrdersPageState", () => {
       dir: "desc",
       page: 1,
       size: DEFAULT_PAGE_SIZE,
+      after: null,
+      before: null,
     });
     expect(hasActiveFilters(state)).toBe(false);
   });
@@ -90,22 +92,41 @@ describe("toOrderListQuery", () => {
     expect(istDayStart("2026-11-27").toISOString()).toBe("2026-11-26T18:30:00.000Z");
   });
 
-  it("turns page and size into limit and offset", () => {
+  it("turns page and size into limit and offset, or uses keyset cursor when provided", () => {
     expect(toOrderListQuery(parseOrdersPageState({ page: "3", size: "25" }))).toMatchObject({
       limit: 25,
       offset: 50,
     });
+
+    const afterQuery = toOrderListQuery(
+      parseOrdersPageState({ page: "2", size: "10", after: "cur-after-1" }),
+    );
+    expect(afterQuery.after).toBe("cur-after-1");
+    expect(afterQuery.offset).toBeUndefined();
+
+    const beforeQuery = toOrderListQuery(
+      parseOrdersPageState({ page: "2", size: "10", before: "cur-before-2" }),
+    );
+    expect(beforeQuery.before).toBe("cur-before-2");
+    expect(beforeQuery.offset).toBeUndefined();
   });
 });
 
 describe("ordersHref and sortHref", () => {
-  it("keeps filters, omits defaults, and resets to page 1 when sorting", () => {
-    const state = parseOrdersPageState({ status: "SHIPPED", q: "kurti", page: "2", size: "10" });
-    expect(ordersHref(state)).toBe("/orders?status=SHIPPED&q=kurti&size=10&page=2");
+  it("keeps filters, omits defaults, and resets cursors on sort or size changes", () => {
+    const state = parseOrdersPageState({
+      status: "SHIPPED",
+      q: "kurti",
+      page: "2",
+      size: "10",
+      after: "cur-1",
+    });
+    expect(ordersHref(state)).toBe("/orders?status=SHIPPED&q=kurti&size=10&page=2&after=cur-1");
     expect(ordersHref(parseOrdersPageState({}))).toBe("/orders");
     expect(sortHref(state, "grandTotal")).toBe(
       "/orders?status=SHIPPED&q=kurti&sort=grandTotal&size=10",
     );
+    expect(ordersHref(state, { size: 25, page: 1 })).toBe("/orders?status=SHIPPED&q=kurti&size=25");
   });
 
   it("flips direction when the current sort column is chosen again", () => {

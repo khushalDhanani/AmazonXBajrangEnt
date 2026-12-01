@@ -33,6 +33,16 @@ const returnsScheduler = startScheduler({
   logger: runtime.logger,
 });
 
+// Daily: Amazon's monthly summary of the account (listSummary), then its balances (listBalances).
+const financeSummaryScheduler = startScheduler({
+  intervalMs: RETURNS_SYNC_INTERVAL_MS,
+  run: async () => {
+    await runtime.runFinanceSummarySync();
+    await runtime.runFinanceBalancesSync();
+  },
+  logger: runtime.logger,
+});
+
 const financesScheduler = startScheduler({
   intervalMs: runtime.config.financesSyncIntervalMinutes * 60 * 1000,
   run: async (signal) => {
@@ -83,6 +93,7 @@ const shutdown = createShutdownHandler({
         ordersScheduler.stop(),
         returnsScheduler.stop(),
         financesScheduler.stop(),
+        financeSummaryScheduler.stop(),
         listingsScheduler?.stop(),
       ]);
     },

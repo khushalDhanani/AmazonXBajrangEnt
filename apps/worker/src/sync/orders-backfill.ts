@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
-import { saveFinTransactions, saveOrder, saveRawPayload, type Database } from "@amazonxbaj/db";
-import type { Order } from "@amazonxbaj/shared";
+import {
+  saveFinTransactions,
+  saveOrder,
+  saveOrders,
+  saveRawPayload,
+  type Database,
+  type SaveOrdersItemResult,
+} from "@amazonxbaj/db";
+import { ORDERS_RAW_PAYLOAD_SOURCE, parseIstDay, type Order } from "@amazonxbaj/shared";
 import {
   MFN_RETURNS_MAX_RANGE_DAYS,
   RETURNS_REPORT_TYPES,
@@ -9,16 +16,16 @@ import {
   type SpApiClient,
 } from "@amazonxbaj/spapi";
 import { FINANCES_RAW_PAYLOAD_SOURCE } from "./finances-sync.js";
+import { resolveAccountMarketplaceId } from "./account-marketplace.js";
 import {
   ORDERS_INCLUDED_DATA,
   ORDERS_MAX_RESULTS_PER_PAGE,
-  ORDERS_RAW_PAYLOAD_SOURCE,
+  schemaFailureMessage,
   type WorkerLogger,
 } from "./orders-sync.js";
 import { reportWindows, saveReturnsReportRows } from "./returns-sync.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const IST_OFFSET = "+05:30";
 /** searchOrders reference: createdBefore must be at least 2 minutes before the request time. */
 const CREATED_BEFORE_MIN_AGE_MS = 2 * 60 * 1000;
 /** Follow pagination to the end; an integer is required by searchAllOrderPages. */
@@ -51,19 +58,6 @@ export interface BackfillPlan {
   returnsWindows: DateRange[];
   /** Human-readable lines: which Amazon calls the run would make. */
   calls: string[];
-}
-
-/** Parses YYYY-MM-DD as a calendar day in Asia/Kolkata; rejects impossible dates. */
-export function parseIstDay(value: string): Date {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new Error(`Invalid date "${value}": expected YYYY-MM-DD`);
-  }
-  const date = new Date(`${value}T00:00:00${IST_OFFSET}`);
-  const roundTrip = new Date(date.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
-  if (Number.isNaN(date.getTime()) || roundTrip !== value) {
-    throw new Error(`Invalid date "${value}"`);
-  }
-  return date;
 }
 
 /**
@@ -166,17 +160,40 @@ export async function snapshotState(db: Database, accountId: string): Promise<St
   };
 }
 
-async function orderExists(
-  db: Database,
-  accountId: string,
-  amazonOrderId: string,
-): Promise<boolean> {
-  const row = await db.query.orders.findFirst({
-    columns: { id: true },
-    where: (t, { and, eq }) =>
-      and(eq(t.sellerAccountId, accountId), eq(t.amazonOrderId, amazonOrderId)),
-  });
-  return row !== undefined;
+export const LOCAL_BACKFILL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export interface BackfillDatabaseTarget {
+  host: string;
+  database: string;
+  isLocal: boolean;
+}
+
+/**
+ * Allows localhost databases by default and requires `--allow-remote-db` before targeting any
+ * remote PostgreSQL host. Returns host/database metadata without credentials.
+ */
+export function assertBackfillDatabaseAllowed(
+  connectionString: string,
+  allowRemoteDb: boolean,
+): BackfillDatabaseTarget {
+  let parsed: URL;
+  try {
+    parsed = new URL(connectionString);
+  } catch {
+    throw new Error("DATABASE_URL must be a valid URL");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) {
+    throw new Error("DATABASE_URL is missing a hostname");
+  }
+  const isLocal = LOCAL_BACKFILL_HOSTS.has(host);
+  if (!isLocal && !allowRemoteDb) {
+    throw new Error(
+      `orders:backfill targets localhost by default (got host "${host}"); pass --allow-remote-db to run against a remote database`,
+    );
+  }
+  const database = parsed.pathname.replace(/^\/+/, "") || "(default)";
+  return { host, database, isLocal };
 }
 
 export interface BackfillResult {
@@ -200,11 +217,17 @@ function errorMessage(error: unknown): string {
  * "unchanged" = the identical payload was already stored, or the stored order is newer.
  */
 export async function runBackfill(
-  deps: { db: Database; client: BackfillClient; logger: WorkerLogger; marketplaceId: string },
+  deps: { db: Database; client: BackfillClient; logger: WorkerLogger; marketplaceId?: string },
   accountId: string,
   options: BackfillOptions,
 ): Promise<BackfillResult> {
   const { db, client, logger } = deps;
+  const marketplaceId = await resolveAccountMarketplaceId(
+    db,
+    accountId,
+    undefined,
+    deps.marketplaceId,
+  );
   const plan = planBackfill(options);
   const result: BackfillResult = {
     complete: true,
@@ -218,37 +241,60 @@ export async function runBackfill(
     result.problems.push(problem);
     logger.error({ accountId, problem }, "Backfill step failed");
   };
-  const savedOrderIds: string[] = [];
+  const savedOrderIds = new Set<string>();
 
-  const saveOne = async (order: Order): Promise<void> => {
-    result.orders.found += 1;
+  const recordSavedOutcome = (order: Order, saved: SaveOrdersItemResult): void => {
+    if (saved.created) result.orders.saved += 1;
+    else if (saved.rawPayload?.inserted && saved.saved) result.orders.updated += 1;
+    else result.orders.unchanged += 1;
+    savedOrderIds.add(order.orderId);
+  };
+
+  const saveBatch = async (batch: readonly Order[], requestId?: string | null): Promise<void> => {
+    if (batch.length === 0) return;
+    result.orders.found += batch.length;
     try {
-      const existed = await orderExists(db, accountId, order.orderId);
-      const raw = await saveRawPayload(db, {
-        sellerAccountId: accountId,
-        source: ORDERS_RAW_PAYLOAD_SOURCE,
-        externalId: order.orderId,
-        payload: order,
-      });
-      const saved = await saveOrder(db, accountId, order);
-      if (!existed) result.orders.saved += 1;
-      else if (raw.inserted && saved.saved) result.orders.updated += 1;
-      else result.orders.unchanged += 1;
-      savedOrderIds.push(order.orderId);
+      const savedRows = await saveOrders(
+        db,
+        accountId,
+        batch.map((order) => ({ order, requestId: requestId ?? null })),
+        { rawPayloadSource: ORDERS_RAW_PAYLOAD_SOURCE },
+      );
+      for (let i = 0; i < batch.length; i += 1) {
+        const order = batch[i];
+        const saved = savedRows[i];
+        if (!order || !saved) continue;
+        recordSavedOutcome(order, saved);
+      }
+      return;
     } catch (error: unknown) {
-      result.orders.failed += 1;
-      fail(`order ${order.orderId} failed to save: ${errorMessage(error)}`);
+      logger.warn(
+        { accountId, orders: batch.length, error: errorMessage(error) },
+        "Batch save failed; retrying the orders one by one",
+      );
+      // Fall back per order so one bad payload does not drop valid orders on the same page.
+    }
+    for (const order of batch) {
+      try {
+        const saved = await saveOrder(db, accountId, order, {
+          rawPayload: { source: ORDERS_RAW_PAYLOAD_SOURCE, requestId: requestId ?? null },
+        });
+        recordSavedOutcome(order, saved);
+      } catch (error: unknown) {
+        result.orders.failed += 1;
+        fail(`order ${order.orderId} failed to save: ${errorMessage(error)}`);
+      }
     }
   };
 
   try {
     if (options.target.kind === "order") {
       try {
-        await saveOne(
+        await saveBatch([
           await client.getOrder(options.target.orderId, {
             includedData: [...ORDERS_INCLUDED_DATA],
           }),
-        );
+        ]);
       } catch (error: unknown) {
         if (error instanceof SpApiAuthError) throw error;
         fail(`getOrder ${options.target.orderId} failed: ${errorMessage(error)}`);
@@ -256,7 +302,7 @@ export async function runBackfill(
     } else {
       for (const window of plan.orderWindows) {
         const params: SearchOrdersParams = {
-          marketplaceIds: [deps.marketplaceId],
+          marketplaceIds: [marketplaceId],
           createdAfter: window.start.toISOString(),
           createdBefore: window.end.toISOString(),
           includedData: [...ORDERS_INCLUDED_DATA],
@@ -268,16 +314,23 @@ export async function runBackfill(
             maxPages: UNLIMITED_PAGES,
           })) {
             pages += 1;
-            for (const order of page.orders) await saveOne(order);
+            await saveBatch(page.orders, page.requestId);
+            // Orders that failed schema validation are reported, never dropped silently.
+            for (const invalid of page.invalidOrders) {
+              result.orders.found += 1;
+              result.orders.failed += 1;
+              fail(
+                `${invalid.orderId ?? `order at page position ${invalid.index}`}: ` +
+                  schemaFailureMessage(invalid.issues),
+              );
+            }
           }
         } catch (error: unknown) {
           if (error instanceof SpApiAuthError) throw error;
           fail(
             `searchOrders window ${params.createdAfter}..${params.createdBefore} stopped at ` +
-              `page ${pages + 1}: ${errorMessage(error)}; no further windows, finance or ` +
-              "returns calls were made",
+              `page ${pages + 1}: ${errorMessage(error)}`,
           );
-          return result;
         }
       }
     }
@@ -286,7 +339,7 @@ export async function runBackfill(
       for (const amazonOrderId of savedOrderIds) {
         result.finance.ordersChecked += 1;
         try {
-          const transactions = await client.listOrderTransactions(amazonOrderId);
+          const transactions = await client.listOrderTransactions(amazonOrderId, { marketplaceId });
           if (transactions.length === 0) continue;
           result.finance.ordersWithTransactions += 1;
           for (const tx of transactions) {
@@ -315,7 +368,7 @@ export async function runBackfill(
         try {
           const rows = await client.fetchReportRows({
             reportType,
-            marketplaceIds: [deps.marketplaceId],
+            marketplaceIds: [marketplaceId],
             dataStartTime: window.start.toISOString(),
             dataEndTime: window.end.toISOString(),
           });
