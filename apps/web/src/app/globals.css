@@ -4,6 +4,9 @@
 
 /* next-themes sets class="dark" on <html>. */
 @custom-variant dark (&:is(.dark *));
+/* The desktop sidebar's collapsed state, set on <html> (src/lib/sidebar.ts). A plain descendant
+   selector, so toggling it restyles only these elements, not the whole page (as :is() would). */
+@custom-variant sidebar-collapsed ([data-sidebar-collapsed] &);
 
 /*
  * Design tokens. Colour values live ONLY in this file; components use the Tailwind
@@ -89,6 +92,9 @@
   --spacing-section: 1.5rem;
   --spacing-page: 2rem;
   --spacing-touch: 2.75rem;
+  /* Desktop sidebar widths (w-sidebar, w-sidebar-icon). */
+  --spacing-sidebar: 16.25rem;
+  --spacing-sidebar-icon: 4.5rem;
 
   --text-caption: 0.75rem;
   --text-caption--line-height: 1rem;

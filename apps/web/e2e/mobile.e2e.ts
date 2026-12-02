@@ -75,6 +75,33 @@ test.describe("360px wide screen", () => {
     await expect(drawer).toBeHidden();
   });
 
+  test("the drawer locks page scroll and closes on a backdrop tap and the back button", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const openNav = page.getByRole("button", { name: "Open navigation" });
+    const drawer = page.getByRole("dialog", { name: "Seller Dashboard" });
+    const bodyOverflow = () => page.evaluate(() => getComputedStyle(document.body).overflow);
+
+    await openNav.click();
+    await expect(drawer).toBeVisible();
+    expect(await bodyOverflow()).toBe("hidden");
+    // The backdrop covers the strip to the right of the 240px drawer.
+    await page.mouse.click(340, 400);
+    await expect(drawer).toBeHidden();
+    expect(await bodyOverflow()).not.toBe("hidden");
+
+    // Client-side navigation, then back with the drawer open.
+    await openNav.click();
+    await drawer.getByRole("link", { name: "Orders" }).click();
+    await expect(page).toHaveURL(/\/orders$/);
+    await openNav.click();
+    await expect(drawer).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(drawer).toBeHidden();
+  });
+
   test("shell controls are at least 44px touch targets", async ({ page }) => {
     await page.goto("/");
     for (const name of ["Open navigation", "Change theme"]) {

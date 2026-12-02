@@ -24,7 +24,8 @@ export function AppShell({
       </a>
       <SidebarNav />
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex min-h-12 flex-wrap items-center gap-2 border-b bg-card/95 px-3 py-1.5 backdrop-blur-xs lg:px-5">
+        {/* Opaque, no backdrop blur: the content under it resizes on every sidebar frame. */}
+        <header className="sticky top-0 z-30 flex min-h-12 flex-wrap items-center gap-2 border-b bg-card px-3 py-1.5 lg:px-5">
           <MobileNav />
           <div className="ml-auto flex flex-wrap items-center gap-2 sm:gap-3">
             <ApiHealthIndicator />
