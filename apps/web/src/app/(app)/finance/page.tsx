@@ -481,8 +481,10 @@ export default async function FinancePage({
         />
         <StatCard
           label="Fees pending"
-          value={String(aggregates.pendingOrdersCount)}
-          description="Non-cancelled orders awaiting transactions"
+          value={activeAccount ? String(aggregates.pendingOrdersCount) : undefined}
+          description={
+            activeAccount ? "Non-cancelled orders awaiting transactions" : "No seller account yet"
+          }
           icon={Clock}
         />
       </section>

@@ -9,6 +9,7 @@
  * 4. On SIGTERM/SIGINT stops only its own `next start` child (by PID) and drops the database.
  *
  * Modes: `seeded` (seller account + fixture orders), `empty` (seller account, no orders),
+ * `no-account` (migrated database, no seller account: `db:seed` is skipped),
  * `db-error` (DATABASE_URL points at a database that no longer exists).
  * Connection strings are never printed.
  */
@@ -38,11 +39,11 @@ import {
 import { E2E_ENV } from "./e2e-env.ts";
 import { RETURN_FIXTURES } from "./return-fixtures.ts";
 
-type Mode = "seeded" | "empty" | "db-error";
+type Mode = "seeded" | "empty" | "no-account" | "db-error";
 
 const WEB_DIR = path.resolve(import.meta.dirname, "../..");
 const REPO_ROOT = path.resolve(WEB_DIR, "../..");
-const MODES: readonly Mode[] = ["seeded", "empty", "db-error"];
+const MODES: readonly Mode[] = ["seeded", "empty", "no-account", "db-error"];
 
 function argument(name: string): string {
   const prefix = `--${name}=`;
@@ -116,7 +117,7 @@ async function main(): Promise<void> {
       // Keep the (now dropped) database's URL: the server is up but every query fails.
       await database.drop();
       database = null;
-    } else {
+    } else if (mode !== "no-account") {
       await runScript(["db:seed"], databaseUrl);
       if (mode === "seeded") {
         const account = await ensureSellerAccount(database.db, E2E_ENV.SELLER_NAME);

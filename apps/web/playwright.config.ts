@@ -8,6 +8,7 @@ import { defineConfig, devices } from "@playwright/test";
 const SERVERS = {
   seeded: 3101,
   empty: 3102,
+  "no-account": 3104,
   "db-error": 3103,
 } as const;
 
@@ -60,6 +61,11 @@ export default defineConfig({
       name: "empty-database",
       testMatch: "empty.e2e.ts",
       use: { baseURL: baseURL("empty"), viewport: { width: 1280, height: 800 } },
+    },
+    {
+      name: "no-account",
+      testMatch: "no-account.e2e.ts",
+      use: { baseURL: baseURL("no-account"), viewport: { width: 1280, height: 800 } },
     },
     {
       name: "database-error",

@@ -515,8 +515,8 @@ End-to-end (E2E) tests drive the running web app in a real browser against a rea
 
 - The runner is Playwright (`@playwright/test`, dev dependency of `apps/web`), with Chromium only. Adding browsers or another runner is a dependency change: ask first.
 - Run everything with `pnpm e2e` (builds the web app, then runs `playwright test`). CI runs the same command in the `e2e` job, with a PostgreSQL 16 service on port 5433.
-- `apps/web/playwright.config.ts` starts one server per data state on dedicated ports: 3101 (seeded with the synthetic `ORDER_FIXTURES`), 3102 (empty: seller account, no orders), 3103 (database unavailable). Each server is started by `apps/web/e2e/support/serve.ts`, which creates and drops its own database. This harness runs as TypeScript directly under Node, so it needs Node 22.18 or later; `.nvmrc` pins the project version.
-- Projects: `desktop` (1280×800), `mobile-360` (360×740), `empty-database` and `database-error`. A new test file must be added to a project's `testMatch`, or it will not run.
+- `apps/web/playwright.config.ts` starts one server per data state on dedicated ports: 3101 (seeded with the synthetic `ORDER_FIXTURES`), 3102 (empty: seller account, no orders), 3103 (database unavailable), 3104 (no seller account: migrated database, `db:seed` not run). Each server is started by `apps/web/e2e/support/serve.ts`, which creates and drops its own database. This harness runs as TypeScript directly under Node, so it needs Node 22.18 or later; `.nvmrc` pins the project version.
+- Projects: `desktop` (1280×800), `mobile-360` (360×740), `empty-database`, `no-account` and `database-error`. A new test file must be added to a project's `testMatch`, or it will not run.
 - HTTP checks (`curl` status codes, rendered HTML) are reported as "HTTP smoke checks", never as E2E tests.
 - E2E tests live in `apps/web/e2e/`, and their files end in `.e2e.ts`. They must not match Vitest's `*.test.*` or `*.spec.*` patterns, and must be excluded from the Vitest run, `tsc` build output and the Next.js build.
 
