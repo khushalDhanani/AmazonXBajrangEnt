@@ -1,23 +1,32 @@
 import type { LucideIcon } from "lucide-react";
+import Link from "next/link";
 import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 
-/** A single metric. With no `value` it shows `missingLabel` instead of a made-up zero. */
+/**
+ * A single metric. With no `value` it shows `missingLabel` instead of a made-up zero. With `href`
+ * the whole card links to a page listing exactly the items it counts.
+ */
 export function StatCard({
   label,
   value,
   missingLabel = "No data yet",
   description,
   icon: Icon,
+  href,
 }: {
   label: string;
   value?: ReactNode;
   missingLabel?: string;
   description?: ReactNode;
   icon?: LucideIcon;
+  href?: string;
 }) {
-  return (
-    <Card size="sm">
+  const card = (
+    <Card
+      size="sm"
+      className={href ? "transition-colors group-hover/stat:border-muted-foreground/40" : undefined}
+    >
       <CardContent>
         <div className="flex items-start justify-between gap-2">
           <span className="text-body font-medium text-muted-foreground">{label}</span>
@@ -37,5 +46,16 @@ export function StatCard({
         ) : null}
       </CardContent>
     </Card>
+  );
+
+  return href ? (
+    <Link
+      href={href}
+      className="group/stat block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      {card}
+    </Link>
+  ) : (
+    card
   );
 }

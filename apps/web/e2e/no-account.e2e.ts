@@ -13,6 +13,7 @@ test.describe("no seller account (migrated database, db:seed not run)", () => {
     await expect(metrics.getByText("No data yet", { exact: true })).toHaveCount(4);
     await expect(metrics.getByText("No seller account yet", { exact: true })).toHaveCount(4);
     await expect(metrics.getByText("0", { exact: true })).toHaveCount(0);
+    await expect(metrics.getByRole("link")).toHaveCount(0);
     await expect(page.getByText("Run pnpm db:seed, then start the worker.")).toBeVisible();
     await expect(page.getByText("No unshipped orders", { exact: true })).toHaveCount(0);
   });

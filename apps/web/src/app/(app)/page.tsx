@@ -90,6 +90,8 @@ export default async function DashboardPage() {
           missingLabel={missingLabel}
           description={summary ? "Non-cancelled orders awaiting transactions" : missingDescription}
           icon={IndianRupee}
+          // Same rule as the Finance "Pending finances" filter, so the counts match.
+          href={summary ? "/finance?status=pending" : undefined}
         />
       </section>
 

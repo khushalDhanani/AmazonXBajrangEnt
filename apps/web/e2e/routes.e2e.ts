@@ -36,6 +36,20 @@ test.describe("routes (production build)", () => {
     );
   });
 
+  test("the Fees pending card opens Finance filtered to the same orders", async ({ page }) => {
+    await page.goto("/");
+    const metrics = page.getByRole("region", { name: "Key metrics" });
+    // Only Fees pending has a page listing exactly what it counts.
+    await expect(metrics.getByRole("link")).toHaveCount(1);
+    await metrics.getByRole("link", { name: /Fees pending/ }).click();
+    await expect(page).toHaveURL(/\/finance\?status=pending$/);
+    await expect(page.getByRole("combobox", { name: "Finance status" })).toHaveText(
+      "Pending finances",
+    );
+    const table = page.getByRole("region", { name: "Orders and finance" });
+    await expect(table.locator("tbody").getByRole("row")).toHaveCount(7);
+  });
+
   test("Finance page renders", async ({ page }) => {
     const response = await page.goto("/finance");
     expect(response?.status()).toBe(200);
