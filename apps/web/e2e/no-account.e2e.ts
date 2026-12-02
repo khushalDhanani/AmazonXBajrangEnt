@@ -17,6 +17,15 @@ test.describe("no seller account (migrated database, db:seed not run)", () => {
     await expect(page.getByText("No unshipped orders", { exact: true })).toHaveCount(0);
   });
 
+  test("Orders has no order count chip", async ({ page }) => {
+    const response = await page.goto("/orders");
+    expect(response?.status()).toBe(200);
+    await expect(
+      page.getByText("No seller account yet. Run pnpm db:seed, then start the worker."),
+    ).toBeVisible();
+    await expect(page.getByText("Orders:", { exact: false })).toHaveCount(0);
+  });
+
   test("Finance Fees pending says No data yet instead of zero", async ({ page }) => {
     const response = await page.goto("/finance");
     expect(response?.status()).toBe(200);

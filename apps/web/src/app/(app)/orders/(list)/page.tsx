@@ -378,9 +378,11 @@ export default async function OrdersPage({
         }
         actions={
           <>
-            <span className="rounded-lg border bg-card px-3 py-1.5 text-body text-foreground-subtle">
-              Orders: <strong className="text-foreground">{list.total}</strong>
-            </span>
+            {activeAccount ? (
+              <span className="rounded-lg border bg-card px-3 py-1.5 text-body text-foreground-subtle">
+                Orders: <strong className="text-foreground">{list.total}</strong>
+              </span>
+            ) : null}
             <RefreshButton />
           </>
         }
