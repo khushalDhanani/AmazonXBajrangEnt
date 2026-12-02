@@ -19,9 +19,25 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
+      # Without it every database-backed unit test skips itself and the job still passes.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: seller_dashboard
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d seller_dashboard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     env:
       REDIS_URL: redis://localhost:6379
+      # Throwaway CI database credentials; the tests create and drop their own databases on this server.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5433/seller_dashboard
 
     steps:
       - name: Checkout
