@@ -2,15 +2,17 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 
-/** A single metric. With no `value` it says "No data yet" instead of showing a made-up zero. */
+/** A single metric. With no `value` it shows `missingLabel` instead of a made-up zero. */
 export function StatCard({
   label,
   value,
+  missingLabel = "No data yet",
   description,
   icon: Icon,
 }: {
   label: string;
   value?: ReactNode;
+  missingLabel?: string;
   description?: ReactNode;
   icon?: LucideIcon;
 }) {
@@ -26,7 +28,7 @@ export function StatCard({
           ) : null}
         </div>
         {value === undefined ? (
-          <p className="mt-2 text-lead font-medium text-muted-foreground">No data yet</p>
+          <p className="mt-2 text-lead font-medium text-muted-foreground">{missingLabel}</p>
         ) : (
           <p className="mt-2 text-heading font-bold">{value}</p>
         )}

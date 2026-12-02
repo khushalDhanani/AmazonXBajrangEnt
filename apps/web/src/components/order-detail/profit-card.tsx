@@ -37,7 +37,7 @@ export function ProfitCard({ finance }: { finance: OrderFinanceDetail }) {
                 </span>
               ) : null}
             </dt>
-            <dd className="whitespace-nowrap">
+            <dd className="ml-auto whitespace-nowrap">
               {row.amountMinor === null && row.kind === "result" && row.note ? (
                 <span className="font-normal text-muted-foreground">{row.note}</span>
               ) : (

@@ -72,8 +72,8 @@
 
 /*
  * Radius scale (buttons and inputs rounded-lg, cards rounded-xl), spacing scale (base unit
- * plus semantic layout steps: p-gutter, gap-section, size-touch) and a dense type scale:
- * body text 12px, secondary text 11px.
+ * plus semantic layout steps: p-gutter, gap-section, size-touch) and the type scale:
+ * body text 14px, secondary text 12px.
  */
 @theme {
   --radius-sm: 0.25rem;
@@ -90,18 +90,18 @@
   --spacing-page: 2rem;
   --spacing-touch: 2.75rem;
 
-  --text-caption: 0.6875rem;
+  --text-caption: 0.75rem;
   --text-caption--line-height: 1rem;
-  --text-body: 0.75rem;
-  --text-body--line-height: 1rem;
-  --text-lead: 0.875rem;
-  --text-lead--line-height: 1.25rem;
-  --text-title: 1rem;
-  --text-title--line-height: 1.5rem;
-  --text-heading: 1.25rem;
-  --text-heading--line-height: 1.75rem;
-  --text-display: 1.5rem;
-  --text-display--line-height: 2rem;
+  --text-body: 0.875rem;
+  --text-body--line-height: 1.25rem;
+  --text-lead: 1rem;
+  --text-lead--line-height: 1.5rem;
+  --text-title: 1.125rem;
+  --text-title--line-height: 1.75rem;
+  --text-heading: 1.5rem;
+  --text-heading--line-height: 2rem;
+  --text-display: 1.875rem;
+  --text-display--line-height: 2.25rem;
 }
 
 :root,

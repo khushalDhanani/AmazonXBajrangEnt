@@ -3,6 +3,7 @@ import { AlarmClock, IndianRupee, PackageOpen, Truck } from "lucide-react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
+import { ErrorState } from "@/components/error-state";
 import { PageHeader } from "@/components/page-header";
 import { RefreshButton } from "@/components/refresh-button";
 import { StatCard } from "@/components/stat-card";
@@ -17,31 +18,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatDateTime, formatRelativeDeadline, formatText } from "@/lib/format";
+import { formatDateTime, formatRelativeDeadline, formatText, NOT_AVAILABLE } from "@/lib/format";
 import { getServerNow } from "@/server/clock";
 import { getDb } from "@/server/db";
 import type { SessionPayload } from "@/server/auth";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
-async function safeDashboardSummary(
-  now: Date,
-  session: SessionPayload,
-): Promise<DashboardSummary | null> {
+type DashboardState =
+  { kind: "unavailable" } | { kind: "no-account" } | { kind: "ready"; summary: DashboardSummary };
+
+async function loadDashboard(now: Date, session: SessionPayload): Promise<DashboardState> {
   try {
     const db = getDb();
     const { activeAccount } = await resolveActiveSellerAccount(db, session);
-    if (!activeAccount) {
-      return {
-        toShipCount: 0,
-        lateRiskCount: 0,
-        inTransitCount: 0,
-        feesPendingCount: 0,
-        toShipOrders: [],
-      };
-    }
-    return await getDashboardSummary(db, now, 10, activeAccount.id);
+    if (!activeAccount) return { kind: "no-account" };
+    return {
+      kind: "ready",
+      summary: await getDashboardSummary(db, now, 10, activeAccount.id),
+    };
   } catch {
-    return null;
+    return { kind: "unavailable" };
   }
 }
 
@@ -49,7 +45,12 @@ export default async function DashboardPage() {
   await connection();
   const session = await requirePageSession();
   const now = getServerNow();
-  const summary = await safeDashboardSummary(now, session);
+  const state = await loadDashboard(now, session);
+  const summary = state.kind === "ready" ? state.summary : null;
+  // Without a summary the cards say why, never a made-up zero.
+  const missingLabel = state.kind === "unavailable" ? NOT_AVAILABLE : "No data yet";
+  const missingDescription =
+    state.kind === "unavailable" ? "Database unavailable" : "No seller account yet";
 
   return (
     <>
@@ -62,58 +63,47 @@ export default async function DashboardPage() {
       <section aria-label="Key metrics" className="grid gap-gutter sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="To ship"
-          value={summary === null ? undefined : String(summary.toShipCount)}
-          description={
-            summary === null ? "Database unavailable" : "Unshipped and partially shipped orders"
-          }
+          value={summary ? String(summary.toShipCount) : undefined}
+          missingLabel={missingLabel}
+          description={summary ? "Unshipped and partially shipped orders" : missingDescription}
           icon={PackageOpen}
         />
         <StatCard
           label="Late risk"
-          value={summary === null ? undefined : String(summary.lateRiskCount)}
-          description={
-            summary === null
-              ? "Database unavailable"
-              : "Ship-by deadline overdue or within 24 hours"
-          }
+          value={summary ? String(summary.lateRiskCount) : undefined}
+          missingLabel={missingLabel}
+          description={summary ? "Ship-by deadline overdue or within 24 hours" : missingDescription}
           icon={AlarmClock}
         />
         <StatCard
           label="In transit"
-          value={summary === null ? undefined : String(summary.inTransitCount)}
+          value={summary ? String(summary.inTransitCount) : undefined}
+          missingLabel={missingLabel}
           description={
-            summary === null
-              ? "Database unavailable"
-              : "Non-returned orders with packages in transit"
+            summary ? "Non-returned orders with packages in transit" : missingDescription
           }
           icon={Truck}
         />
         <StatCard
           label="Fees pending"
-          value={summary === null ? undefined : String(summary.feesPendingCount)}
-          description={
-            summary === null ? "Database unavailable" : "Non-cancelled orders awaiting transactions"
-          }
+          value={summary ? String(summary.feesPendingCount) : undefined}
+          missingLabel={missingLabel}
+          description={summary ? "Non-cancelled orders awaiting transactions" : missingDescription}
           icon={IndianRupee}
         />
       </section>
 
-      {summary === null ? (
-        <EmptyState
+      {state.kind === "unavailable" ? (
+        <ErrorState
           title="Database unavailable"
-          description="Could not load shipping and finance metrics. Check that the database is running."
-          action={
-            <div className="flex flex-wrap gap-2">
-              <Button asChild variant="outline" className="h-touch md:h-8">
-                <Link href="/orders">View orders</Link>
-              </Button>
-              <Button asChild variant="outline" className="h-touch md:h-8">
-                <Link href="/finance">View finance</Link>
-              </Button>
-            </div>
-          }
+          message="Could not load shipping and finance metrics. Check that the database is running, then try again."
         />
-      ) : summary.toShipOrders.length === 0 ? (
+      ) : state.kind === "no-account" ? (
+        <EmptyState
+          title="No seller account yet"
+          description="Run pnpm db:seed, then start the worker."
+        />
+      ) : state.summary.toShipOrders.length === 0 ? (
         <EmptyState
           title="No unshipped orders"
           description="All synced orders are shipped or cancelled, or no orders have been synced yet."
@@ -134,7 +124,7 @@ export default async function DashboardPage() {
             <div>
               <h2 className="text-lead font-semibold">Orders to ship soon</h2>
               <p className="text-caption text-muted-foreground">
-                Ordered by earliest ship-by deadline ({summary.toShipCount} total to ship)
+                Ordered by earliest ship-by deadline ({state.summary.toShipCount} total to ship)
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -160,7 +150,7 @@ export default async function DashboardPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {summary.toShipOrders.map((order) => {
+              {state.summary.toShipOrders.map((order) => {
                 const deadline = order.shipByLatest
                   ? formatRelativeDeadline(order.shipByLatest.toISOString(), now)
                   : null;

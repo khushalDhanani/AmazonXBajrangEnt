@@ -157,7 +157,7 @@ export function SidebarNav() {
       >
         <BrandMark />
         <div className={cn("min-w-0 flex-1", collapsed && "sr-only")}>
-          <div className="text-lead font-bold tracking-tight">{PRODUCT_NAME}</div>
+          <div className="text-body font-bold tracking-tight">{PRODUCT_NAME}</div>
           <div className="text-caption font-medium text-muted-foreground">{PRODUCT_TAGLINE}</div>
         </div>
         <Button

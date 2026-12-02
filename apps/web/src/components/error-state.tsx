@@ -1,8 +1,11 @@
+"use client";
+
 import { CircleAlert, RotateCw } from "lucide-react";
+import { useRouter } from "next/navigation";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 
-/** An error message with a retry action. `onRetry` is a client callback, so render it from client code. */
+/** An error message with a retry action. Without `onRetry`, retry re-reads the page's server data. */
 export function ErrorState({
   title = "Something went wrong",
   message,
@@ -10,8 +13,9 @@ export function ErrorState({
 }: {
   title?: string;
   message: ReactNode;
-  onRetry: () => void;
+  onRetry?: () => void;
 }) {
+  const router = useRouter();
   return (
     <div
       role="alert"
@@ -24,7 +28,11 @@ export function ErrorState({
           <div className="text-body">{message}</div>
         </div>
       </div>
-      <Button variant="outline" onClick={onRetry} className="h-touch shrink-0 md:h-8">
+      <Button
+        variant="outline"
+        onClick={onRetry ?? (() => router.refresh())}
+        className="h-touch shrink-0 md:h-8"
+      >
         <RotateCw aria-hidden="true" />
         Try again
       </Button>

@@ -76,4 +76,17 @@ test.describe("database unavailable", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
     await expect(page.getByText("Database unavailable", { exact: true }).first()).toBeVisible();
   });
+
+  test("Dashboard metrics say Not available and the error state offers retry", async ({ page }) => {
+    await page.goto("/");
+    const metrics = page.getByRole("region", { name: "Key metrics" });
+    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(4);
+    await expect(metrics.getByText("No data yet", { exact: true })).toHaveCount(0);
+    await expect(metrics.getByText("0", { exact: true })).toHaveCount(0);
+    const alert = page.getByRole("alert").filter({ hasText: "Database unavailable" });
+    await expect(alert).toBeVisible();
+    await alert.getByRole("button", { name: "Try again" }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(alert).toBeVisible();
+  });
 });
