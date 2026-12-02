@@ -429,7 +429,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
       </div>
 
       <section aria-label="SKU costs">
-        <Table containerClassName="max-h-[calc(100svh-18rem)] min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
+        <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="sticky top-0 z-10 bg-card">

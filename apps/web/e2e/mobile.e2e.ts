@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { expectNoPageHorizontalScroll, orderLinks, signIn, tabTo } from "./support/helpers";
+import {
+  expectNoPageHorizontalScroll,
+  expectTablesFillScreenBelowTopBar,
+  orderLinks,
+  signIn,
+  tabTo,
+} from "./support/helpers";
 
 const MIN_TOUCH_TARGET = 44;
 
@@ -131,6 +137,12 @@ test.describe("360px wide screen", () => {
     await orderLinks(page).first().click();
     await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
     await expect(bar.getByText("Orders", { exact: true })).toBeVisible();
+  });
+
+  test("Orders, Finance and SKU costs tables fill the screen below the top bar", async ({
+    page,
+  }) => {
+    await expectTablesFillScreenBelowTopBar(page);
   });
 
   test("shell controls are at least 44px touch targets", async ({ page }) => {

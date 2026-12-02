@@ -25,7 +25,7 @@ export function AppShell({
       <SidebarNav />
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Opaque, no backdrop blur: the content under it resizes on every sidebar frame. */}
-        <header className="sticky top-0 z-30 flex min-h-12 flex-wrap items-center gap-1 border-b bg-card px-3 py-1.5 sm:gap-2 lg:px-5">
+        <header className="sticky top-0 z-30 flex min-h-topbar flex-wrap items-center gap-1 border-b bg-card px-3 py-1.5 sm:gap-2 lg:px-5">
           <MobileNav />
           <MobilePageTitle />
           <div className="ml-auto flex flex-wrap items-center gap-2 sm:gap-3">

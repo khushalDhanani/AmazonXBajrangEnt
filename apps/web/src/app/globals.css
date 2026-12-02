@@ -92,6 +92,8 @@
   --spacing-section: 1.5rem;
   --spacing-page: 2rem;
   --spacing-touch: 2.75rem;
+  /* Desktop (md+) height of the sticky app top bar (min-h-topbar). */
+  --spacing-topbar: 3rem;
   /* Desktop sidebar widths (w-sidebar, w-sidebar-icon). */
   --spacing-sidebar: 16.25rem;
   --spacing-sidebar-icon: 4.5rem;
@@ -224,6 +226,18 @@
     /* Inter character variants used by the reference; tabular figures for all numbers. */
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/*
+ * Data tables that scroll inside their own box fill the screen below the sticky top bar
+ * (app-shell.tsx): on phones the bar is a touch-height control plus py-1.5 and a 1px border;
+ * from md it is min-h-topbar.
+ */
+@utility max-h-table-viewport {
+  max-height: calc(100svh - var(--spacing-touch) - 0.75rem - 1px);
+  @media (width >= 48rem) {
+    max-height: calc(100svh - var(--spacing-topbar));
   }
 }
 

@@ -294,7 +294,7 @@ export default async function FinancePage({
         />
       ) : (
         <section aria-label="Orders and finance" className="space-y-3">
-          <Table containerClassName="max-h-[calc(100svh-18rem)] min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
+          <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead colSpan={4} className="bg-card">

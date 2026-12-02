@@ -100,3 +100,19 @@ export async function signIn(page: Page): Promise<void> {
   });
   expect(response.status(), "E2E login failed").toBe(200);
 }
+
+/** Orders, Finance and SKU costs tables scroll inside a box sized to the screen below the top bar. */
+export async function expectTablesFillScreenBelowTopBar(page: Page): Promise<void> {
+  for (const path of ["/orders", "/finance", "/sku-costs"]) {
+    await page.goto(path);
+    const table = page.getByRole("main").getByRole("table").first();
+    await expect(table).toBeVisible();
+    const topBar = (await page.getByRole("banner").boundingBox())?.height ?? 0;
+    const viewport = page.viewportSize()?.height ?? 0;
+    // The table's own scroll box: its cap is the screen height below the sticky top bar.
+    const cap = await table.evaluate((element) =>
+      parseFloat(getComputedStyle(element.parentElement as HTMLElement).maxHeight),
+    );
+    expect(Math.round(cap), path).toBe(Math.round(viewport - topBar));
+  }
+}

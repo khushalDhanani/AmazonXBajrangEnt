@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { NOT_FOUND_TEXT, orderLinks, signIn } from "./support/helpers";
+import {
+  expectTablesFillScreenBelowTopBar,
+  NOT_FOUND_TEXT,
+  orderLinks,
+  signIn,
+} from "./support/helpers";
 
 test.describe("routes (production build)", () => {
   test.beforeEach(async ({ page }) => {
@@ -48,6 +53,12 @@ test.describe("routes (production build)", () => {
     );
     const table = page.getByRole("region", { name: "Orders and finance" });
     await expect(table.locator("tbody").getByRole("row")).toHaveCount(7);
+  });
+
+  test("Orders, Finance and SKU costs tables fill the screen below the top bar", async ({
+    page,
+  }) => {
+    await expectTablesFillScreenBelowTopBar(page);
   });
 
   test("Finance page renders", async ({ page }) => {

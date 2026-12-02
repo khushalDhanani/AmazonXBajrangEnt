@@ -213,7 +213,8 @@ test.describe("orders list (synthetic test fixtures)", () => {
   test("the table uses the full width and its header stays visible while scrolling", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 600 });
+    // Short enough that the 12 synthetic orders overflow the table's screen-height box.
+    await page.setViewportSize({ width: 1440, height: 400 });
     await page.goto("/orders");
     const table = page.getByRole("table");
     const container = table.locator("xpath=..");
