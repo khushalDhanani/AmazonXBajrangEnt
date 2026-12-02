@@ -88,12 +88,13 @@ export function SignOutButton() {
       type="button"
       variant="ghost"
       size="sm"
-      className="h-touch gap-1.5 md:h-8"
+      className="h-touch min-w-touch gap-1.5 md:h-8"
       disabled={busy}
       onClick={handleSignOut}
     >
       <LogOut aria-hidden="true" className="size-4" />
-      <span>Sign out</span>
+      {/* Icon only on phones, to leave room for the page name; still named for screen readers. */}
+      <span className="sr-only sm:not-sr-only">Sign out</span>
     </Button>
   );
 }

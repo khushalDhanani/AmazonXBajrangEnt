@@ -287,6 +287,17 @@ export function SidebarNav() {
   );
 }
 
+/** The current page's name in the phone top bar, where the sidebar and its active item are hidden. */
+export function MobilePageTitle() {
+  const pathname = usePathname();
+  const label =
+    NAV_SECTIONS.flatMap((section) => section.items).find(
+      (item) => item.href && isActive(pathname, item.href),
+    )?.label ?? PRODUCT_NAME;
+
+  return <p className="min-w-0 flex-1 truncate text-body font-semibold md:hidden">{label}</p>;
+}
+
 /** Mobile drawer (below md) opened from the top bar. */
 export function MobileNav() {
   const [open, setOpen] = useState(false);

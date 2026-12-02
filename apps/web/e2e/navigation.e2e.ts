@@ -278,6 +278,11 @@ test.describe("navigation", () => {
         return;
       }
       await expect(page.getByRole("button", { name: "Open navigation" })).toBeHidden();
+      // The sidebar names the page here, so the top bar doesn't; Sign out keeps its label.
+      await expect(page.getByRole("banner").getByText("Finance", { exact: true })).toBeHidden();
+      expect(
+        (await page.getByRole("button", { name: "Sign out" }).boundingBox())?.width,
+      ).toBeGreaterThan(60);
       await expectNoPageHorizontalScroll(page);
       const expandedWidth = (await page.getByRole("main").boundingBox())?.width ?? 0;
       await page.getByRole("button", { name: "Collapse sidebar" }).click();

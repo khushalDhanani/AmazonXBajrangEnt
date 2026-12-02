@@ -1,7 +1,7 @@
 import type { SellerAccountRef } from "@amazonxbaj/db";
 import type { ReactNode } from "react";
 import { ApiHealthIndicator } from "@/components/api-health-indicator";
-import { MobileNav, SidebarNav } from "@/components/navigation";
+import { MobileNav, MobilePageTitle, SidebarNav } from "@/components/navigation";
 import { AccountSwitcher, SignOutButton } from "@/components/session-controls";
 import { ThemeToggle } from "@/components/theme-toggle";
 
@@ -25,8 +25,9 @@ export function AppShell({
       <SidebarNav />
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Opaque, no backdrop blur: the content under it resizes on every sidebar frame. */}
-        <header className="sticky top-0 z-30 flex min-h-12 flex-wrap items-center gap-2 border-b bg-card px-3 py-1.5 lg:px-5">
+        <header className="sticky top-0 z-30 flex min-h-12 flex-wrap items-center gap-1 border-b bg-card px-3 py-1.5 sm:gap-2 lg:px-5">
           <MobileNav />
+          <MobilePageTitle />
           <div className="ml-auto flex flex-wrap items-center gap-2 sm:gap-3">
             <ApiHealthIndicator />
             <ThemeToggle />

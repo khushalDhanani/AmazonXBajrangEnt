@@ -102,9 +102,40 @@ test.describe("360px wide screen", () => {
     await expect(drawer).toBeHidden();
   });
 
+  test("the top bar names the current page in full, on one row", async ({ page }) => {
+    const bar = page.getByRole("banner");
+    for (const [path, name] of [
+      ["/", "Dashboard"],
+      ["/orders", "Orders"],
+      ["/returns-to-mark", "Returns to mark"],
+      ["/finance", "Finance"],
+      ["/finance-summary", "Monthly summary"],
+      ["/sku-costs", "SKU Costs"],
+      ["/data-quality", "Data quality"],
+      ["/sync-health", "Sync health"],
+    ] as const) {
+      await page.goto(path);
+      const title = bar.getByText(name, { exact: true });
+      await expect(title).toBeVisible();
+      expect(await title.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      );
+      const menu = await bar.getByRole("button", { name: "Open navigation" }).boundingBox();
+      const signOut = await bar.getByRole("button", { name: "Sign out" }).boundingBox();
+      expect(signOut?.y).toBe(menu?.y);
+      // Icon only on phones, still a 44px target.
+      expect(signOut?.width ?? 0).toBeLessThan(60);
+    }
+
+    await page.goto("/orders");
+    await orderLinks(page).first().click();
+    await expect(page).toHaveURL(/\/orders\/[0-9a-f-]{36}$/);
+    await expect(bar.getByText("Orders", { exact: true })).toBeVisible();
+  });
+
   test("shell controls are at least 44px touch targets", async ({ page }) => {
     await page.goto("/");
-    for (const name of ["Open navigation", "Change theme"]) {
+    for (const name of ["Open navigation", "Change theme", "Sign out"]) {
       const box = await page.getByRole("button", { name }).boundingBox();
       expect(box?.width ?? 0, `${name} width`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
       expect(box?.height ?? 0, `${name} height`).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET);
