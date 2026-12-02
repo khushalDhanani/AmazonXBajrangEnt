@@ -175,9 +175,18 @@ test.describe("navigation", () => {
         width: aside.getBoundingClientRect().width,
         transitions: document
           .getAnimations()
-          .filter((animation) => animation instanceof CSSTransition).length,
+          // A flash would animate width or opacity; hover colours under the pointer don't count.
+          .filter(
+            (animation) =>
+              animation instanceof CSSTransition &&
+              ["width", "opacity"].includes(animation.transitionProperty),
+          )
+          .map(
+            (transition) =>
+              `${(transition.effect as KeyframeEffect).target?.tagName}:${(transition as CSSTransition).transitionProperty}`,
+          ),
       })),
-    ).toEqual({ width: 72, transitions: 0 });
+    ).toEqual({ width: 72, transitions: [] });
     await expect(page.getByRole("button", { name: "Expand sidebar" })).toHaveAttribute(
       "aria-expanded",
       "false",
