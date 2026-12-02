@@ -49,6 +49,12 @@ describe("auth utilities", () => {
     expect(loadAuthConfig({})).toBeNull();
     expect(loadAuthConfig({ AUTH_USERNAME: "a", AUTH_PASSWORD: "b" })).toBeNull();
     expect(loadAuthConfig({ AUTH_USERNAME: "a", AUTH_SECRET: "c" })).toBeNull();
+    expect(
+      loadAuthConfig({ ...TEST_ENV, AUTH_SECRET: "replace_with_32_byte_random_secret" }),
+    ).toBeNull();
+    expect(
+      loadAuthConfig({ ...TEST_ENV, AUTH_PASSWORD: "change_me_before_deployment" }),
+    ).toBeNull();
     expect(loadAuthConfig(TEST_ENV)).toEqual({
       username: "operator",
       password: "correct-horse-battery-staple",

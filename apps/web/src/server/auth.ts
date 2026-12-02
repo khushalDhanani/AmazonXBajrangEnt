@@ -28,7 +28,14 @@ export function loadAuthConfig(
   const username = env.AUTH_USERNAME?.trim() ?? "";
   const password = env.AUTH_PASSWORD ?? "";
   const secret = env.AUTH_SECRET?.trim() ?? "";
-  if (!username || !password || !secret) {
+  // The .env.example placeholders are public, so a session signed with them could be forged.
+  if (
+    !username ||
+    !password ||
+    !secret ||
+    password === "change_me_before_deployment" ||
+    secret === "replace_with_32_byte_random_secret"
+  ) {
     return null;
   }
   return { username, password, secret };
