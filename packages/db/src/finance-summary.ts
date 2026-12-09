@@ -506,8 +506,12 @@ function compareProducts(
       issue: issues.length > 0 ? issues.join("; ") : null,
     };
   });
+  const orderAsins = new Set(items.map((item) => item.asin?.trim() || null));
   for (const product of financeProducts) {
     if (matched.has(product)) continue;
+    // Amazon sends some lines (e.g. ServiceFee postage) with the order item's ASIN and no SKU;
+    // they are the order's own lines, already counted for its SKU or as order-level charges.
+    if (product.sku === null && orderAsins.has(product.asin)) continue;
     checks.push({
       orderItemId: null,
       orderSku: null,

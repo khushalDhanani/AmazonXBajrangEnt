@@ -88,6 +88,7 @@ test.describe("routes (production build)", () => {
     const response = await page.goto("/design");
     expect(response?.status()).toBe(404);
     await expect(page.getByText(NOT_FOUND_TEXT)).toBeVisible();
+    await expect(page.getByText(NOT_FOUND_TEXT)).toHaveCSS("font-family", /^Geist,/);
   });
 
   test("an invalid or unknown order id returns 404", async ({ page }) => {
@@ -101,5 +102,6 @@ test.describe("routes (production build)", () => {
   test("routes that are not built yet have no page", async ({ page }) => {
     const response = await page.goto("/shipping");
     expect(response?.status()).toBe(404);
+    await expect(page.getByText(NOT_FOUND_TEXT)).toHaveCSS("font-family", /^Geist,/);
   });
 });

@@ -200,7 +200,7 @@ export default function DesignPage() {
         </div>
       </GuideSection>
 
-      <GuideSection title="Type scale (Inter, tabular numbers)" example>
+      <GuideSection title="Type scale (Geist, tabular numbers)" example>
         <div className="space-y-2 rounded-xl border bg-card shadow-xs p-gutter">
           {TYPE_SCALE.map((step) => (
             <p key={step.name} className={step.className}>

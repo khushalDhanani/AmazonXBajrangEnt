@@ -520,6 +520,36 @@ describe("finance summary, breakdown grouping, and SKU costs", () => {
     expect(noFinanceAsin.skus[0]?.reason).toBe("sku_mismatch");
   });
 
+  it("accepts an ASIN-only fee line for an ordered ASIN, and flags one for another ASIN", () => {
+    const asinOnlyFee = (asin: string) => {
+      const root = line("fee", "items/0/AmazonFees", -5000n, { asin });
+      const postage = line("fee", "items/0/AmazonFees/MFNPostageFee", -5000n, { asin }, root.id);
+      return tx("fee", "ServiceFee", "RELEASED", -5000n, [
+        root,
+        postage,
+        line("fee", "items/0/AmazonFees/MFNPostageFee/Base", -5000n, { asin }, postage.id),
+        line("fee", "items/0/AmazonFees/MFNPostageFee/Tax", 0n, { asin }, postage.id),
+      ]);
+    };
+
+    const own = profitFor([sale(), asinOnlyFee(A.asin)]);
+    expect(own.productChecks.every((c) => c.issue === null)).toBe(true);
+    expect(own.reason).toBeNull();
+    // Same money as the SKU-less fee: per-SKU profit excludes it, the order total includes it.
+    const reference = profitFor([sale(), fee()]);
+    expect(own.unattributedNetMinor).toBe(-5000n);
+    expect(own.totalProfitMinor).toBe(reference.totalProfitMinor);
+
+    const other = profitFor([sale(), asinOnlyFee("B0OTHER0001")]);
+    expect(other.productChecks.at(-1)).toMatchObject({
+      financeSku: null,
+      financeAsin: "B0OTHER0001",
+      issue: "Not in Orders API items",
+    });
+    expect(other.reason).toBe("sku_mismatch");
+    expect(other.totalProfitMinor).toBeNull();
+  });
+
   it("needs the seller's mark on returned orders and keeps sale and refund separate", () => {
     const refund = tx("refund", "Refund", "RELEASED", -60000n, charge("refund", 0, -60000n, A));
     const unmarked = profitFor([sale(), refund]);

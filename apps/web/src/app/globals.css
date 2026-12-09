@@ -11,12 +11,13 @@
 /*
  * Design tokens. Colour values live ONLY in this file; components use the Tailwind
  * utilities generated from @theme below (bg-background, text-status-success-fg, ...).
- * Palette: slate neutrals with a slate-900 primary, indigo reserved for focus rings,
- * emerald / amber / rose / sky status tones, and chart series colours.
+ * Palette: slate neutrals, an indigo primary (indigo-600 light, indigo-400 dark) and indigo
+ * focus rings, emerald / amber / rose / sky status tones, and chart series colours.
  */
 @theme inline {
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
   --font-heading: var(--font-sans);
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -121,7 +122,7 @@
   --card-foreground: oklch(0.208 0.042 265.755);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.208 0.042 265.755);
-  --primary: oklch(0.208 0.042 265.755); /* slate-900 */
+  --primary: oklch(0.511 0.262 276.966); /* indigo-600 */
   --primary-foreground: oklch(0.984 0.003 247.858); /* slate-50 */
   --secondary: oklch(0.968 0.007 247.896); /* slate-100 */
   --secondary-foreground: oklch(0.208 0.042 265.755);
@@ -172,8 +173,8 @@
   --card-foreground: oklch(0.984 0.003 247.858);
   --popover: oklch(0.208 0.042 265.755);
   --popover-foreground: oklch(0.984 0.003 247.858);
-  --primary: oklch(0.984 0.003 247.858); /* slate-50 */
-  --primary-foreground: oklch(0.208 0.042 265.755); /* slate-900 */
+  --primary: oklch(0.673 0.182 276.935); /* indigo-400 */
+  --primary-foreground: oklch(0.129 0.042 264.695); /* slate-950 */
   --secondary: oklch(0.279 0.041 260.031); /* slate-800 */
   --secondary-foreground: oklch(0.984 0.003 247.858);
   --muted: oklch(0.279 0.041 260.031); /* slate-800 */
@@ -223,8 +224,7 @@
   }
   body {
     @apply bg-background text-foreground antialiased;
-    /* Inter character variants used by the reference; tabular figures for all numbers. */
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    /* Tabular figures, so amounts and IDs line up in columns. */
     font-variant-numeric: tabular-nums;
   }
 }

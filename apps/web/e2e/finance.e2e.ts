@@ -211,6 +211,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     );
     const toast = page.getByText(/^Saved from 1 Nov 2026/);
     await expect(toast).toContainText("COGS ₹40.00");
+    await expect(toast).toHaveCSS("font-family", /^Geist,/);
     await expect(toast).toContainText("Today's cost is unchanged: COGS ₹100.00");
     // The form goes back to today's cost with the date cleared.
     await expect(items.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");
