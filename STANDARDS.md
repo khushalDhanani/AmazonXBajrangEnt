@@ -42,6 +42,7 @@
 - Do not delete production data.
 - Do not run migrations on production without approval.
 - Do not change seller account settings or live Amazon operations without approval.
+- Never create report, audit, plan, or general documentation `.md` files in the repository root or arbitrary directories; place all such files under `docs/` (only `README.md`, `AGENTS.md`, `STANDARDS.md`, and package/module `README.md`/`AGENTS.md` files may live outside `docs/` when explicitly required).
 
 ## Zero-assumption and zero-dead-code rules
 

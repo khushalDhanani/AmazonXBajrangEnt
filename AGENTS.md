@@ -131,6 +131,7 @@ Follow this workflow for every code task:
 - If a field is missing from a shared type, ask before adding it.
 - Never read, edit or print `.env`.
 - New environment variables go into `.env.example` as placeholders only.
+- All audit, report, plan, and general documentation `.md` files must be placed under `docs/`; never create new `.md` files in the repository root or arbitrary directories (only `README.md`, `AGENTS.md`, `STANDARDS.md`, and package/module `README.md`/`AGENTS.md` files live outside `docs/` when explicitly required).
 - Never make real Amazon API calls unless explicitly authorized under the Amazon API mode rules.
 - `SPAPI_MODE` defaults to `mock`.
 - Never put credentials, tokens or buyer personal data (names, addresses, phones, emails) in code, tests, test fixtures, logs or commits.
