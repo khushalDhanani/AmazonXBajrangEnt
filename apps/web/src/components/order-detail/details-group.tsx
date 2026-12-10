@@ -115,7 +115,7 @@ export function DetailsGroup({
       {hasBreakdown ? (
         <section
           aria-label="Detailed financial breakdown"
-          className="rounded-xl border bg-card p-4 space-y-4"
+          className="rounded-xl border bg-card p-4 shadow-xs space-y-4"
         >
           <h2 className="text-lead font-semibold text-foreground">Detailed financial breakdown</h2>
           {order.proceedsLines.length > 0 ? <ProceedsTable order={order} /> : null}
@@ -124,14 +124,17 @@ export function DetailsGroup({
       ) : null}
 
       {finance.transactions.length > 0 ? (
-        <section aria-label="Finance ledger" className="rounded-xl border bg-card p-4 space-y-3">
+        <section
+          aria-label="Finance ledger"
+          className="rounded-xl border bg-card p-4 shadow-xs space-y-3"
+        >
           <h2 className="text-lead font-semibold text-foreground">Finance ledger</h2>
           <FinanceLedger finance={finance} />
         </section>
       ) : null}
 
       <section aria-label="Technical Details">
-        <details className="group rounded-xl border bg-card p-4">
+        <details className="group rounded-xl border bg-card p-4 shadow-xs">
           <summary className="cursor-pointer rounded-sm text-lead font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
             <h2 className="inline">Technical Details</h2>
           </summary>

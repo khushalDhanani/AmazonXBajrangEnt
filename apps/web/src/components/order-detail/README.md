@@ -6,8 +6,8 @@ Components and view-model builders for the `/orders/[orderId]` page: header, shi
 
 ## Interface
 
-- Components: `OrderHeader`, `ShipmentSection`, `DetailsGroup`, `ItemsCostsTable`, `ItemCostForm` (`ItemCostFormValues`), `ItemReturnMark`, `ReturnTreatment`, `FinanceLedger`, `ProfitCard`, `RawPayloadToggle`, `Section`, `formatStoredDateTime`.
-- Builders: `ledger.ts:buildLedgerView` (`LedgerNode`, `LedgerGroup`, `LedgerView`), `waterfall.ts:buildProfitWaterfall` (`WaterfallRow`, `ProfitWaterfall`), `item-rows.ts:buildItemCostRows` (`ItemReturnRow`, `ItemCostRow`).
+- Components: `OrderHeader`, `OrderKpiStrip`, `InfoTooltip`, `CopyTextButton`, `ShipmentSection`, `DetailsGroup`, `ItemsCostsTable`, `ItemCostForm` (`ItemCostFormValues`), `ItemReturnMark`, `ReturnTreatment`, `FinanceLedger`, `ProfitCard`, `RawPayloadToggle`, `Section`, `formatStoredDateTime`.
+- Builders: `ledger.ts:buildLedgerView` (`LedgerNode`, `LedgerGroup`, `LedgerView`), `waterfall.ts:buildProfitWaterfall` (`WaterfallRow`, `ProfitWaterfall`), `item-rows.ts:buildItemCostRows` (`ItemReturnRow`, `ItemCostRow`), `shipment-timeline.ts:buildShipmentTimeline` (`ShipmentTimelineStep`), `shipment-timeline.ts:getShipmentException` (`ShipmentException`).
 
 ## Invariants
 

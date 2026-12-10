@@ -116,8 +116,17 @@ async function FinanceSections({ order }: { order: LoadedOrder }) {
 function FinanceSkeleton() {
   return (
     <div role="status" aria-label="Loading profit and costs…" className="space-y-gutter">
-      <Skeleton className="h-48 w-full" />
-      <Skeleton className="h-32 w-full" />
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <Skeleton className="h-28 w-full rounded-xl" />
+        <Skeleton className="h-28 w-full rounded-xl" />
+      </div>
+      <div className="grid gap-gutter lg:grid-cols-12">
+        <Skeleton className="h-64 w-full rounded-xl lg:col-span-7" />
+        <Skeleton className="h-64 w-full rounded-xl lg:col-span-5" />
+      </div>
+      <Skeleton className="h-44 w-full rounded-xl" />
     </div>
   );
 }

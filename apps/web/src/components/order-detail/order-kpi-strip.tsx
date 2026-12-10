@@ -216,7 +216,7 @@ export function OrderKpiStrip({ finance }: { finance: OrderFinanceDetail }) {
                 </Badge>
               ) : null}
             </div>
-            <div className={`text-2xl font-semibold tabular-nums tracking-tight ${card.tone}`}>
+            <div className={`text-heading font-semibold tabular-nums tracking-tight ${card.tone}`}>
               {card.value}
             </div>
             <div className="text-caption text-muted-foreground">{card.note}</div>

@@ -41,11 +41,11 @@ export function OrderHeader({
   const programs = order.programs ?? [];
 
   return (
-    <header className="rounded-xl border bg-card p-4 sm:p-5 space-y-4">
+    <header className="rounded-xl border bg-card p-4 shadow-xs sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
+        <div className="min-w-0 space-y-1">
           <div className="text-caption font-medium text-muted-foreground">Order ID</div>
-          <h1 className="font-mono text-title font-semibold tracking-tight text-foreground">
+          <h1 className="font-mono text-heading font-semibold tracking-tight text-foreground break-all">
             {order.amazonOrderId}
           </h1>
         </div>
