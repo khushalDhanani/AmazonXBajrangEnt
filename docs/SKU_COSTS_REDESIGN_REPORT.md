@@ -2,7 +2,7 @@
 
 **Target URL:** `http://127.0.0.1:3001/sku-costs`  
 **Date:** 2026-12-10  
-**Scope:** Implementation and verification across Phases 2–6 and Phase 8 QA/Regression testing.
+**Scope:** Implementation and verification across Phases 2–8 (including visual refinements and QA/regression testing).
 
 ---
 
@@ -61,6 +61,10 @@
 5. **Cost History & Profitability Integration (Phase 6):**
    - Per-SKU history view displaying SKU, COGS, packing, GST %, GST mode, effective-from date, saved timestamp, applicability window, and an Order Date Lookup (`resolveCostVersionForDay`).
    - Direct `View cost history` link from `/orders/[orderId]` item cards.
+6. **Visual Refinement & Responsive Prioritization (Phase 7):**
+   - Right-aligned currency and percentage headers/cells (`COGS / unit`, `Packing / unit`, `GST %`) with `tabular-nums`.
+   - Semantic status badge colors (`success` for `Complete`/`Saved`, `warning` for `Missing packing`/`Missing GST configuration`/`Unsaved`, `danger` for `Missing COGS`/`Invalid configuration`, `neutral` for `Incomplete`), always paired with text labels.
+   - Responsive mobile layout prioritizing Product identity, Configuration status, and Edit Costs across `1920px`, `1440px`, `1366px`, `768px`, and `390px` with zero horizontal overflow.
 
 ---
 
@@ -84,7 +88,7 @@
   - `@amazonxbaj/db`: **19 test files passed** (`4 passed | 113 skipped`, where DB tests skip when `DATABASE_URL` is unset).
   - `@amazonxbaj/spapi` & `@amazonxbaj/worker`: passed.
 - `pnpm build`: **passed** (`next build` + `worker tsc` + package typechecks).
-- Playwright E2E (`pnpm --filter @amazonxbaj/web exec playwright test e2e/finance.e2e.ts e2e/navigation.e2e.ts e2e/routes.e2e.ts e2e/data-quality.e2e.ts e2e/order-detail.e2e.ts`): **37 passed (24.5s)** against disposable seeded PostgreSQL databases, verifying `/sku-costs` listing, search, filter, drawer editing, validation, bulk edit confirmation, dated bulk edit, atomic CSV import, `/orders`, `/orders/[orderId]`, `/finance`, `/data-quality`, and `/navigation`.
+- Playwright E2E (`pnpm --filter @amazonxbaj/web exec playwright test e2e/finance.e2e.ts e2e/navigation.e2e.ts e2e/routes.e2e.ts e2e/data-quality.e2e.ts e2e/order-detail.e2e.ts`): **38 passed (23.3s)** against disposable seeded PostgreSQL databases, verifying `/sku-costs` listing, search, filter, drawer editing, validation, bulk edit confirmation, dated bulk edit, atomic CSV import, 5-viewport responsive layout (`1920px`, `1440px`, `1366px`, `768px`, `390px`), `/orders`, `/orders/[orderId]`, `/finance`, `/data-quality`, and `/navigation`.
 - Note on full `pnpm e2e` run: In an earlier full-suite run (`90 passed, 8 failed`), 5 pre-existing failures occurred in unrelated specs (`e2e/finance-summary.e2e.ts`, `e2e/returns.e2e.ts`, `e2e/database-error.e2e.ts:59`, `e2e/empty.e2e.ts:65`) that were not modified in this task.
 - Docker (`docker compose ps` & HTTP check): `amazonxbaj-web-1` is `Up (healthy)` on port `3001`; unauthenticated `GET http://127.0.0.1:3001/sku-costs` returned HTTP `307` (redirect to `/login`).
 
