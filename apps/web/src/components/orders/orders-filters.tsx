@@ -317,8 +317,8 @@ export function OrdersFilters({
         {/* Row 2: Logical filter groups (Date | Order & Fulfillment) */}
         <div className="flex flex-wrap items-end gap-x-5 gap-y-3 border-t pt-3">
           {/* Date group */}
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="grid gap-1">
+          <div className="flex w-full flex-wrap items-end gap-2 lg:w-auto">
+            <div className="grid w-full gap-1 sm:w-auto">
               <span className="text-caption font-medium text-muted-foreground">Date range</span>
               <div className="flex flex-wrap items-center gap-1">
                 {datePresetItems.map((preset) => {
@@ -340,7 +340,7 @@ export function OrdersFilters({
               </div>
             </div>
 
-            <div className="grid gap-1">
+            <div className="grid w-full gap-1 sm:w-auto">
               <label
                 htmlFor="orders-from"
                 className="text-caption font-medium text-muted-foreground"
@@ -353,11 +353,11 @@ export function OrdersFilters({
                 type="date"
                 value={fromValue}
                 onChange={(e) => setFromValue(e.target.value)}
-                className="h-touch md:h-8"
+                className="h-touch w-full sm:w-auto md:h-8"
               />
             </div>
 
-            <div className="grid gap-1">
+            <div className="grid w-full gap-1 sm:w-auto">
               <label htmlFor="orders-to" className="text-caption font-medium text-muted-foreground">
                 Purchased to
               </label>
@@ -367,13 +367,13 @@ export function OrdersFilters({
                 type="date"
                 value={toValue}
                 onChange={(e) => setToValue(e.target.value)}
-                className="h-touch md:h-8"
+                className="h-touch w-full sm:w-auto md:h-8"
               />
             </div>
           </div>
 
           {/* Order & Fulfillment group */}
-          <div className="flex flex-wrap items-end gap-2.5">
+          <div className="grid w-full grid-cols-1 gap-2.5 sm:flex sm:w-auto sm:flex-wrap sm:items-end">
             <FilterSelect
               id="orders-status"
               name="status"

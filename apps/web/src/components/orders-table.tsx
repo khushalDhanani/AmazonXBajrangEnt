@@ -599,7 +599,7 @@ export function OrdersTable({
           ) : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" className="h-touch md:h-8">
+              <Button variant="outline" className="hidden h-8 md:inline-flex">
                 <Columns3 aria-hidden="true" />
                 Columns
               </Button>
@@ -621,90 +621,203 @@ export function OrdersTable({
         </div>
       </div>
 
-      <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead className="sticky top-0 left-0 z-20 w-10 bg-card pr-1">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                ref={(el) => {
-                  if (el) el.indeterminate = someSelected;
-                }}
-                onChange={toggleAll}
-                aria-label="Select all orders on this page"
-                className="size-4 rounded border-input accent-primary"
-              />
-            </TableHead>
-            <TableHead
-              aria-sort={sorts.orderId?.direction}
-              className="sticky top-0 left-10 z-20 bg-card shadow-[1px_0_0_0_var(--border)]"
+      {/* Mobile responsive order cards (< 768px) */}
+      <div className="space-y-2.5 md:hidden">
+        {rows.map((row) => {
+          const detailHref =
+            returnTo && returnTo !== "/orders"
+              ? `/orders/${row.id}?returnTo=${encodeURIComponent(returnTo)}`
+              : `/orders/${row.id}`;
+          const isSelected = activeSelectedIds.includes(row.id);
+          const trackedPackages = row.packagesPreview.filter(
+            (pkg): pkg is OrderListPackagePreview & { trackingNumber: string } =>
+              Boolean(pkg.trackingNumber),
+          );
+          return (
+            <article
+              key={row.id}
+              aria-label={`Order ${row.orderId}`}
+              data-selected={isSelected ? "true" : "false"}
+              className={cn(
+                "space-y-3 rounded-xl border bg-card p-3.5 shadow-xs transition-colors",
+                isSelected && "border-primary/40 bg-primary/5",
+              )}
             >
-              <SortHeader label="Order ID" sort={sorts.orderId} />
-            </TableHead>
-            {columns.map((column) => (
-              <TableHead
-                key={column.key}
-                aria-sort={sorts[column.key]?.direction}
-                className={cn(
-                  "sticky top-0 z-10 bg-card",
-                  "numeric" in column && column.numeric && "text-right",
-                )}
-              >
-                <SortHeader label={column.label} sort={sorts[column.key]} />
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((row) => {
-            const detailHref =
-              returnTo && returnTo !== "/orders"
-                ? `/orders/${row.id}?returnTo=${encodeURIComponent(returnTo)}`
-                : `/orders/${row.id}`;
-            const isSelected = activeSelectedIds.includes(row.id);
-            return (
-              <TableRow
-                key={row.id}
-                data-selected={isSelected ? "true" : "false"}
-                className={cn(isSelected && "bg-primary/5 hover:bg-primary/10")}
-              >
-                <TableCell className="sticky left-0 z-10 w-10 bg-card pr-1">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <input
                     type="checkbox"
                     checked={isSelected}
                     onChange={() => toggleRow(row.id)}
                     aria-label={`Select order ${row.orderId}`}
-                    className="size-4 rounded border-input accent-primary"
+                    className="size-4 shrink-0 rounded border-input accent-primary"
                   />
-                </TableCell>
-                <TableCell className="sticky left-10 z-10 bg-card font-mono text-caption font-semibold shadow-[1px_0_0_0_var(--border)]">
-                  <div className="flex items-center gap-1 whitespace-nowrap">
-                    <Link
-                      href={detailHref}
-                      className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      {row.orderId}
-                    </Link>
-                    <CompactCopyIconButton value={row.orderId} label={`order ID ${row.orderId}`} />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1">
+                      <Link
+                        href={detailHref}
+                        className="truncate font-mono text-caption font-semibold text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        {row.orderId}
+                      </Link>
+                      <CompactCopyIconButton
+                        value={row.orderId}
+                        label={`order ID ${row.orderId}`}
+                      />
+                    </div>
+                    <p className="text-caption text-muted-foreground">{row.purchaseDate}</p>
                   </div>
-                </TableCell>
-                {columns.map((column) => (
-                  <TableCell
-                    key={column.key}
-                    className={cn(
-                      "numeric" in column && column.numeric && "text-right",
-                      "align-top",
-                    )}
-                  >
-                    {cellContent(row, column.key, detailHref)}
+                </div>
+                <span className="shrink-0 text-body font-semibold tabular-nums">{row.total}</span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {row.status ? <StatusBadge kind="order" status={row.status} /> : null}
+                <Badge variant={row.shipmentIndicator.tone} className="font-normal">
+                  {row.shipmentIndicator.label}
+                </Badge>
+                <span className="text-caption text-muted-foreground">{row.channel}</span>
+              </div>
+
+              {row.attentionInfo ? (
+                <div
+                  className={cn(
+                    "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-caption",
+                    row.attentionInfo.tone === "danger"
+                      ? "border-status-danger-border bg-status-danger-bg text-status-danger-fg"
+                      : "border-status-warning-border bg-status-warning-bg text-status-warning-fg",
+                  )}
+                >
+                  <AlertTriangle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-medium">{row.attentionInfo.reason}</div>
+                    {row.attentionInfo.deadlineLabel ? (
+                      <div>{row.attentionInfo.deadlineLabel}</div>
+                    ) : null}
+                    {row.attentionInfo.recommendedAction ? (
+                      <div>Next: {row.attentionInfo.recommendedAction}</div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <ItemsCell row={row} />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-caption">
+                <div className="min-w-0">
+                  {trackedPackages.length === 0 ? (
+                    <span className="text-muted-foreground">No tracking</span>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <CopyTextButton
+                        value={trackedPackages[0]!.trackingNumber}
+                        label={`tracking ${trackedPackages[0]!.trackingNumber}`}
+                      />
+                      {trackedPackages.length > 1 ? (
+                        <span className="text-muted-foreground">
+                          +{trackedPackages.length - 1} more
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+                <RowActionsCell row={row} detailHref={detailHref} />
+              </div>
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Desktop & tablet table (>= 768px) */}
+      <div className="hidden md:block">
+        <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="sticky top-0 left-0 z-20 w-10 bg-card pr-1">
+                <input
+                  type="checkbox"
+                  checked={allSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someSelected;
+                  }}
+                  onChange={toggleAll}
+                  aria-label="Select all orders on this page"
+                  className="size-4 rounded border-input accent-primary"
+                />
+              </TableHead>
+              <TableHead
+                aria-sort={sorts.orderId?.direction}
+                className="sticky top-0 left-10 z-20 bg-card shadow-[1px_0_0_0_var(--border)]"
+              >
+                <SortHeader label="Order ID" sort={sorts.orderId} />
+              </TableHead>
+              {columns.map((column) => (
+                <TableHead
+                  key={column.key}
+                  aria-sort={sorts[column.key]?.direction}
+                  className={cn(
+                    "sticky top-0 z-10 bg-card",
+                    "numeric" in column && column.numeric && "text-right",
+                  )}
+                >
+                  <SortHeader label={column.label} sort={sorts[column.key]} />
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((row) => {
+              const detailHref =
+                returnTo && returnTo !== "/orders"
+                  ? `/orders/${row.id}?returnTo=${encodeURIComponent(returnTo)}`
+                  : `/orders/${row.id}`;
+              const isSelected = activeSelectedIds.includes(row.id);
+              return (
+                <TableRow
+                  key={row.id}
+                  data-selected={isSelected ? "true" : "false"}
+                  className={cn(isSelected && "bg-primary/5 hover:bg-primary/10")}
+                >
+                  <TableCell className="sticky left-0 z-10 w-10 bg-card pr-1">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleRow(row.id)}
+                      aria-label={`Select order ${row.orderId}`}
+                      className="size-4 rounded border-input accent-primary"
+                    />
                   </TableCell>
-                ))}
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
+                  <TableCell className="sticky left-10 z-10 bg-card font-mono text-caption font-semibold shadow-[1px_0_0_0_var(--border)]">
+                    <div className="flex items-center gap-1 whitespace-nowrap">
+                      <Link
+                        href={detailHref}
+                        className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        {row.orderId}
+                      </Link>
+                      <CompactCopyIconButton
+                        value={row.orderId}
+                        label={`order ID ${row.orderId}`}
+                      />
+                    </div>
+                  </TableCell>
+                  {columns.map((column) => (
+                    <TableCell
+                      key={column.key}
+                      className={cn(
+                        "numeric" in column && column.numeric && "text-right",
+                        "align-top",
+                      )}
+                    >
+                      {cellContent(row, column.key, detailHref)}
+                    </TableCell>
+                  ))}
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
       <Dialog open={exportDialogOpen} onOpenChange={setExportDialogOpen}>
         <DialogContent>
           <DialogHeader>

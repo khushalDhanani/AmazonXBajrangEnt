@@ -93,7 +93,10 @@ export function OrdersSummaryCards({
             href={card.href}
             aria-current={card.active ? "page" : undefined}
             data-active={card.active ? "true" : "false"}
-            className="group/summary block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className={cn(
+              "group/summary block rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              card.key === "needs_attention" && "col-span-2 sm:col-span-1",
+            )}
           >
             <Card
               size="sm"
