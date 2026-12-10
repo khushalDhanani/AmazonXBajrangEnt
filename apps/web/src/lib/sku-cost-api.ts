@@ -1,3 +1,5 @@
+import { parseIstDay } from "@amazonxbaj/shared";
+
 export type GstModeInput = "inclusive" | "exclusive";
 
 /** Shown when fetch rejects (offline, server down) so the form never stays on "Saving…". */
@@ -78,4 +80,36 @@ export async function fetchSkuCostHistory(
     return { ok: false, error: data?.error ?? `Request failed (${response.status})` };
   }
   return { ok: true, versions: data?.versions ?? [] };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Mirrors packages/db `costVersionsAt` for a YYYY-MM-DD (Asia/Kolkata) order purchase date:
+ * picks the latest version effective on or before the end of that IST day, or the earliest
+ * version if the order was purchased before the first saved version.
+ */
+export function resolveCostVersionForDay(
+  versions: readonly SkuCostVersionItem[],
+  istDay: string,
+): SkuCostVersionItem | null {
+  if (versions.length === 0) return null;
+  let dayEndMs: number;
+  try {
+    dayEndMs = parseIstDay(istDay.trim()).getTime() + DAY_MS - 1;
+  } catch {
+    return null;
+  }
+  const chronological = [...versions].sort(
+    (a, b) =>
+      Date.parse(a.effectiveFrom) - Date.parse(b.effectiveFrom) ||
+      Date.parse(a.createdAt) - Date.parse(b.createdAt),
+  );
+  let chosen = chronological[0] ?? null;
+  for (const version of chronological) {
+    if (Date.parse(version.effectiveFrom) <= dayEndMs) {
+      chosen = version;
+    }
+  }
+  return chosen;
 }

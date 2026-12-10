@@ -20,6 +20,7 @@ import { formatGstRateInput, parseGstRateInput, parseInrInput } from "@/lib/inr-
 import {
   fetchSkuCostHistory,
   postSkuCost,
+  resolveCostVersionForDay,
   type GstModeInput,
   type SkuCostVersionItem,
 } from "@/lib/sku-cost-api";
@@ -82,6 +83,7 @@ function SkuCostEditForm({ row, onClose }: { row: SkuCostRowView; onClose: () =>
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [versions, setVersions] = useState<SkuCostVersionItem[]>([]);
+  const [lookupDate, setLookupDate] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -317,10 +319,29 @@ function SkuCostEditForm({ row, onClose }: { row: SkuCostRowView; onClose: () =>
 
         <Separator />
 
-        <section aria-label="Cost history" className="space-y-2.5">
-          <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-            Cost history
-          </h3>
+        <section aria-label="Cost history" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                Cost history
+              </h3>
+              <p className="font-mono text-caption text-muted-foreground">SKU: {row.sku}</p>
+            </div>
+            {versions.length > 0 ? (
+              <div className="flex items-center gap-2">
+                <label htmlFor="history-order-date" className="text-caption text-muted-foreground">
+                  Order date lookup
+                </label>
+                <Input
+                  id="history-order-date"
+                  type="date"
+                  value={lookupDate}
+                  onChange={(e) => setLookupDate(e.target.value)}
+                  className="h-8 w-36"
+                />
+              </div>
+            ) : null}
+          </div>
           {historyLoading ? (
             <p className="text-caption text-muted-foreground">Loading cost history…</p>
           ) : historyError ? (
@@ -330,34 +351,87 @@ function SkuCostEditForm({ row, onClose }: { row: SkuCostRowView; onClose: () =>
           ) : versions.length === 0 ? (
             <p className="text-caption text-muted-foreground">No cost history saved yet.</p>
           ) : (
-            <ul className="space-y-2">
-              {versions.map((version, index) => {
-                const previous = versions[index + 1];
-                return (
-                  <li
-                    key={version.id}
-                    className="space-y-1 rounded-lg border bg-card p-2.5 text-caption"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold">
-                        Effective: {formatDateTime(version.effectiveFrom)}
-                      </span>
-                      <span className="text-muted-foreground">
-                        Updated {formatDateTime(version.createdAt)}
-                      </span>
-                    </div>
-                    {previous ? (
-                      <p className="text-muted-foreground">
-                        Previous: {formatCostSummary(previous)}
-                      </p>
-                    ) : (
-                      <p className="text-muted-foreground">Previous: Initial cost record</p>
-                    )}
-                    <p className="font-medium text-foreground">New: {formatCostSummary(version)}</p>
-                  </li>
-                );
-              })}
-            </ul>
+            (() => {
+              const matchedVersion = lookupDate
+                ? resolveCostVersionForDay(versions, lookupDate)
+                : null;
+              return (
+                <ul className="space-y-2">
+                  {versions.map((version, index) => {
+                    const previous = versions[index + 1];
+                    const nextNewer = index > 0 ? versions[index - 1] : null;
+                    const isMatched = matchedVersion?.id === version.id;
+                    return (
+                      <li
+                        key={version.id}
+                        className={`space-y-2 rounded-lg border p-3 text-caption ${
+                          isMatched ? "border-primary bg-primary/5" : "bg-card"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold">
+                              Effective from: {formatDateTime(version.effectiveFrom)}
+                            </span>
+                            {isMatched ? (
+                              <Badge variant="info">Applies on {lookupDate}</Badge>
+                            ) : null}
+                          </div>
+                          <span className="text-muted-foreground">
+                            Saved {formatDateTime(version.createdAt)}
+                          </span>
+                        </div>
+                        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
+                          <div>
+                            <dt className="text-muted-foreground">COGS</dt>
+                            <dd className="font-mono font-medium">
+                              {version.cogsMinor === null
+                                ? "Not set"
+                                : formatINR(version.cogsMinor)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">Packing</dt>
+                            <dd className="font-mono font-medium">
+                              {version.packagingMinor === null
+                                ? "Not set"
+                                : formatINR(version.packagingMinor)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">GST %</dt>
+                            <dd className="font-mono font-medium">
+                              {version.gstRateBp === null
+                                ? "Not set"
+                                : `${formatGstRateInput(version.gstRateBp)}%`}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt className="text-muted-foreground">GST mode</dt>
+                            <dd className="font-medium capitalize">
+                              {version.gstMode ?? "Not set"}
+                            </dd>
+                          </div>
+                        </dl>
+                        <p className="text-muted-foreground">
+                          {nextNewer
+                            ? `Applied to orders purchased before ${formatDateTime(nextNewer.effectiveFrom)}.`
+                            : "Currently active for orders purchased from this date onward."}
+                          {!previous
+                            ? " (First saved version; also applies to earlier orders.)"
+                            : ""}
+                        </p>
+                        {previous ? (
+                          <p className="text-muted-foreground">
+                            Previous: {formatCostSummary(previous)}
+                          </p>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              );
+            })()
           )}
         </section>
       </div>

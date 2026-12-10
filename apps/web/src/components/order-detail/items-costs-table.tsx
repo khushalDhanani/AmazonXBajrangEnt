@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatText } from "@/lib/format";
@@ -138,7 +139,7 @@ export function ItemsCostsTable({
               </dl>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
                   {row.editsCosts && row.orderSku !== null ? (
                     <Button
                       type="button"
@@ -153,6 +154,14 @@ export function ItemsCostsTable({
                     </Button>
                   ) : row.orderSku !== null ? (
                     <span className="text-caption text-muted-foreground">Same SKU as above</span>
+                  ) : null}
+                  {row.orderSku !== null ? (
+                    <Link
+                      href={`/sku-costs?q=${encodeURIComponent(row.orderSku)}`}
+                      className="text-caption font-medium text-primary hover:underline"
+                    >
+                      View cost history
+                    </Link>
                   ) : null}
                 </div>
               </div>
