@@ -79,11 +79,13 @@ export function ItemCostForm({
   sku,
   sellerAccountId,
   saved,
+  onCancel,
 }: {
   id: string;
   sku: string;
   sellerAccountId: string;
   saved: ItemCostFormValues;
+  onCancel?: () => void;
 }) {
   const router = useRouter();
   const [draft, setDraft] = useState<Draft>({
@@ -223,9 +225,22 @@ export function ItemCostForm({
           {draft.error}
         </p>
       ) : null}
-      <Button type="button" className="h-touch md:h-8" disabled={draft.saving} onClick={save}>
-        {draft.saving ? "Saving…" : `Save costs for ${sku}`}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <Button type="button" className="h-touch md:h-8" disabled={draft.saving} onClick={save}>
+          {draft.saving ? "Saving…" : `Save costs for ${sku}`}
+        </Button>
+        {onCancel ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-touch md:h-8"
+            disabled={draft.saving}
+            onClick={onCancel}
+          >
+            Cancel
+          </Button>
+        ) : null}
+      </div>
     </div>
   );
 }
