@@ -178,7 +178,8 @@ Follow this workflow for every code task:
 
 # Local Services
 
-- `docker compose up -d` starts Postgres and Redis.
+- `docker compose up -d` starts Postgres and Redis (and the containerized `web` / `worker` services when configured).
+- **Docker rebuild rule (mandatory):** Whenever Docker Compose containers (`web`, `worker`, `migrate`) are running and application, package, schema, or build code changes are made, rebuild and restart the affected service(s) (`docker compose up -d --build web`, `docker compose up -d --build worker`, or `docker compose up -d --build`) after verification so the running containers always reflect the latest workspace code.
 - Postgres is on host port 5433, not 5432.
 - Redis is on port 6379.
 - `DATABASE_URL` must use port 5433.
@@ -234,6 +235,7 @@ For changes to `packages/shared` or code used by multiple apps:
 ## Additional requirements
 
 - New behaviour must have appropriate tests.
+- Rebuild and restart any running Docker application containers (`docker compose up -d --build web` / `worker`) whenever their code changes, and verify the updated container is healthy.
 - Tests must be meaningful and must not merely assert that code exists.
 - Never fabricate test output.
 - Never claim tests passed unless they were actually executed and their output verified.
@@ -614,6 +616,7 @@ Before declaring any task complete, verify:
 - [ ] Build was run where required.
 - [ ] Actual command results were verified.
 - [ ] Diff was reviewed.
+- [ ] Running Docker containers (`web`, `worker`, etc.) were rebuilt and restarted (`docker compose up -d --build <service>`) when their code changed, and verified healthy.
 - [ ] Failures and unresolved issues were reported honestly.
 - [ ] Every request and reference item is on the checklist and marked done (`file:line`), deviated (approved) or not done (reason).
 - [ ] Every checklist item was verified against the files in this task, not from memory.

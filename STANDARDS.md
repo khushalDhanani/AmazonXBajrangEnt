@@ -32,8 +32,9 @@
 2. I approve specifications before implementation.
 3. Ponytail guides safe implementation.
 4. Run relevant tests after implementation.
-5. Review the final diff.
-6. Report changed files, tests, risks and remaining issues.
+5. Rebuild and restart any running Docker application containers (`docker compose up -d --build <service>`) whenever code affecting them changes, and verify they are healthy.
+6. Review the final diff.
+7. Report changed files, tests, risks and remaining issues.
 
 ## Restrictions
 
