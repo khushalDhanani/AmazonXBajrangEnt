@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseSkuCostCsv } from "../lib/sku-cost-csv";
+import {
+  buildSkuCostCsvExport,
+  buildSkuCostCsvTemplate,
+  parseSkuCostCsv,
+} from "../lib/sku-cost-csv";
 
 describe("parseSkuCostCsv", () => {
   it("parses quoted cells, CRLF and a BOM; blank cells are left out (unchanged)", () => {
@@ -72,5 +76,52 @@ describe("parseSkuCostCsv", () => {
       errors: ["Unknown column(s): price", "Missing required column: sku"],
     });
     expect(parseSkuCostCsv("sku,cogs")).toEqual({ ok: false, errors: ["No data rows"] });
+  });
+});
+
+describe("CSV template and export", () => {
+  it("builds a valid blank CSV template", () => {
+    expect(buildSkuCostCsvTemplate()).toBe(
+      "sku,cogs,packing,gst_percent,gst_mode,effective_from\n",
+    );
+  });
+
+  it("exports saved values in re-importable CSV format and escapes commas/quotes", () => {
+    const csv = buildSkuCostCsvExport([
+      {
+        sku: "PILLOW, BLUE",
+        cogsInput: "250.50",
+        packingInput: "",
+        gstRateInput: "18.00",
+        gstMode: "exclusive",
+      },
+      {
+        sku: "SKU-ZERO",
+        cogsInput: "0.00",
+        packingInput: "0.00",
+        gstRateInput: "0.00",
+        gstMode: "inclusive",
+      },
+    ]);
+    expect(csv).toBe(
+      [
+        "sku,cogs,packing,gst_percent,gst_mode,effective_from",
+        '"PILLOW, BLUE",250.50,,18.00,exclusive,',
+        "SKU-ZERO,0.00,0.00,0.00,inclusive,",
+      ].join("\n") + "\n",
+    );
+    expect(parseSkuCostCsv(csv)).toEqual({
+      ok: true,
+      rows: [
+        { sku: "PILLOW, BLUE", cogs: "250.50", gstRate: "18.00", gstMode: "exclusive" },
+        {
+          sku: "SKU-ZERO",
+          cogs: "0.00",
+          packing: "0.00",
+          gstRate: "0.00",
+          gstMode: "inclusive",
+        },
+      ],
+    });
   });
 });

@@ -180,3 +180,34 @@ export function parseSkuCostCsv(
   });
   return errors.length > 0 ? { ok: false, errors } : { ok: true, rows };
 }
+
+function escapeCsvCell(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+/** Returns a blank CSV template with the exact columns accepted by parseSkuCostCsv. */
+export function buildSkuCostCsvTemplate(): string {
+  return `${SKU_COST_CSV_COLUMNS.join(",")}\n`;
+}
+
+export interface SkuCostExportRow {
+  sku: string;
+  cogsInput: string;
+  packingInput: string;
+  gstRateInput: string;
+  gstMode: "inclusive" | "exclusive" | null;
+}
+
+/**
+ * Exports saved SKU cost values in the exact SKU_COST_CSV_COLUMNS format so exported files can be
+ * edited and re-imported directly. Unset values stay blank (never defaulted to zero).
+ */
+export function buildSkuCostCsvExport(rows: readonly SkuCostExportRow[]): string {
+  const header = SKU_COST_CSV_COLUMNS.join(",");
+  const lines = rows.map((row) =>
+    [row.sku, row.cogsInput, row.packingInput, row.gstRateInput, row.gstMode ?? "", ""]
+      .map(escapeCsvCell)
+      .join(","),
+  );
+  return [header, ...lines].join("\n") + "\n";
+}

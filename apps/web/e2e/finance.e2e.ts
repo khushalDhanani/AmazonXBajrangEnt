@@ -385,35 +385,39 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await table.getByLabel("Select LEHENGA-PK-M").check();
     await page.getByLabel("GST %", { exact: true }).fill("12");
     await page.getByLabel("GST mode", { exact: true }).selectOption("exclusive");
+    await page.getByRole("button", { name: "Apply changes" }).click();
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
-      page.getByRole("button", { name: "Apply to 2 selected" }).click(),
+      page.getByRole("button", { name: "Confirm & Apply" }).click(),
     ]);
     await expect(palazzo).toContainText("12.00%");
     await expect(palazzo).toContainText("Exclusive");
 
     // CSV import with an unknown SKU saves nothing and lists the problem.
-    const csvInput = page.getByLabel("Import CSV");
-    await Promise.all([
-      page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
-      csvInput.setInputFiles({
-        name: "costs.csv",
-        mimeType: "text/csv",
-        buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\nNOT-AN-AMAZON-SKU,1,1\n"),
-      }),
-    ]);
-    await expect(page.getByRole("alert").filter({ hasText: "NOT-AN-AMAZON-SKU" })).toBeVisible();
+    await page.getByRole("button", { name: "Import CSV" }).click();
+    const importDialog = page.getByRole("dialog");
+    const csvInput = importDialog.getByLabel("Step 2: Upload CSV file");
+    await csvInput.setInputFiles({
+      name: "costs.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\nNOT-AN-AMAZON-SKU,1,1\n"),
+    });
+    await expect(
+      importDialog.getByRole("alert").filter({ hasText: "NOT-AN-AMAZON-SKU" }),
+    ).toBeVisible();
     await expect(palazzo).not.toContainText("₹400.00");
 
     // A valid CSV saves; GST values from the bulk edit are left unchanged.
+    await csvInput.setInputFiles({
+      name: "costs.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\n"),
+    });
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
-      csvInput.setInputFiles({
-        name: "costs.csv",
-        mimeType: "text/csv",
-        buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\n"),
-      }),
+      importDialog.getByRole("button", { name: "Confirm import (1)" }).click(),
     ]);
+    await importDialog.getByRole("button", { name: "Close" }).click();
     await page.reload();
     await expect(palazzo).toContainText("₹400.00");
     await expect(palazzo).toContainText("₹30.00");
@@ -434,11 +438,13 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // Only this test costs DUPATTA-YL-OS.
     const sku = "DUPATTA-YL-OS";
     const row = table.getByRole("row").filter({ hasText: sku });
-    const applyBulk = () =>
-      Promise.all([
+    const applyBulk = async () => {
+      await page.getByRole("button", { name: "Apply changes" }).click();
+      await Promise.all([
         page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
-        page.getByRole("button", { name: "Apply to 1 selected" }).click(),
+        page.getByRole("button", { name: "Confirm & Apply" }).click(),
       ]);
+    };
 
     await row.getByRole("button", { name: `Edit costs for ${sku}` }).click();
     const sheet = page.getByRole("dialog");

@@ -1,18 +1,36 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ChevronsUpDown, Columns3, Package } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronsUpDown,
+  Columns3,
+  Download,
+  Package,
+  Upload,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
 import { SkuCostEditSheet, type SkuCostRowView } from "@/components/sku-cost-edit-sheet";
+import { downloadCsvFile, SkuCostImportDialog } from "@/components/sku-cost-import-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -30,15 +48,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { formatINR, NOT_AVAILABLE } from "@/lib/format";
 import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
 import { NETWORK_ERROR, postSkuCost, type SavedSkuCost } from "@/lib/sku-cost-api";
-import {
-  parseSkuCostCsv,
-  SKU_COST_CSV_COLUMNS,
-  validateBulkRow,
-  type BulkSkuCostRow,
-} from "@/lib/sku-cost-csv";
+import { buildSkuCostCsvExport, validateBulkRow, type BulkSkuCostRow } from "@/lib/sku-cost-csv";
 import {
   computeSkuOverviewCounts,
   formatListingStatus,
+  getSkuConfigStatus,
   getSkuStatusPresentation,
   matchesSkuOverviewFilter,
   type SkuOverviewFilter,
@@ -257,6 +271,8 @@ export function SkuCostsTable({
   });
   const [bulkErrors, setBulkErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const hiddenRaw = useSyncExternalStore(subscribeColumns, readStoredHiddenColumns, () => "[]");
   const hiddenColumns = useMemo(() => new Set(parseHiddenColumns(hiddenRaw)), [hiddenRaw]);
@@ -371,7 +387,9 @@ export function SkuCostsTable({
     [editingKey, rows],
   );
 
-  async function saveBulkRows(rowsByAccount: Map<string, BulkSkuCostRow[]>): Promise<boolean> {
+  async function saveBulkRows(
+    rowsByAccount: Map<string, BulkSkuCostRow[]>,
+  ): Promise<{ ok: true; saved: number } | { ok: false; errors: string[] }> {
     setBusy(true);
     const errors: string[] = [];
     let saved = 0;
@@ -393,10 +411,10 @@ export function SkuCostsTable({
       );
       router.refresh();
     }
-    return errors.length === 0;
+    return errors.length === 0 ? { ok: true, saved } : { ok: false, errors };
   }
 
-  async function applyBulk() {
+  function validateBulkSelection(): Map<string, BulkSkuCostRow[]> | null {
     const targets = rows.filter((row) => selected.has(keyFor(row)));
     const byAccount = new Map<string, BulkSkuCostRow[]>();
     const errors: string[] = [];
@@ -413,29 +431,89 @@ export function SkuCostsTable({
     }
     if (errors.length > 0) {
       setBulkErrors(errors);
+      return null;
+    }
+    setBulkErrors([]);
+    return byAccount;
+  }
+
+  function requestBulkConfirm() {
+    const validated = validateBulkSelection();
+    if (validated) {
+      setBulkConfirmOpen(true);
+    }
+  }
+
+  async function confirmApplyBulk() {
+    const byAccount = validateBulkSelection();
+    if (!byAccount) {
+      setBulkConfirmOpen(false);
       return;
     }
-    if (await saveBulkRows(byAccount)) {
+    const result = await saveBulkRows(byAccount);
+    if (result.ok) {
+      setBulkConfirmOpen(false);
       setSelected(new Set());
       setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "", effectiveFrom: "" });
     }
   }
 
-  async function importCsv(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    const parsed = parseSkuCostCsv(await file.text());
-    if (!parsed.ok) {
-      setBulkErrors(parsed.errors);
-      return;
-    }
+  function cancelBulk() {
+    setSelected(new Set());
+    setBulk({ cogs: "", packing: "", gstRate: "", gstMode: "", effectiveFrom: "" });
+    setBulkErrors([]);
+  }
+
+  async function importCsvRows(
+    csvRows: BulkSkuCostRow[],
+  ): Promise<{ ok: true; saved: number } | { ok: false; errors: string[] }> {
     const accountId = accountIds[0];
     if (accountIds.length !== 1 || !accountId) {
-      setBulkErrors(["CSV import needs exactly one seller account"]);
+      return { ok: false, errors: ["CSV import needs exactly one seller account"] };
+    }
+    return saveBulkRows(new Map([[accountId, csvRows]]));
+  }
+
+  const knownSkus = useMemo(
+    () => new Set(rows.filter((r) => r.sources.length > 0).map((r) => r.sku)),
+    [rows],
+  );
+
+  const bulkChangingFields = useMemo(() => {
+    const fields: string[] = [];
+    if (bulk.cogs.trim()) fields.push(`COGS: ₹${bulk.cogs.trim()}`);
+    if (bulk.packing.trim()) fields.push(`Packing: ₹${bulk.packing.trim()}`);
+    if (bulk.gstRate.trim()) fields.push(`GST %: ${bulk.gstRate.trim()}%`);
+    if (bulk.gstMode) fields.push(`GST mode: ${bulk.gstMode}`);
+    if (bulk.effectiveFrom.trim()) fields.push(`Effective from: ${bulk.effectiveFrom.trim()}`);
+    return fields;
+  }, [bulk]);
+
+  function exportCsvScope(scope: "all" | "selected" | "filtered" | "configured" | "missing") {
+    let target: SkuCostRowView[] = [];
+    switch (scope) {
+      case "all":
+        target = rows;
+        break;
+      case "selected":
+        target = rows.filter((r) => selected.has(keyFor(r)));
+        break;
+      case "filtered":
+        target = visible;
+        break;
+      case "configured":
+        target = rows.filter((r) => getSkuConfigStatus(r) === "complete");
+        break;
+      case "missing":
+        target = rows.filter((r) => getSkuConfigStatus(r) !== "complete");
+        break;
+    }
+    if (target.length === 0) {
+      toast.error("No SKUs match the selected export scope.");
       return;
     }
-    await saveBulkRows(new Map([[accountId, parsed.rows]]));
+    downloadCsvFile(`sku-costs-${scope}.csv`, buildSkuCostCsvExport(target));
+    toast.success(`Exported ${target.length} SKU(s) (saved values).`);
   }
 
   const allVisibleSelected =
@@ -521,101 +599,100 @@ export function SkuCostsTable({
         })}
       </section>
 
-      <Card size="sm">
-        <CardHeader>
-          <CardTitle className="text-lead">Bulk edit and CSV import</CardTitle>
-          <CardDescription>
-            Blank fields are left unchanged. CSV header: {SKU_COST_CSV_COLUMNS.join(",")} (sku
-            required; amounts in ₹ per unit; gst_mode inclusive or exclusive). Nothing is saved if
-            any row is invalid or names a SKU Amazon never returned.{" "}
-            <span id="effective-from-hint">
-              Effective from (effective_from, YYYY-MM-DD) is optional: blank means from now; a past
-              date applies to orders bought from that day until the next saved price.
-            </span>
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap items-end gap-2.5">
-            {(
-              [
-                ["cogs", "COGS (₹)"],
-                ["packing", "Packing (₹)"],
-                ["gstRate", "GST %"],
-              ] as const
-            ).map(([field, label]) => (
-              <div key={field} className="grid w-32 gap-1">
-                <label htmlFor={`bulk-${field}`} className="text-caption font-medium">
-                  {label}
+      {selected.size > 0 ? (
+        <Card size="sm" className="border-primary/40 bg-primary/5">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-lead">
+                Bulk edit ({selected.size} SKU{selected.size === 1 ? "" : "s"} selected)
+              </CardTitle>
+              <Button type="button" variant="ghost" size="sm" onClick={cancelBulk} disabled={busy}>
+                Cancel
+              </Button>
+            </div>
+            <CardDescription>
+              Blank fields are left unchanged (existing saved values are preserved).{" "}
+              <span id="effective-from-hint">
+                Effective from (YYYY-MM-DD) is optional: blank applies from now; a past date applies
+                to orders bought from that day until the next saved price.
+              </span>
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-wrap items-end gap-2.5">
+              {(
+                [
+                  ["cogs", "COGS (₹)"],
+                  ["packing", "Packing (₹)"],
+                  ["gstRate", "GST %"],
+                ] as const
+              ).map(([field, label]) => (
+                <div key={field} className="grid w-32 gap-1">
+                  <label htmlFor={`bulk-${field}`} className="text-caption font-medium">
+                    {label}
+                  </label>
+                  <Input
+                    id={`bulk-${field}`}
+                    inputMode="decimal"
+                    value={bulk[field]}
+                    onChange={(e) => setBulk((b) => ({ ...b, [field]: e.target.value }))}
+                    placeholder="Unchanged"
+                    className="h-touch bg-card md:h-8"
+                  />
+                </div>
+              ))}
+              <div className="grid gap-1">
+                <label htmlFor="bulk-gstMode" className="text-caption font-medium">
+                  GST mode
+                </label>
+                <select
+                  id="bulk-gstMode"
+                  value={bulk.gstMode}
+                  onChange={(e) => setBulk((b) => ({ ...b, gstMode: e.target.value }))}
+                  className={selectClass}
+                >
+                  <option value="">Unchanged</option>
+                  <option value="exclusive">Exclusive</option>
+                  <option value="inclusive">Inclusive</option>
+                </select>
+              </div>
+              <div className="grid gap-1">
+                <label htmlFor="bulk-effectiveFrom" className="text-caption font-medium">
+                  Effective from
                 </label>
                 <Input
-                  id={`bulk-${field}`}
-                  inputMode="decimal"
-                  value={bulk[field]}
-                  onChange={(e) => setBulk((b) => ({ ...b, [field]: e.target.value }))}
-                  placeholder="Unchanged"
-                  className="h-touch md:h-8"
+                  id="bulk-effectiveFrom"
+                  type="date"
+                  value={bulk.effectiveFrom}
+                  onChange={(e) => setBulk((b) => ({ ...b, effectiveFrom: e.target.value }))}
+                  aria-describedby="effective-from-hint"
+                  className="h-touch bg-card md:h-8"
                 />
               </div>
-            ))}
-            <div className="grid gap-1">
-              <label htmlFor="bulk-gstMode" className="text-caption font-medium">
-                GST mode
-              </label>
-              <select
-                id="bulk-gstMode"
-                value={bulk.gstMode}
-                onChange={(e) => setBulk((b) => ({ ...b, gstMode: e.target.value }))}
-                className={selectClass}
-              >
-                <option value="">Unchanged</option>
-                <option value="exclusive">Exclusive</option>
-                <option value="inclusive">Inclusive</option>
-              </select>
-            </div>
-            <div className="grid gap-1">
-              <label htmlFor="bulk-effectiveFrom" className="text-caption font-medium">
-                Effective from
-              </label>
-              <Input
-                id="bulk-effectiveFrom"
-                type="date"
-                value={bulk.effectiveFrom}
-                onChange={(e) => setBulk((b) => ({ ...b, effectiveFrom: e.target.value }))}
-                aria-describedby="effective-from-hint"
+              <Button
+                type="button"
                 className="h-touch md:h-8"
-              />
-            </div>
-            <Button
-              type="button"
-              className="h-touch md:h-8"
-              disabled={busy || selected.size === 0}
-              onClick={() => void applyBulk()}
-            >
-              Apply to {selected.size} selected
-            </Button>
-            <div className="grid gap-1">
-              <label htmlFor="sku-cost-csv" className="text-caption font-medium">
-                Import CSV
-              </label>
-              <Input
-                id="sku-cost-csv"
-                type="file"
-                accept=".csv,text/csv"
                 disabled={busy}
-                onChange={(e) => void importCsv(e)}
-                className="h-touch md:h-8"
-              />
+                onClick={requestBulkConfirm}
+              >
+                Apply changes
+              </Button>
             </div>
-          </div>
-          {bulkErrors.length > 0 ? (
-            <ul role="alert" className="space-y-0.5 text-caption text-status-danger-fg">
-              {bulkErrors.map((error) => (
-                <li key={error}>{error}</li>
-              ))}
-            </ul>
-          ) : null}
-        </CardContent>
-      </Card>
+            <p className="text-caption text-muted-foreground">
+              {bulkChangingFields.length > 0
+                ? `Preview: will update ${bulkChangingFields.join(", ")} across ${selected.size} selected SKU(s).`
+                : `Enter at least one field above to update ${selected.size} selected SKU(s).`}
+            </p>
+            {bulkErrors.length > 0 ? (
+              <ul role="alert" className="space-y-0.5 text-caption text-status-danger-fg">
+                {bulkErrors.map((error) => (
+                  <li key={error}>{error}</li>
+                ))}
+              </ul>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <div
         role="search"
@@ -675,6 +752,45 @@ export function SkuCostsTable({
             <option value="unavailable">Not in listings</option>
           </select>
         </div>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => setImportOpen(true)}
+          className="h-touch md:h-8"
+        >
+          <Upload aria-hidden="true" className="size-4" />
+          Import CSV
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" className="h-touch md:h-8">
+              <Download aria-hidden="true" className="size-4" />
+              Export CSV
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-60">
+            <DropdownMenuLabel>Export saved costs</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => exportCsvScope("all")}>
+              Export all SKUs ({rows.length})
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={selected.size === 0}
+              onClick={() => exportCsvScope("selected")}
+            >
+              Export selected SKUs ({selected.size})
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => exportCsvScope("filtered")}>
+              Export filtered SKUs ({visible.length})
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => exportCsvScope("configured")}>
+              Export configured costs ({counts.complete})
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => exportCsvScope("missing")}>
+              Export missing-cost SKUs ({rows.length - counts.complete})
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button type="button" variant="outline" className="h-touch md:h-8">
@@ -1076,6 +1192,44 @@ export function SkuCostsTable({
         ) : null}
       </section>
       <SkuCostEditSheet row={editingRow} onClose={() => setEditingKey(null)} />
+      <SkuCostImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        knownSkus={knownSkus}
+        onImport={importCsvRows}
+      />
+      <Dialog open={bulkConfirmOpen} onOpenChange={setBulkConfirmOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Confirm bulk cost update</DialogTitle>
+            <DialogDescription>
+              You are about to update {selected.size} selected SKU{selected.size === 1 ? "" : "s"}.
+              Fields left blank will keep their existing saved values.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 text-body">
+            <p className="font-medium">Changes to apply:</p>
+            <ul className="list-disc space-y-0.5 pl-5 text-caption text-muted-foreground">
+              {bulkChangingFields.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setBulkConfirmOpen(false)}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+            <Button type="button" onClick={() => void confirmApplyBulk()} disabled={busy}>
+              {busy ? "Applying…" : "Confirm & Apply"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
