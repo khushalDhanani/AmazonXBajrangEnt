@@ -4,17 +4,17 @@ import {
   type FinanceFilterStatus,
   type FinanceOrderRow,
 } from "@amazonxbaj/db";
+import { IST_OFFSET_MS } from "@amazonxbaj/shared";
 import { AlertCircle, Clock, Hourglass, ReceiptIndianRupee, Search, Wallet } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
+import { FinanceTable, type FinanceTableRowView } from "@/components/finance-table";
 import { PageHeader } from "@/components/page-header";
 import { PageSizeSelect } from "@/components/page-size-select";
 import { RefreshButton } from "@/components/refresh-button";
 import { StatCard } from "@/components/stat-card";
-import { StatusBadge } from "@/components/status-badge";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -26,14 +26,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
   FINANCE_FILTER_STATUSES,
   financeHref,
   hasActiveFinanceFilters,
@@ -41,7 +33,7 @@ import {
   toFinanceOrdersQuery,
   type FinancePageState,
 } from "@/lib/finance-query";
-import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
+import { formatDateTime, formatStoredAmount } from "@/lib/format";
 import { PAGE_SIZES } from "@/lib/orders-query";
 import { getDb } from "@/server/db";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
@@ -54,108 +46,164 @@ const FINANCE_STATUS_LABELS: Record<FinanceFilterStatus, string> = {
   pending: "Pending finances",
 };
 
-function FinanceStatusBadge({ status }: { status: FinanceOrderRow["finance"]["status"] }) {
-  switch (status) {
-    case "posted":
-      return <Badge variant="success">Posted</Badge>;
-    case "deferred":
-      return <Badge variant="info">Deferred</Badge>;
-    case "pending":
-      return <Badge variant="warning">Pending</Badge>;
-    case "not_applicable":
-      return <Badge variant="neutral">Not applicable</Badge>;
-  }
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function istDateString(utcMs: number): string {
+  return new Date(utcMs + IST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
-function FinanceFilters({ state }: { state: FinancePageState }) {
+function toTableRow(row: FinanceOrderRow): FinanceTableRowView {
+  return {
+    id: row.id,
+    amazonOrderId: row.amazonOrderId,
+    purchaseDateIso: row.createdTime.toISOString(),
+    purchaseDateLabel: formatDateTime(row.createdTime.toISOString()),
+    displayStatus: row.displayStatus,
+    financeStatus: row.finance.status,
+    productChargesMinor:
+      row.finance.productChargesMinor === null ? null : row.finance.productChargesMinor.toString(),
+    productChargesFormatted: formatStoredAmount(
+      row.finance.productChargesMinor,
+      row.finance.currency,
+    ),
+    taxFormatted: formatStoredAmount(row.finance.taxMinor, row.finance.currency),
+    tcsFormatted: formatStoredAmount(row.finance.tcsMinor, row.finance.currency),
+    amazonFeesMinor:
+      row.finance.amazonFeesMinor === null ? null : row.finance.amazonFeesMinor.toString(),
+    amazonFeesFormatted: formatStoredAmount(row.finance.amazonFeesMinor, row.finance.currency),
+    promoRebatesFormatted: formatStoredAmount(row.finance.promoRebatesMinor, row.finance.currency),
+    otherChargesFormatted: formatStoredAmount(row.finance.otherChargesMinor, row.finance.currency),
+    netSettlementMinor:
+      row.finance.netSettlementMinor === null ? null : row.finance.netSettlementMinor.toString(),
+    netSettlementFormatted: formatStoredAmount(
+      row.finance.netSettlementMinor,
+      row.finance.currency,
+    ),
+  };
+}
+
+function FinanceFilters({ state, nowMs }: { state: FinancePageState; nowMs: number }) {
+  const todayIst = istDateString(nowMs);
+  const last7Ist = istDateString(nowMs - 6 * DAY_MS);
+  const last30Ist = istDateString(nowMs - 29 * DAY_MS);
+  const monthStartIst = `${todayIst.slice(0, 7)}-01`;
+
+  const presets = [
+    { label: "Last 7 days", from: last7Ist, to: todayIst },
+    { label: "Last 30 days", from: last30Ist, to: todayIst },
+    { label: "This month", from: monthStartIst, to: todayIst },
+  ];
+
   return (
     <form
       method="get"
       action="/finance"
       role="search"
       aria-label="Filter finance orders"
-      className="flex min-w-0 flex-wrap items-end gap-2.5 rounded-xl border bg-card p-3 shadow-xs"
+      className="space-y-2.5 rounded-xl border bg-card p-3 shadow-xs"
     >
-      <div className="grid w-full gap-1 sm:min-w-56 sm:flex-1">
-        <label htmlFor="finance-search" className="text-caption font-medium">
-          Search
-        </label>
-        <div className="relative">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-          />
+      <div className="flex min-w-0 flex-wrap items-end gap-2.5">
+        <div className="grid w-full gap-1 sm:min-w-56 sm:flex-1">
+          <label htmlFor="finance-search" className="text-caption font-medium">
+            Search
+          </label>
+          <div className="relative">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              id="finance-search"
+              name="q"
+              type="search"
+              defaultValue={state.q ?? ""}
+              placeholder="Search order ID, SKU or ASIN"
+              className="h-touch pl-9 md:h-8"
+            />
+          </div>
+        </div>
+        <div className="grid gap-1">
+          <label htmlFor="finance-from" className="text-caption font-medium">
+            Purchased from
+          </label>
           <Input
-            id="finance-search"
-            name="q"
-            type="search"
-            defaultValue={state.q ?? ""}
-            placeholder="Search order ID, SKU or ASIN"
-            className="h-touch pl-9 md:h-8"
+            id="finance-from"
+            name="from"
+            type="date"
+            defaultValue={state.from ?? ""}
+            className="h-touch md:h-8"
           />
         </div>
-      </div>
-      <div className="grid gap-1">
-        <label htmlFor="finance-from" className="text-caption font-medium">
-          Purchased from
-        </label>
-        <Input
-          id="finance-from"
-          name="from"
-          type="date"
-          defaultValue={state.from ?? ""}
-          className="h-touch md:h-8"
-        />
-      </div>
-      <div className="grid gap-1">
-        <label htmlFor="finance-to" className="text-caption font-medium">
-          Purchased to
-        </label>
-        <Input
-          id="finance-to"
-          name="to"
-          type="date"
-          defaultValue={state.to ?? ""}
-          className="h-touch md:h-8"
-        />
-      </div>
-      <div className="grid gap-1">
-        <label htmlFor="finance-status" className="text-caption font-medium">
-          Finance status
-        </label>
-        <Select name="status" defaultValue={state.status}>
-          <SelectTrigger id="finance-status" className="h-touch w-full sm:w-44 md:h-8">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {FINANCE_FILTER_STATUSES.map((status) => (
-              <SelectItem key={status} value={status}>
-                {FINANCE_STATUS_LABELS[status]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      <input type="hidden" name="size" value={state.size} />
-      <div className="flex gap-2">
-        <Button type="submit" className="h-touch md:h-8">
-          Apply
-        </Button>
-        {hasActiveFinanceFilters(state) ? (
-          <Button asChild variant="ghost" className="h-touch md:h-8">
-            <Link
-              href={financeHref(state, {
-                from: null,
-                to: null,
-                status: "all",
-                q: null,
-                page: 1,
-              })}
-            >
-              Clear filters
-            </Link>
+        <div className="grid gap-1">
+          <label htmlFor="finance-to" className="text-caption font-medium">
+            Purchased to
+          </label>
+          <Input
+            id="finance-to"
+            name="to"
+            type="date"
+            defaultValue={state.to ?? ""}
+            className="h-touch md:h-8"
+          />
+        </div>
+        <div className="grid gap-1">
+          <label htmlFor="finance-status" className="text-caption font-medium">
+            Finance status
+          </label>
+          <Select name="status" defaultValue={state.status}>
+            <SelectTrigger id="finance-status" className="h-touch w-full sm:w-44 md:h-8">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {FINANCE_FILTER_STATUSES.map((status) => (
+                <SelectItem key={status} value={status}>
+                  {FINANCE_STATUS_LABELS[status]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <input type="hidden" name="size" value={state.size} />
+        <div className="flex gap-2">
+          <Button type="submit" className="h-touch md:h-8">
+            Apply
           </Button>
-        ) : null}
+          {hasActiveFinanceFilters(state) ? (
+            <Button asChild variant="ghost" className="h-touch md:h-8">
+              <Link
+                href={financeHref(state, {
+                  from: null,
+                  to: null,
+                  status: "all",
+                  q: null,
+                  page: 1,
+                })}
+              >
+                Clear filters
+              </Link>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 text-caption">
+        <span className="text-muted-foreground">Quick dates:</span>
+        {presets.map((preset) => {
+          const active = state.from === preset.from && state.to === preset.to;
+          return (
+            <Button
+              key={preset.label}
+              asChild
+              variant={active ? "secondary" : "ghost"}
+              size="sm"
+              className="h-7 px-2 text-caption"
+            >
+              <Link href={financeHref(state, { from: preset.from, to: preset.to, page: 1 })}>
+                {preset.label}
+              </Link>
+            </Button>
+          );
+        })}
       </div>
     </form>
   );
@@ -217,6 +265,7 @@ export default async function FinancePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   await connection();
+  const nowMs = new Date().getTime();
   const session = await requirePageSession();
   const state = parseFinancePageState(await searchParams);
   const db = getDb();
@@ -263,9 +312,18 @@ export default async function FinancePage({
       ? "No posted orders yet; Finances data can lag up to 48 hours"
       : `Amazon, posted transactions only, ${aggregates.postedOrdersCount} order(s)`;
 
+  const settledHref = financeHref(state, {
+    status: state.status === "settled" ? "all" : "settled",
+    page: 1,
+  });
+  const pendingHref = financeHref(state, {
+    status: state.status === "pending" ? "all" : "pending",
+    page: 1,
+  });
+
   const ordersContent = (
     <>
-      <FinanceFilters state={state} />
+      <FinanceFilters state={state} nowMs={nowMs} />
 
       {financeData.total === 0 && !filtered ? (
         <EmptyState
@@ -294,88 +352,7 @@ export default async function FinancePage({
         />
       ) : (
         <section aria-label="Orders and finance" className="space-y-3">
-          <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead colSpan={4} className="bg-card">
-                  Order (Amazon Orders API)
-                </TableHead>
-                <TableHead colSpan={7} className="border-l bg-card">
-                  Amazon Finances API transactions
-                </TableHead>
-              </TableRow>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="sticky top-0 z-10 bg-card">Order ID</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card">Purchase date</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card">Order status</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card">Finance</TableHead>
-                <TableHead className="sticky top-0 z-10 border-l bg-card text-right">
-                  Product charges
-                </TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">Tax</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">TCS</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">Amazon fees</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">Promotions</TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">
-                  Other / unclassified
-                </TableHead>
-                <TableHead className="sticky top-0 z-10 bg-card text-right">
-                  Net settlement
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {financeData.rows.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell className="font-mono text-caption font-semibold">
-                    <Link
-                      href={`/orders/${row.id}`}
-                      className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      {row.amazonOrderId}
-                    </Link>
-                  </TableCell>
-                  <TableCell>{formatDateTime(row.createdTime.toISOString())}</TableCell>
-                  <TableCell>
-                    {row.displayStatus ? (
-                      <StatusBadge kind="order" status={row.displayStatus} />
-                    ) : (
-                      formatText(null)
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <FinanceStatusBadge status={row.finance.status} />
-                  </TableCell>
-                  <TableCell className="border-l text-right">
-                    {formatStoredAmount(row.finance.productChargesMinor, row.finance.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(row.finance.taxMinor, row.finance.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(row.finance.tcsMinor, row.finance.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(row.finance.amazonFeesMinor, row.finance.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(row.finance.promoRebatesMinor, row.finance.currency)}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    {formatStoredAmount(row.finance.otherChargesMinor, row.finance.currency)}
-                  </TableCell>
-                  <TableCell className="text-right font-medium">
-                    {formatStoredAmount(row.finance.netSettlementMinor, row.finance.currency)}
-                    {row.finance.status === "deferred" ? (
-                      <span className="block text-caption font-normal text-muted-foreground">
-                        Not yet released
-                      </span>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+          <FinanceTable rows={financeData.rows.map(toTableRow)} />
 
           <FinancePagination
             state={state}
@@ -408,7 +385,7 @@ export default async function FinancePage({
                   <dt className="font-mono text-caption text-muted-foreground">
                     {item.breakdownType}
                   </dt>
-                  <dd className="mt-0.5 text-body font-semibold">
+                  <dd className="mt-0.5 text-body font-semibold tabular-nums">
                     {formatStoredAmount(item.amountMinor, item.currency)}
                   </dd>
                 </div>
@@ -458,6 +435,7 @@ export default async function FinancePage({
           value={formatStoredAmount(aggregates.netSettlementMinor, aggregates.currency)}
           description={netSettlementDescription}
           icon={Wallet}
+          href={settledHref}
         />
         <StatCard
           label="Deferred"
@@ -468,6 +446,7 @@ export default async function FinancePage({
               : "No deferred orders"
           }
           icon={Hourglass}
+          href={settledHref}
         />
         <StatCard
           label="Amazon fees"
@@ -478,6 +457,7 @@ export default async function FinancePage({
               : "No posted orders yet"
           }
           icon={ReceiptIndianRupee}
+          href={settledHref}
         />
         <StatCard
           label="Fees pending"
@@ -486,6 +466,7 @@ export default async function FinancePage({
             activeAccount ? "Non-cancelled orders awaiting transactions" : "No seller account yet"
           }
           icon={Clock}
+          href={pendingHref}
         />
       </section>
 
