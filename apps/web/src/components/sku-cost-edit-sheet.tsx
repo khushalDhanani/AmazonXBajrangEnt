@@ -37,12 +37,17 @@ export interface SkuCostRowView {
   titleReason: string | null;
   /** Listing status text; null when the SKU is not in the listing results. */
   listingStatus: string | null;
+  /** Raw listing status codes (e.g. BUYABLE, DISCOVERABLE); null when unavailable. */
+  listingStatuses: string[] | null;
+  /** Product image URL when available; null otherwise. */
+  imageUrl: string | null;
   sources: string[];
   flags: string[];
   cogsInput: string;
   packingInput: string;
   gstRateInput: string;
   gstMode: GstModeInput | null;
+  updatedAtIso: string | null;
   updatedAtLabel: string | null;
 }
 

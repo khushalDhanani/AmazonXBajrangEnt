@@ -1,13 +1,22 @@
 "use client";
 
+import { ArrowDown, ArrowUp, ChevronsUpDown, Columns3, Package } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
 import { SkuCostEditSheet, type SkuCostRowView } from "@/components/sku-cost-edit-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import {
   Table,
@@ -17,8 +26,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatINR, NOT_AVAILABLE } from "@/lib/format";
-import { parseInrInput } from "@/lib/inr-input";
+import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
 import { NETWORK_ERROR, postSkuCost, type SavedSkuCost } from "@/lib/sku-cost-api";
 import {
   parseSkuCostCsv,
@@ -28,6 +38,7 @@ import {
 } from "@/lib/sku-cost-csv";
 import {
   computeSkuOverviewCounts,
+  formatListingStatus,
   getSkuStatusPresentation,
   matchesSkuOverviewFilter,
   type SkuOverviewFilter,
@@ -39,10 +50,109 @@ export { NETWORK_ERROR, postSkuCost, type SavedSkuCost, type SkuCostRowView };
 const selectClass =
   "h-touch rounded-lg border border-input bg-card px-2.5 text-body md:h-8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
-function formatSavedInr(input: string): string {
-  if (!input) return "Not set";
+const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+
+export const SKU_COST_COLUMNS = [
+  { key: "product", label: "Product" },
+  { key: "sku", label: "SKU" },
+  { key: "asin", label: "ASIN" },
+  { key: "listingStatus", label: "Listing status" },
+  { key: "cogs", label: "COGS / unit" },
+  { key: "packing", label: "Packing / unit" },
+  { key: "gstRate", label: "GST %" },
+  { key: "gstMode", label: "GST mode" },
+  { key: "status", label: "Configuration status" },
+  { key: "updatedAt", label: "Last saved" },
+  { key: "actions", label: "Actions" },
+] as const;
+
+export type SkuCostColumnKey = (typeof SKU_COST_COLUMNS)[number]["key"];
+type SortField =
+  | "product"
+  | "sku"
+  | "asin"
+  | "listingStatus"
+  | "cogs"
+  | "packing"
+  | "gstRate"
+  | "status"
+  | "updatedAt";
+type SortDir = "asc" | "desc";
+type ListingFilter = "all" | "BUYABLE" | "DISCOVERABLE" | "unavailable";
+
+const HIDDEN_COLUMNS_STORAGE_KEY = "amazonxbaj.skuCosts.hiddenColumns";
+const COLUMN_KEYS: readonly string[] = SKU_COST_COLUMNS.map((c) => c.key);
+const STORAGE_CHANGE_EVENT = "amazonxbaj:sku-costs-hidden-columns";
+
+function subscribeColumns(onChange: () => void): () => void {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(STORAGE_CHANGE_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(STORAGE_CHANGE_EVENT, onChange);
+  };
+}
+
+function readStoredHiddenColumns(): string {
+  try {
+    return localStorage.getItem(HIDDEN_COLUMNS_STORAGE_KEY) ?? "[]";
+  } catch {
+    return "[]";
+  }
+}
+
+function parseHiddenColumns(raw: string): SkuCostColumnKey[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (k): k is SkuCostColumnKey => typeof k === "string" && COLUMN_KEYS.includes(k),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHiddenColumns(next: readonly SkuCostColumnKey[]) {
+  try {
+    localStorage.setItem(HIDDEN_COLUMNS_STORAGE_KEY, JSON.stringify(next));
+    window.dispatchEvent(new Event(STORAGE_CHANGE_EVENT));
+  } catch {
+    // Storage unavailable (private mode / quota).
+  }
+}
+
+function formatSavedInr(input: string): string | null {
+  if (!input) return null;
   const parsed = parseInrInput(input, "Amount");
   return parsed.ok && parsed.minor !== null ? formatINR(parsed.minor) : input;
+}
+
+function minorOrNull(input: string): number | null {
+  if (!input) return null;
+  const parsed = parseInrInput(input, "Amount");
+  return parsed.ok && parsed.minor !== null ? Number(parsed.minor) : null;
+}
+
+function gstBpOrNull(input: string): number | null {
+  if (!input) return null;
+  const parsed = parseGstRateInput(input);
+  return parsed.ok ? parsed.bp : null;
+}
+
+function compareNullableStrings(a: string | null, b: string | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a.localeCompare(b);
+}
+
+function compareNullableNumbers(a: number | null, b: number | null): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
 }
 
 async function postBulk(
@@ -73,7 +183,42 @@ async function postBulk(
   return { ok: true, saved: data?.saved ?? rows.length };
 }
 
-const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
+function SortableHeader({
+  label,
+  field,
+  activeField,
+  activeDir,
+  onSort,
+  alignRight = false,
+}: {
+  label: string;
+  field: SortField;
+  activeField: SortField;
+  activeDir: SortDir;
+  onSort: (field: SortField) => void;
+  alignRight?: boolean;
+}) {
+  const isActive = activeField === field;
+  const Icon = isActive ? (activeDir === "asc" ? ArrowUp : ArrowDown) : ChevronsUpDown;
+  return (
+    <TableHead
+      aria-sort={isActive ? (activeDir === "asc" ? "ascending" : "descending") : "none"}
+      className={cn("sticky top-0 z-10 bg-card", alignRight && "text-right")}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(field)}
+        className={cn(
+          "inline-flex items-center gap-1 font-semibold hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          isActive && "text-foreground",
+        )}
+      >
+        <span>{label}</span>
+        <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+      </button>
+    </TableHead>
+  );
+}
 
 export function SkuCostsTable({
   rows,
@@ -90,8 +235,12 @@ export function SkuCostsTable({
 }) {
   const router = useRouter();
   const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [expandedTitles, setExpandedTitles] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState<SkuOverviewFilter>(initialFilter);
+  const [listingFilter, setListingFilter] = useState<ListingFilter>("all");
+  const [sortField, setSortField] = useState<SortField>("sku");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [page, setPage] = useState(initialPage);
   const [pageSize, setPageSize] = useState(
     PAGE_SIZE_OPTIONS.includes(initialPageSize as (typeof PAGE_SIZE_OPTIONS)[number])
@@ -109,6 +258,17 @@ export function SkuCostsTable({
   const [bulkErrors, setBulkErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
+  const hiddenRaw = useSyncExternalStore(subscribeColumns, readStoredHiddenColumns, () => "[]");
+  const hiddenColumns = useMemo(() => new Set(parseHiddenColumns(hiddenRaw)), [hiddenRaw]);
+  const isColumnVisible = (key: SkuCostColumnKey) => !hiddenColumns.has(key);
+
+  function toggleColumn(key: SkuCostColumnKey) {
+    const next = new Set(hiddenColumns);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    writeHiddenColumns([...next]);
+  }
+
   const keyFor = (row: SkuCostRowView) => `${row.sellerAccountId}\0${row.sku}`;
   const accountIds = [...new Set(rows.map((r) => r.sellerAccountId))];
 
@@ -116,12 +276,60 @@ export function SkuCostsTable({
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return rows.filter(
-      (row) =>
-        matchesSkuOverviewFilter(row, filter) &&
-        (!q || [row.sku, row.asin ?? "", row.title ?? ""].some((v) => v.toLowerCase().includes(q))),
-    );
-  }, [rows, query, filter]);
+    const filtered = rows.filter((row) => {
+      if (!matchesSkuOverviewFilter(row, filter)) return false;
+      if (listingFilter === "unavailable" && row.listingStatuses !== null) return false;
+      if (
+        listingFilter !== "all" &&
+        listingFilter !== "unavailable" &&
+        !(row.listingStatuses ?? []).includes(listingFilter)
+      ) {
+        return false;
+      }
+      if (
+        q &&
+        ![row.sku, row.asin ?? "", row.title ?? ""].some((v) => v.toLowerCase().includes(q))
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const mult = sortDir === "asc" ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      let cmp = 0;
+      switch (sortField) {
+        case "sku":
+          cmp = a.sku.localeCompare(b.sku);
+          break;
+        case "product":
+          cmp = compareNullableStrings(a.title, b.title);
+          break;
+        case "asin":
+          cmp = compareNullableStrings(a.asin, b.asin);
+          break;
+        case "listingStatus":
+          cmp = compareNullableStrings(a.listingStatus, b.listingStatus);
+          break;
+        case "cogs":
+          cmp = compareNullableNumbers(minorOrNull(a.cogsInput), minorOrNull(b.cogsInput));
+          break;
+        case "packing":
+          cmp = compareNullableNumbers(minorOrNull(a.packingInput), minorOrNull(b.packingInput));
+          break;
+        case "gstRate":
+          cmp = compareNullableNumbers(gstBpOrNull(a.gstRateInput), gstBpOrNull(b.gstRateInput));
+          break;
+        case "status":
+          cmp = getSkuStatusPresentation(a).label.localeCompare(getSkuStatusPresentation(b).label);
+          break;
+        case "updatedAt":
+          cmp = compareNullableStrings(a.updatedAtIso, b.updatedAtIso);
+          break;
+      }
+      return cmp !== 0 ? cmp * mult : a.sku.localeCompare(b.sku);
+    });
+  }, [rows, query, filter, listingFilter, sortField, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -145,6 +353,16 @@ export function SkuCostsTable({
 
   function applyFilter(next: SkuOverviewFilter) {
     setFilter(next);
+    setPage(1);
+  }
+
+  function handleSort(field: SortField) {
+    if (sortField === field) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDir("asc");
+    }
     setPage(1);
   }
 
@@ -438,6 +656,46 @@ export function SkuCostsTable({
             <option value="not_set">Cost not set</option>
           </select>
         </div>
+        <div className="grid gap-1">
+          <label htmlFor="sku-listing-filter" className="text-caption font-medium">
+            Listing status
+          </label>
+          <select
+            id="sku-listing-filter"
+            value={listingFilter}
+            onChange={(e) => {
+              setListingFilter(e.target.value as ListingFilter);
+              setPage(1);
+            }}
+            className={selectClass}
+          >
+            <option value="all">All listings</option>
+            <option value="BUYABLE">Buyable (BUYABLE)</option>
+            <option value="DISCOVERABLE">Discoverable (DISCOVERABLE)</option>
+            <option value="unavailable">Not in listings</option>
+          </select>
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" className="h-touch md:h-8">
+              <Columns3 aria-hidden="true" className="size-4" />
+              Columns
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuLabel>Visible columns</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {SKU_COST_COLUMNS.map((column) => (
+              <DropdownMenuCheckboxItem
+                key={column.key}
+                checked={isColumnVisible(column.key)}
+                onCheckedChange={() => toggleColumn(column.key)}
+              >
+                {column.label}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
         <p className="text-body text-muted-foreground">
           {visible.length} of {rows.length} SKUs
         </p>
@@ -464,22 +722,105 @@ export function SkuCostsTable({
                   }
                 />
               </TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">SKU</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Status</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">ASIN</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Title (Catalog)</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Listing status</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">COGS (₹)</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">Packing (₹)</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">GST %</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card">GST mode</TableHead>
-              <TableHead className="sticky top-0 z-10 bg-card text-right">Action</TableHead>
+              {isColumnVisible("product") ? (
+                <SortableHeader
+                  label="Product"
+                  field="product"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("sku") ? (
+                <SortableHeader
+                  label="SKU"
+                  field="sku"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("asin") ? (
+                <SortableHeader
+                  label="ASIN"
+                  field="asin"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("listingStatus") ? (
+                <SortableHeader
+                  label="Listing status"
+                  field="listingStatus"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("cogs") ? (
+                <SortableHeader
+                  label="COGS / unit"
+                  field="cogs"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("packing") ? (
+                <SortableHeader
+                  label="Packing / unit"
+                  field="packing"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("gstRate") ? (
+                <SortableHeader
+                  label="GST %"
+                  field="gstRate"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("gstMode") ? (
+                <TableHead className="sticky top-0 z-10 bg-card">GST mode</TableHead>
+              ) : null}
+              {isColumnVisible("status") ? (
+                <SortableHeader
+                  label="Configuration status"
+                  field="status"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("updatedAt") ? (
+                <SortableHeader
+                  label="Last saved"
+                  field="updatedAt"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("actions") ? (
+                <TableHead className="sticky top-0 z-10 bg-card text-right">Actions</TableHead>
+              ) : null}
             </TableRow>
           </TableHeader>
           <TableBody>
             {paginated.map((row) => {
               const key = keyFor(row);
               const statusPresentation = getSkuStatusPresentation(row);
+              const listingPresentation = formatListingStatus(row.listingStatuses);
+              const cogsText = formatSavedInr(row.cogsInput);
+              const packingText = formatSavedInr(row.packingInput);
+              const isTitleExpanded = expandedTitles.has(key);
+              const isLongTitle = (row.title?.length ?? 0) > 70;
+
               return (
                 <TableRow key={key}>
                   <TableCell>
@@ -497,63 +838,181 @@ export function SkuCostsTable({
                       }
                     />
                   </TableCell>
-                  <TableCell className="font-mono text-caption font-semibold">
-                    {row.sku}
-                    <span className="block font-sans font-normal text-muted-foreground">
-                      {row.sources.join(" · ")}
-                    </span>
-                    {row.flags.map((flag) => (
-                      <span key={flag} className="block font-sans text-status-danger-fg">
-                        {flag}
-                      </span>
-                    ))}
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant={statusPresentation.tone}>{statusPresentation.label}</Badge>
-                  </TableCell>
-                  {/* Amazon values that were not returned show "Not available", never a default. */}
-                  <TableCell className="font-mono text-caption">
-                    {row.asin ?? NOT_AVAILABLE}
-                  </TableCell>
-                  <TableCell className="max-w-72 truncate" title={row.title ?? undefined}>
-                    {row.title ?? (
-                      <>
-                        {NOT_AVAILABLE}
-                        {row.titleReason ? (
-                          <span className="block text-caption text-muted-foreground">
-                            {row.titleReason}
+                  {isColumnVisible("product") ? (
+                    <TableCell className="min-w-64 max-w-80 whitespace-normal">
+                      <div className="flex items-start gap-2.5">
+                        {row.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={row.imageUrl}
+                            alt={row.title ?? row.sku}
+                            className="size-9 shrink-0 rounded-md border object-cover"
+                          />
+                        ) : (
+                          <div
+                            aria-hidden="true"
+                            className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground"
+                          >
+                            <Package className="size-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0 space-y-0.5">
+                          {row.title ? (
+                            <div>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <p
+                                    className={cn(
+                                      "font-medium text-foreground",
+                                      !isTitleExpanded && "line-clamp-2",
+                                    )}
+                                  >
+                                    {row.title}
+                                  </p>
+                                </TooltipTrigger>
+                                <TooltipContent className="max-w-sm whitespace-normal">
+                                  {row.title}
+                                </TooltipContent>
+                              </Tooltip>
+                              {isLongTitle ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedTitles((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(key)) next.delete(key);
+                                      else next.add(key);
+                                      return next;
+                                    })
+                                  }
+                                  className="text-caption text-primary hover:underline"
+                                >
+                                  {isTitleExpanded ? "Show less" : "Show full title"}
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <p className="text-muted-foreground">
+                              {NOT_AVAILABLE}
+                              {row.titleReason ? (
+                                <span className="block text-caption">{row.titleReason}</span>
+                              ) : null}
+                            </p>
+                          )}
+                          <p className="font-mono text-caption text-muted-foreground">
+                            {row.sku}
+                            {row.sources.length > 0 ? (
+                              <span className="font-sans"> · {row.sources.join(" · ")}</span>
+                            ) : null}
+                          </p>
+                          {row.flags.map((flag) => (
+                            <span
+                              key={flag}
+                              className="block font-sans text-caption text-status-danger-fg"
+                            >
+                              {flag}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("sku") ? (
+                    <TableCell className="font-mono text-caption font-semibold">
+                      {row.sku}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("asin") ? (
+                    <TableCell className="font-mono text-caption">
+                      {row.asin ?? NOT_AVAILABLE}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("listingStatus") ? (
+                    <TableCell>
+                      {listingPresentation ? (
+                        <div>
+                          <span className="font-medium text-foreground">
+                            {listingPresentation.label}
                           </span>
-                        ) : null}
-                      </>
-                    )}
-                  </TableCell>
-                  <TableCell>{row.listingStatus ?? NOT_AVAILABLE}</TableCell>
-                  <TableCell className="tabular-nums">{formatSavedInr(row.cogsInput)}</TableCell>
-                  <TableCell className="tabular-nums">{formatSavedInr(row.packingInput)}</TableCell>
-                  <TableCell className="tabular-nums">
-                    {row.gstRateInput ? `${row.gstRateInput}%` : "Not set"}
-                  </TableCell>
-                  <TableCell>
-                    {row.gstMode === "exclusive"
-                      ? "Exclusive"
-                      : row.gstMode === "inclusive"
-                        ? "Inclusive"
-                        : "Not set"}
-                  </TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      aria-label={`Edit costs for ${row.sku}`}
-                      onClick={() => setEditingKey(key)}
-                      className="h-touch md:h-8"
-                    >
-                      Edit Costs
-                    </Button>
-                    <span className="mt-1 block text-caption text-muted-foreground">
-                      {row.updatedAtLabel ?? "Never saved"}
-                    </span>
-                  </TableCell>
+                          {listingPresentation.raw ? (
+                            <span className="block font-mono text-caption text-muted-foreground">
+                              {listingPresentation.raw}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <span className="text-muted-foreground">{NOT_AVAILABLE}</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("cogs") ? (
+                    <TableCell className="tabular-nums">
+                      {cogsText ? (
+                        <span className="font-medium text-foreground">{cogsText}</span>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not configured</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("packing") ? (
+                    <TableCell className="tabular-nums">
+                      {packingText ? (
+                        <span className="font-medium text-foreground">{packingText}</span>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not configured</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("gstRate") ? (
+                    <TableCell className="tabular-nums">
+                      {row.gstRateInput ? (
+                        <span className="font-medium text-foreground">{row.gstRateInput}%</span>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not configured</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("gstMode") ? (
+                    <TableCell>
+                      {row.gstMode === "exclusive" ? (
+                        "Exclusive"
+                      ) : row.gstMode === "inclusive" ? (
+                        "Inclusive"
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not configured</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("status") ? (
+                    <TableCell>
+                      <Badge variant={statusPresentation.tone}>{statusPresentation.label}</Badge>
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("updatedAt") ? (
+                    <TableCell>
+                      <div className="space-y-0.5">
+                        <Badge variant={row.updatedAtLabel ? "neutral" : "warning"}>
+                          {row.updatedAtLabel ? "Saved" : "Unsaved"}
+                        </Badge>
+                        <span className="block text-caption text-muted-foreground">
+                          {row.updatedAtLabel ?? "Never saved"}
+                        </span>
+                      </div>
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("actions") ? (
+                    <TableCell className="text-right">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        aria-label={`Edit costs for ${row.sku}`}
+                        onClick={() => setEditingKey(key)}
+                        className="h-touch md:h-8"
+                      >
+                        Edit Costs
+                      </Button>
+                    </TableCell>
+                  ) : null}
                 </TableRow>
               );
             })}

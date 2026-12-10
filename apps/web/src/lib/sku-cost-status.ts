@@ -133,3 +133,33 @@ export function matchesSkuOverviewFilter(
       return status === "missing_gst" || status === "incomplete" || status === "invalid";
   }
 }
+
+const LISTING_STATUS_LABELS: Record<string, string> = {
+  BUYABLE: "Buyable",
+  DISCOVERABLE: "Discoverable",
+};
+
+export interface ListingStatusPresentation {
+  label: string;
+  raw: string | null;
+}
+
+/**
+ * Converts known SP-API listing status codes (BUYABLE, DISCOVERABLE) into readable labels while
+ * preserving the original raw codes for secondary technical details.
+ */
+export function formatListingStatus(
+  statuses: readonly string[] | null,
+): ListingStatusPresentation | null {
+  if (statuses === null) return null;
+  if (statuses.length === 0) {
+    return { label: "No status returned", raw: null };
+  }
+  const labels = statuses.map((s) => LISTING_STATUS_LABELS[s] ?? s);
+  const raw = statuses.join(", ");
+  const joined = labels.join(", ");
+  return {
+    label: joined,
+    raw: joined === raw ? null : raw,
+  };
+}

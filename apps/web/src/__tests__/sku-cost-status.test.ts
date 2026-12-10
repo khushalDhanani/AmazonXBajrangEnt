@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   computeSkuOverviewCounts,
+  formatListingStatus,
   getSkuConfigStatus,
   getSkuStatusPresentation,
   matchesSkuOverviewFilter,
@@ -106,5 +107,29 @@ describe("computeSkuOverviewCounts and filtering", () => {
     expect(sample.filter((r) => matchesSkuOverviewFilter(r, "missing_packing"))).toHaveLength(1);
     expect(sample.filter((r) => matchesSkuOverviewFilter(r, "incomplete"))).toHaveLength(3);
     expect(sample.filter((r) => matchesSkuOverviewFilter(r, "not_set"))).toHaveLength(5);
+  });
+});
+
+describe("formatListingStatus", () => {
+  it("returns null when listing statuses are unavailable", () => {
+    expect(formatListingStatus(null)).toBeNull();
+  });
+
+  it("maps BUYABLE and DISCOVERABLE while preserving raw codes", () => {
+    expect(formatListingStatus(["BUYABLE", "DISCOVERABLE"])).toEqual({
+      label: "Buyable, Discoverable",
+      raw: "BUYABLE, DISCOVERABLE",
+    });
+  });
+
+  it("handles empty status arrays and unknown statuses without inventing labels", () => {
+    expect(formatListingStatus([])).toEqual({
+      label: "No status returned",
+      raw: null,
+    });
+    expect(formatListingStatus(["CUSTOM_STATUS"])).toEqual({
+      label: "CUSTOM_STATUS",
+      raw: null,
+    });
   });
 });

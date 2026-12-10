@@ -37,6 +37,8 @@ function toView(row: SkuCatalogRow): SkuCostRowView {
     title: row.title,
     titleReason: row.titleReason,
     listingStatus: listingStatus(row),
+    listingStatuses: row.listing?.statuses ?? null,
+    imageUrl: null,
     sources: [
       row.listing ? "Listings API" : null,
       row.inOrders ? "Orders API" : null,
@@ -47,6 +49,7 @@ function toView(row: SkuCatalogRow): SkuCostRowView {
     packingInput: formatPaiseInput(row.packagingMinor),
     gstRateInput: formatGstRateInput(row.gstRateBp),
     gstMode: row.gstMode === "inclusive" || row.gstMode === "exclusive" ? row.gstMode : null,
+    updatedAtIso: row.updatedAt ? row.updatedAt.toISOString() : null,
     updatedAtLabel: row.updatedAt ? `Saved ${formatDateTime(row.updatedAt.toISOString())}` : null,
   };
 }
