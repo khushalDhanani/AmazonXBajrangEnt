@@ -480,4 +480,19 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     ).toBeVisible();
     await expect(row).toContainText("₹8.00");
   });
+
+  test("SKU Costs renders cleanly without horizontal overflow across desktop and mobile viewports", async ({
+    page,
+  }) => {
+    await page.goto("/sku-costs");
+    for (const width of [1920, 1440, 1366, 768, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(page.getByRole("region", { name: "SKU cost overview" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "SKU costs" })).toBeVisible();
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
+    }
+  });
 });

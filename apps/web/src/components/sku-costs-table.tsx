@@ -204,6 +204,7 @@ function SortableHeader({
   activeDir,
   onSort,
   alignRight = false,
+  className,
 }: {
   label: string;
   field: SortField;
@@ -211,19 +212,21 @@ function SortableHeader({
   activeDir: SortDir;
   onSort: (field: SortField) => void;
   alignRight?: boolean;
+  className?: string;
 }) {
   const isActive = activeField === field;
   const Icon = isActive ? (activeDir === "asc" ? ArrowUp : ArrowDown) : ChevronsUpDown;
   return (
     <TableHead
       aria-sort={isActive ? (activeDir === "asc" ? "ascending" : "descending") : "none"}
-      className={cn("sticky top-0 z-10 bg-card", alignRight && "text-right")}
+      className={cn("sticky top-0 z-10 bg-card", alignRight && "text-right", className)}
     >
       <button
         type="button"
         onClick={() => onSort(field)}
         className={cn(
           "inline-flex items-center gap-1 font-semibold hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          alignRight && "ml-auto",
           isActive && "text-foreground",
         )}
       >
@@ -568,7 +571,10 @@ export function SkuCostsTable({
 
   return (
     <div className="space-y-4">
-      <section aria-label="SKU cost overview" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <section
+        aria-label="SKU cost overview"
+        className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5"
+      >
         {overviewCards.map((card) => {
           const isActive = filter === card.id;
           return (
@@ -577,7 +583,10 @@ export function SkuCostsTable({
               type="button"
               aria-pressed={isActive}
               onClick={() => applyFilter(card.id !== "all" && isActive ? "all" : card.id)}
-              className="group/stat block rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className={cn(
+                "group/stat block rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                card.id === "all" && "col-span-2 sm:col-span-1",
+              )}
             >
               <Card
                 size="sm"
@@ -699,7 +708,7 @@ export function SkuCostsTable({
         aria-label="Filter SKUs"
         className="flex flex-wrap items-end gap-2.5 rounded-xl border bg-card p-3 shadow-xs"
       >
-        <div className="grid min-w-56 flex-1 gap-1">
+        <div className="grid w-full min-w-0 gap-1 sm:min-w-56 sm:flex-1">
           <label htmlFor="sku-search" className="text-caption font-medium">
             Search
           </label>
@@ -854,6 +863,7 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  className="hidden md:table-cell"
                 />
               ) : null}
               {isColumnVisible("asin") ? (
@@ -863,6 +873,7 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  className="hidden md:table-cell"
                 />
               ) : null}
               {isColumnVisible("listingStatus") ? (
@@ -872,6 +883,7 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  className="hidden lg:table-cell"
                 />
               ) : null}
               {isColumnVisible("cogs") ? (
@@ -881,6 +893,8 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  alignRight
+                  className="hidden sm:table-cell"
                 />
               ) : null}
               {isColumnVisible("packing") ? (
@@ -890,6 +904,8 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  alignRight
+                  className="hidden md:table-cell"
                 />
               ) : null}
               {isColumnVisible("gstRate") ? (
@@ -899,10 +915,14 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  alignRight
+                  className="hidden lg:table-cell"
                 />
               ) : null}
               {isColumnVisible("gstMode") ? (
-                <TableHead className="sticky top-0 z-10 bg-card">GST mode</TableHead>
+                <TableHead className="sticky top-0 z-10 hidden bg-card lg:table-cell">
+                  GST mode
+                </TableHead>
               ) : null}
               {isColumnVisible("status") ? (
                 <SortableHeader
@@ -920,6 +940,7 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                  className="hidden lg:table-cell"
                 />
               ) : null}
               {isColumnVisible("actions") ? (
@@ -955,7 +976,7 @@ export function SkuCostsTable({
                     />
                   </TableCell>
                   {isColumnVisible("product") ? (
-                    <TableCell className="min-w-64 max-w-80 whitespace-normal">
+                    <TableCell className="min-w-44 max-w-80 whitespace-normal sm:min-w-64">
                       <div className="flex items-start gap-2.5">
                         {row.imageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
@@ -1034,17 +1055,17 @@ export function SkuCostsTable({
                     </TableCell>
                   ) : null}
                   {isColumnVisible("sku") ? (
-                    <TableCell className="font-mono text-caption font-semibold">
+                    <TableCell className="hidden font-mono text-caption font-semibold md:table-cell">
                       {row.sku}
                     </TableCell>
                   ) : null}
                   {isColumnVisible("asin") ? (
-                    <TableCell className="font-mono text-caption">
+                    <TableCell className="hidden font-mono text-caption md:table-cell">
                       {row.asin ?? NOT_AVAILABLE}
                     </TableCell>
                   ) : null}
                   {isColumnVisible("listingStatus") ? (
-                    <TableCell>
+                    <TableCell className="hidden lg:table-cell">
                       {listingPresentation ? (
                         <div>
                           <span className="font-medium text-foreground">
@@ -1062,7 +1083,7 @@ export function SkuCostsTable({
                     </TableCell>
                   ) : null}
                   {isColumnVisible("cogs") ? (
-                    <TableCell className="tabular-nums">
+                    <TableCell className="hidden text-right tabular-nums sm:table-cell">
                       {cogsText ? (
                         <span className="font-medium text-foreground">{cogsText}</span>
                       ) : (
@@ -1071,7 +1092,7 @@ export function SkuCostsTable({
                     </TableCell>
                   ) : null}
                   {isColumnVisible("packing") ? (
-                    <TableCell className="tabular-nums">
+                    <TableCell className="hidden text-right tabular-nums md:table-cell">
                       {packingText ? (
                         <span className="font-medium text-foreground">{packingText}</span>
                       ) : (
@@ -1080,7 +1101,7 @@ export function SkuCostsTable({
                     </TableCell>
                   ) : null}
                   {isColumnVisible("gstRate") ? (
-                    <TableCell className="tabular-nums">
+                    <TableCell className="hidden text-right tabular-nums lg:table-cell">
                       {row.gstRateInput ? (
                         <span className="font-medium text-foreground">{row.gstRateInput}%</span>
                       ) : (
@@ -1089,7 +1110,7 @@ export function SkuCostsTable({
                     </TableCell>
                   ) : null}
                   {isColumnVisible("gstMode") ? (
-                    <TableCell>
+                    <TableCell className="hidden lg:table-cell">
                       {row.gstMode === "exclusive" ? (
                         "Exclusive"
                       ) : row.gstMode === "inclusive" ? (
@@ -1105,9 +1126,9 @@ export function SkuCostsTable({
                     </TableCell>
                   ) : null}
                   {isColumnVisible("updatedAt") ? (
-                    <TableCell>
+                    <TableCell className="hidden lg:table-cell">
                       <div className="space-y-0.5">
-                        <Badge variant={row.updatedAtLabel ? "neutral" : "warning"}>
+                        <Badge variant={row.updatedAtLabel ? "success" : "warning"}>
                           {row.updatedAtLabel ? "Saved" : "Unsaved"}
                         </Badge>
                         <span className="block text-caption text-muted-foreground">
