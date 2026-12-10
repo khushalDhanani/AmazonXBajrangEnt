@@ -101,9 +101,9 @@ export async function signIn(page: Page): Promise<void> {
   expect(response.status(), "E2E login failed").toBe(200);
 }
 
-/** Orders, Finance and SKU costs tables scroll inside a box sized to the screen below the top bar. */
+/** Orders and SKU costs tables scroll inside a box sized to the screen below the top bar. */
 export async function expectTablesFillScreenBelowTopBar(page: Page): Promise<void> {
-  for (const path of ["/orders", "/finance", "/sku-costs"]) {
+  for (const path of ["/orders", "/sku-costs"]) {
     await page.goto(path);
     const table = page.getByRole("main").getByRole("table").first();
     await expect(table).toBeVisible();

@@ -14,40 +14,31 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     const metrics = page.getByRole("region", { name: "Finance metrics" });
     // All synthetic finance fixtures are DEFERRED: 649.48 + 783.76 - 56.64 = 1376.60 is shown as
     // deferred, never as posted settlement, fees or profit.
-    await expect(metrics).toContainText("Deferred");
+    await expect(metrics).toContainText("Deferred amount");
     await expect(metrics).toContainText("₹1,376.60");
     await expect(metrics).toContainText("Amazon, not yet released, 3 order(s)");
     await expect(metrics).toContainText("No posted orders yet");
     await expect(metrics).not.toContainText("-₹258.42");
     await expect(metrics).toContainText("Not available");
     // 12 orders - 2 cancelled - 3 settled = 7 pending.
-    await expect(metrics.getByText("7", { exact: true })).toBeVisible();
+    await expect(page.getByText("Pending finances: 7")).toBeVisible();
 
-    const table = page.getByRole("region", { name: "Orders and finance" });
-    await expect(table.getByRole("columnheader", { name: "Promotions" })).toBeVisible();
-    await expect(
-      table.getByRole("columnheader", { name: "Amazon Finances API transactions" }),
-    ).toBeVisible();
-    // Finance is Amazon data only: no SKU cost or profit columns, card or tabs.
-    for (const name of ["COGS", "Packaging", "GST", "Total cost", "Net profit"]) {
-      await expect(table.getByRole("columnheader", { name, exact: true })).toHaveCount(0);
+    // Finance navigation structure (Overview active; future sections disabled as Soon).
+    const financeNav = page.getByRole("navigation", { name: "Finance sections" });
+    await expect(financeNav.getByRole("link", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    for (const label of ["Settlements", "Transactions", "Fee Analysis", "Reconciliation"]) {
+      await expect(financeNav.getByText(label)).toBeVisible();
     }
+
+    // Finance overview has no order-level table, no SKU cost/profit columns, and no tabs.
+    await expect(page.getByRole("table")).toHaveCount(0);
     await expect(metrics.getByText("Net profit", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("tab")).toHaveCount(0);
-    await expect(page.getByRole("option", { name: "Missing SKU costs" })).toHaveCount(0);
 
-    const rowPartial = page.getByRole("row").filter({ hasText: "408-1000002-2222222" });
-    await expect(rowPartial).toContainText("Deferred");
-    await expect(rowPartial).toContainText("₹719.49");
-    await expect(rowPartial).toContainText("-₹5.00");
-    await expect(rowPartial).toContainText("₹783.76");
-    await expect(rowPartial).toContainText("Not yet released");
-    await expect(rowPartial).not.toContainText("COGS not set");
-
-    const rowCancelled = page.getByRole("row").filter({ hasText: "408-1000004-4444444" });
-    await expect(rowCancelled).toContainText("Not applicable");
-    await expect(rowCancelled).not.toContainText("₹0.00");
-
+    await expect(page.getByRole("region", { name: "Financial breakdown" })).toBeVisible();
     await expect(page.getByText("Unclassified breakdown lines")).toBeVisible();
     await expect(page.getByText("SyntheticUnknownCharge")).toBeVisible();
   });

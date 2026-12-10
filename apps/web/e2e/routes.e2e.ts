@@ -48,11 +48,7 @@ test.describe("routes (production build)", () => {
     await expect(metrics.getByRole("link")).toHaveCount(1);
     await metrics.getByRole("link", { name: /Fees pending/ }).click();
     await expect(page).toHaveURL(/\/finance\?status=pending$/);
-    await expect(page.getByRole("combobox", { name: "Finance status" })).toHaveText(
-      "Pending finances",
-    );
-    const table = page.getByRole("region", { name: "Orders and finance" });
-    await expect(table.locator("tbody").getByRole("row")).toHaveCount(7);
+    await expect(page.getByText("Pending finances: 7")).toBeVisible();
   });
 
   test("Orders, Finance and SKU costs tables fill the screen below the top bar", async ({

@@ -30,11 +30,11 @@ test.describe("empty database (seller account, no synced orders)", () => {
     const response = await page.goto("/finance");
     expect(response?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1, name: "Finance" })).toBeVisible();
-    await expect(page.getByText("No orders synced yet", { exact: true })).toBeVisible();
+    await expect(page.getByText("No financial data synced yet", { exact: true })).toBeVisible();
     const metrics = page.getByRole("region", { name: "Finance metrics" });
-    // Net settlement, Deferred and Amazon fees.
-    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(3);
-    await expect(metrics.getByText("0", { exact: true })).toBeVisible();
+    // All 6 financial overview cards show "Not available" when empty, never fake zeros.
+    await expect(metrics.getByText("Not available", { exact: true })).toHaveCount(6);
+    await expect(page.getByText("Pending finances: 0", { exact: true })).toBeVisible();
   });
 
   test("SKU Costs shows its empty state", async ({ page }) => {
