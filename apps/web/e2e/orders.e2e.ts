@@ -39,7 +39,10 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
       if ((await cells.count()) === 0) continue; // header row
       // Fixture orders carry no grand total: it must say so, never show zero.
       await expect(cells.nth(totalColumn)).toHaveText("Not available");
-      const status = (await cells.nth(statusColumn).textContent())?.trim() ?? "";
+      const status =
+        (
+          await cells.nth(statusColumn).locator('[data-slot="badge"]').first().textContent()
+        )?.trim() ?? "";
       // One status per order: Amazon's, or Returned / Partially returned / Delivered.
       expect(ORDER_STATUS_LABELS.has(status), `unexpected status text "${status}"`).toBe(true);
     }

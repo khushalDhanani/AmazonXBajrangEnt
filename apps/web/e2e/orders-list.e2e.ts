@@ -167,24 +167,24 @@ test.describe("orders list (synthetic test fixtures)", () => {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("menu")).toBeHidden();
     }
-    const programsHeader = page.getByRole("columnheader", { name: "Programs" });
+    const fulfilmentHeader = page.getByRole("columnheader", { name: "Fulfilment" });
 
     await page.goto("/orders");
-    await expect(programsHeader).toBeVisible();
+    await expect(fulfilmentHeader).toBeVisible();
 
-    await toggleColumn("Programs");
-    await expect(programsHeader).toHaveCount(0);
+    await toggleColumn("Fulfilment");
+    await expect(fulfilmentHeader).toHaveCount(0);
     await expect(page.getByRole("columnheader", { name: /^Status/ })).toBeVisible();
 
     await page.reload();
     await expect(orderLinks(page)).toHaveCount(SEEDED_ORDER_COUNT);
-    await expect(programsHeader).toHaveCount(0);
+    await expect(fulfilmentHeader).toHaveCount(0);
 
-    await toggleColumn("Programs");
-    await expect(programsHeader).toBeVisible();
+    await toggleColumn("Fulfilment");
+    await expect(fulfilmentHeader).toBeVisible();
     await page.reload();
     await expect(orderLinks(page)).toHaveCount(SEEDED_ORDER_COUNT);
-    await expect(programsHeader).toBeVisible();
+    await expect(fulfilmentHeader).toBeVisible();
   });
 
   test("Refresh re-reads the data from the server without leaving the page", async ({ page }) => {
