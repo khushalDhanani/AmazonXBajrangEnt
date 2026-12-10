@@ -2,6 +2,7 @@
 
 import type { OrderListItemPreview, OrderListPackagePreview } from "@amazonxbaj/db";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Check,
@@ -20,6 +21,7 @@ import { useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { CopyTextButton } from "@/components/order-detail/copy-text-button";
 import { buildOrdersCsv, formatProgramLabel } from "@/components/orders/orders-labels";
+import type { AttentionInfo, ShipmentIndicator } from "@/components/orders/shipment-intelligence";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -65,6 +67,8 @@ export interface OrdersTableRow {
   total: string;
   programs: string[];
   packagesPreview: OrderListPackagePreview[];
+  shipmentIndicator: ShipmentIndicator;
+  attentionInfo: AttentionInfo | null;
   lastUpdated: string;
   lastUpdatedRelative: string;
 }
@@ -224,19 +228,30 @@ function ItemsCell({ row }: { row: OrdersTableRow }) {
 }
 
 function TrackingCell({ row }: { row: OrdersTableRow }) {
-  if (row.packagesPreview.length === 0) {
-    return <span className="text-caption text-muted-foreground">No tracking</span>;
-  }
+  const trackedPackages = row.packagesPreview.filter(
+    (pkg): pkg is OrderListPackagePreview & { trackingNumber: string } =>
+      Boolean(pkg.trackingNumber),
+  );
+
   return (
     <div className="space-y-1">
-      {row.packagesPreview.map((pkg) => (
-        <div key={pkg.trackingNumber} className="flex flex-wrap items-center gap-1">
-          <CopyTextButton value={pkg.trackingNumber} label={`tracking ${pkg.trackingNumber}`} />
-          {pkg.carrier ? (
-            <span className="text-caption text-muted-foreground">{pkg.carrier}</span>
-          ) : null}
+      <Badge variant={row.shipmentIndicator.tone} className="font-normal">
+        {row.shipmentIndicator.label}
+      </Badge>
+      {trackedPackages.length === 0 ? (
+        <div className="text-caption text-muted-foreground">No tracking</div>
+      ) : (
+        <div className="space-y-1">
+          {trackedPackages.map((pkg) => (
+            <div key={pkg.trackingNumber} className="flex flex-wrap items-center gap-1">
+              <CopyTextButton value={pkg.trackingNumber} label={`tracking ${pkg.trackingNumber}`} />
+              {pkg.carrier ? (
+                <span className="text-caption text-muted-foreground">{pkg.carrier}</span>
+              ) : null}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -250,7 +265,34 @@ function cellContent(row: OrdersTableRow, key: OrderColumnKey, detailHref: strin
     case "total":
       return <span className="font-medium tabular-nums whitespace-nowrap">{row.total}</span>;
     case "status":
-      return row.status ? <StatusBadge kind="order" status={row.status} /> : "—";
+      return (
+        <div className="space-y-1">
+          {row.status ? <StatusBadge kind="order" status={row.status} /> : "—"}
+          {row.attentionInfo ? (
+            <div
+              className={cn(
+                "flex items-start gap-1 text-caption",
+                row.attentionInfo.tone === "danger"
+                  ? "text-status-danger-fg"
+                  : "text-status-warning-fg",
+              )}
+            >
+              <AlertTriangle aria-hidden="true" className="mt-0.5 size-3 shrink-0" />
+              <div className="space-y-0.5">
+                <div className="font-medium">{row.attentionInfo.reason}</div>
+                {row.attentionInfo.deadlineLabel ? (
+                  <div className="text-muted-foreground">{row.attentionInfo.deadlineLabel}</div>
+                ) : null}
+                {row.attentionInfo.recommendedAction ? (
+                  <div className="text-muted-foreground">
+                    Next: {row.attentionInfo.recommendedAction}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      );
     case "channel":
       return (
         <div className="space-y-1">
@@ -301,7 +343,9 @@ function RowActionsCell({ row, detailHref }: { row: OrdersTableRow; detailHref: 
     }
   }
 
-  const trackingNumbers = row.packagesPreview.map((p) => p.trackingNumber);
+  const trackingNumbers = row.packagesPreview
+    .map((p) => p.trackingNumber)
+    .filter((t): t is string => Boolean(t));
 
   return (
     <div className="flex items-center gap-1">
@@ -384,7 +428,10 @@ function downloadOrdersCsv(rows: OrdersTableRow[]) {
       status: row.status,
       channel: row.channel,
       marketplace: row.marketplaceName,
-      trackingSummary: row.packagesPreview.map((p) => p.trackingNumber).join(" | "),
+      trackingSummary: row.packagesPreview
+        .map((p) => p.trackingNumber)
+        .filter((t): t is string => Boolean(t))
+        .join(" | "),
       lastUpdated: row.lastUpdated,
     })),
   );

@@ -54,7 +54,10 @@ export async function GET(request: Request) {
       status: order.displayStatus,
       channel: formatChannelLabel(order.fulfilledBy),
       marketplace: formatText(marketplaceDisplayName(order.marketplaceId)),
-      trackingSummary: order.packagesPreview.map((p) => p.trackingNumber).join(" | "),
+      trackingSummary: order.packagesPreview
+        .map((p) => p.trackingNumber)
+        .filter((t): t is string => Boolean(t))
+        .join(" | "),
       lastUpdated: formatDateTime(order.lastUpdatedTime.toISOString()),
     })),
   );

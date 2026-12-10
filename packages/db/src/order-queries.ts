@@ -39,8 +39,12 @@ export interface OrderListItemPreview {
 }
 
 export interface OrderListPackagePreview {
-  trackingNumber: string;
+  trackingNumber: string | null;
   carrier: string | null;
+  status: string | null;
+  detailedStatus: string | null;
+  packageCreatedTime: string | null;
+  shipTime: string | null;
 }
 
 export interface OrderListRow {
@@ -50,6 +54,8 @@ export interface OrderListRow {
   marketplaceId: string | null;
   createdTime: Date;
   lastUpdatedTime: Date;
+  shipByLatest: Date | null;
+  deliverByLatest: Date | null;
   fulfillmentStatus: string | null;
   fulfilledBy: string | null;
   programs: string[] | null;
@@ -301,7 +307,9 @@ function escapeLikePattern(value: string): string {
  * Real operational conditions requiring seller attention:
  * 1. Returned, partially returned, or unfulfillable orders.
  * 2. Unshipped / partially shipped orders whose ship-by deadline is overdue or within 24 hours.
- * 3. Non-cancelled orders with at least one package marked UNDELIVERABLE.
+ * 3. Non-cancelled orders with package exceptions (UNDELIVERABLE, PICKUP_FAILED, DELIVERY_FAILED,
+ *    DELAYED, RETURNED_TO_SELLER, RTO).
+ * 4. Shipped / partially shipped MERCHANT orders with no tracking number.
  */
 function buildNeedsAttentionCondition(now: Date): SQL {
   const lateRiskCutoff = new Date(now.getTime() + LATE_RISK_WINDOW_MS);
@@ -316,8 +324,22 @@ function buildNeedsAttentionCondition(now: Date): SQL {
       sql`(${orders.fulfillmentStatus} IS DISTINCT FROM 'CANCELLED' AND EXISTS (
         SELECT 1 FROM ${orderPackages}
         WHERE ${orderPackages.orderId} = ${orders.id}
-          AND ${orderPackages.status} = 'UNDELIVERABLE'
+          AND (
+            ${orderPackages.status} = 'UNDELIVERABLE'
+            OR ${orderPackages.detailedStatus} ILIKE '%PICKUP_FAILED%'
+            OR ${orderPackages.detailedStatus} ILIKE '%DELIVERY_FAILED%'
+            OR ${orderPackages.detailedStatus} ILIKE '%DELAYED%'
+            OR ${orderPackages.detailedStatus} ILIKE '%RETURNED_TO_SELLER%'
+            OR ${orderPackages.detailedStatus} ILIKE '%RTO%'
+          )
       ))`,
+      sql`(${orders.fulfillmentStatus} IN ('SHIPPED', 'PARTIALLY_SHIPPED')
+        AND ${orders.fulfilledBy} = 'MERCHANT'
+        AND NOT EXISTS (
+          SELECT 1 FROM ${orderPackages}
+          WHERE ${orderPackages.orderId} = ${orders.id}
+            AND ${orderPackages.trackingNumber} IS NOT NULL
+        ))`,
     ) ?? sql`false`
   );
 }
@@ -449,6 +471,8 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
       marketplaceId: orders.marketplaceId,
       createdTime: orders.createdTime,
       lastUpdatedTime: orders.lastUpdatedTime,
+      shipByLatest: orders.shipByLatest,
+      deliverByLatest: orders.deliverByLatest,
       fulfillmentStatus: orders.fulfillmentStatus,
       fulfilledBy: orders.fulfilledBy,
       programs: orders.programs,
@@ -462,11 +486,15 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
       >`coalesce((select array_agg(distinct ${orderPackages.trackingNumber})
         from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}
         and ${orderPackages.trackingNumber} is not null), '{}')`,
-      packagesPreview: sql<
-        OrderListPackagePreview[]
-      >`coalesce((select json_agg(json_build_object('trackingNumber', ${orderPackages.trackingNumber}, 'carrier', ${orderPackages.carrier}) order by ${orderPackages.packageReferenceId})
-        from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}
-        and ${orderPackages.trackingNumber} is not null), '[]'::json)`,
+      packagesPreview: sql<OrderListPackagePreview[]>`coalesce((select json_agg(json_build_object(
+          'trackingNumber', ${orderPackages.trackingNumber},
+          'carrier', ${orderPackages.carrier},
+          'status', ${orderPackages.status},
+          'detailedStatus', ${orderPackages.detailedStatus},
+          'packageCreatedTime', ${orderPackages.packageCreatedTime},
+          'shipTime', ${orderPackages.shipTime}
+        ) order by ${orderPackages.packageReferenceId})
+        from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}), '[]'::json)`,
       grandTotalMinor: orders.grandTotalMinor,
       currency: orders.currency,
       displayStatus: orders.displayStatus,

@@ -18,6 +18,10 @@ import { OrdersFilters } from "@/components/orders/orders-filters";
 import { formatChannelLabel, formatRelativeAge } from "@/components/orders/orders-labels";
 import { OrdersSummaryCards } from "@/components/orders/orders-summary-cards";
 import {
+  deriveAttentionInfo,
+  deriveShipmentIndicator,
+} from "@/components/orders/shipment-intelligence";
+import {
   OrdersTable,
   type ColumnSort,
   type OrderColumnKey,
@@ -58,6 +62,7 @@ const SORTABLE: Partial<Record<"orderId" | OrderColumnKey, OrderSortField>> = {
 
 function toTableRow(order: OrderListRow, nowIso: string): OrdersTableRow {
   const lastUpdatedIso = order.lastUpdatedTime.toISOString();
+  const shipByLatestIso = order.shipByLatest ? order.shipByLatest.toISOString() : null;
   return {
     id: order.id,
     orderId: order.amazonOrderId,
@@ -71,6 +76,19 @@ function toTableRow(order: OrderListRow, nowIso: string): OrdersTableRow {
     total: formatStoredAmount(order.grandTotalMinor, order.currency),
     programs: order.programs ?? [],
     packagesPreview: order.packagesPreview,
+    shipmentIndicator: deriveShipmentIndicator(
+      order.packagesPreview,
+      order.fulfillmentStatus,
+      order.displayStatus,
+    ),
+    attentionInfo: deriveAttentionInfo({
+      fulfillmentStatus: order.fulfillmentStatus,
+      displayStatus: order.displayStatus,
+      fulfilledBy: order.fulfilledBy,
+      shipByLatestIso,
+      packages: order.packagesPreview,
+      nowIso,
+    }),
     lastUpdated: formatDateTime(lastUpdatedIso),
     lastUpdatedRelative: formatRelativeAge(lastUpdatedIso, nowIso),
   };
