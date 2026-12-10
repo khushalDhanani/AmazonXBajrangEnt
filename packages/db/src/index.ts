@@ -132,6 +132,7 @@ export {
 export {
   bulkUpsertSkuCosts,
   getSkuCostMapForAccount,
+  listSkuCostVersions,
   SkuCostInputError,
   listSkuCatalog,
   upsertSkuCost,

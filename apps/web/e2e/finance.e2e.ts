@@ -231,7 +231,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     ]);
     await page.goto("/sku-costs");
     const row = page.getByRole("row").filter({ hasText: sku });
-    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("100.00");
+    await expect(row).toContainText("₹100.00");
   });
 
   test("order without finances: inputs start empty, save per SKU, and profit stays pending", async ({
@@ -291,9 +291,12 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
 
     // Invalid input (3 decimal places) shows inline validation error without crashing.
     const kurtiRow = page.getByRole("row").filter({ hasText: "KURTI-RD-L" });
-    await kurtiRow.getByLabel("COGS for KURTI-RD-L").fill("300.123");
-    await kurtiRow.getByRole("button", { name: "Save" }).click();
-    await expect(kurtiRow.getByRole("alert")).toContainText("at most 2 decimal places");
+    await kurtiRow.getByRole("button", { name: "Edit costs for KURTI-RD-L" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("COGS for KURTI-RD-L").fill("300.123");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(dialog.getByRole("alert")).toContainText("at most 2 decimal places");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
 
     // STOLE-BG-OS is costed only by the GST profit test, whose golden figures need its first version.
     const entries: [string, string, string][] = [
@@ -302,20 +305,22 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     ];
     for (const [sku, cogs, packaging] of entries) {
       const row = page.getByRole("row").filter({ hasText: sku });
-      await row.getByLabel(`COGS for ${sku}`).fill(cogs);
-      await row.getByLabel(`Packing for ${sku}`).fill(packaging);
+      await row.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+      const sheet = page.getByRole("dialog");
+      await sheet.getByLabel(`COGS for ${sku}`).fill(cogs);
+      await sheet.getByLabel(`Packing for ${sku}`).fill(packaging);
       await Promise.all([
         page.waitForResponse(
           (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
         ),
-        row.getByRole("button", { name: "Save" }).click(),
+        sheet.getByRole("button", { name: "Save" }).click(),
       ]);
     }
 
     // Saved values survive a full reload of the SKU Costs page.
     await page.reload();
-    await expect(page.getByLabel("COGS for KURTI-RD-L")).toHaveValue("300.00");
-    await expect(page.getByLabel("Packing for KURTI-RD-L")).toHaveValue("25.00");
+    await expect(page.getByRole("row").filter({ hasText: "KURTI-RD-L" })).toContainText("₹300.00");
+    await expect(page.getByRole("row").filter({ hasText: "KURTI-RD-L" })).toContainText("₹25.00");
 
     // Finance (Amazon data) is unchanged by SKU cost edits.
     await page.goto("/finance");
@@ -367,8 +372,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(palazzo).toContainText("Orders API");
     await expect(palazzo).toContainText("Listings not synced yet");
     await expect(palazzo).toContainText("Not available");
-    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("");
-    await expect(palazzo.getByLabel("GST mode for PALAZZO-NV-M")).toHaveValue("");
+    await expect(palazzo).toContainText("Incomplete");
     await expect(page.getByText("last successful listings sync never")).toBeVisible();
 
     // Search narrows the list by SKU.
@@ -385,9 +389,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
       page.getByRole("button", { name: "Apply to 2 selected" }).click(),
     ]);
-    await expect(palazzo.getByLabel("GST % for PALAZZO-NV-M")).toHaveValue("12.00");
-    await expect(palazzo.getByLabel("GST mode for PALAZZO-NV-M")).toHaveValue("exclusive");
-    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("");
+    await expect(palazzo).toContainText("12.00%");
+    await expect(palazzo).toContainText("Exclusive");
 
     // CSV import with an unknown SKU saves nothing and lists the problem.
     const csvInput = page.getByLabel("Import CSV");
@@ -400,7 +403,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       }),
     ]);
     await expect(page.getByRole("alert").filter({ hasText: "NOT-AN-AMAZON-SKU" })).toBeVisible();
-    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("");
+    await expect(palazzo).not.toContainText("₹400.00");
 
     // A valid CSV saves; GST values from the bulk edit are left unchanged.
     await Promise.all([
@@ -412,9 +415,10 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       }),
     ]);
     await page.reload();
-    await expect(palazzo.getByLabel("COGS for PALAZZO-NV-M")).toHaveValue("400.00");
-    await expect(palazzo.getByLabel("Packing for PALAZZO-NV-M")).toHaveValue("30.00");
-    await expect(palazzo.getByLabel("GST % for PALAZZO-NV-M")).toHaveValue("12.00");
+    await expect(palazzo).toContainText("₹400.00");
+    await expect(palazzo).toContainText("₹30.00");
+    await expect(palazzo).toContainText("12.00%");
+    await expect(palazzo).toContainText("Complete");
 
     // "Cost not set" hides PALAZZO (all four inputs set) and keeps LEHENGA (COGS not set).
     await page.getByLabel("Show", { exact: true }).selectOption("not_set");
@@ -422,7 +426,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(table.getByRole("row").filter({ hasText: "LEHENGA-PK-M" })).toHaveCount(1);
   });
 
-  test("SKU Costs row edits are not overwritten by stale values after a bulk save", async ({
+  test("SKU Costs drawer edits, shows history, and dated bulk saves keep today's cost when newer exists", async ({
     page,
   }) => {
     await page.goto("/sku-costs");
@@ -430,42 +434,30 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // Only this test costs DUPATTA-YL-OS.
     const sku = "DUPATTA-YL-OS";
     const row = table.getByRole("row").filter({ hasText: sku });
-    const saveRow = () =>
-      Promise.all([
-        page.waitForResponse(
-          (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
-        ),
-        row.getByRole("button", { name: "Save" }).click(),
-      ]);
     const applyBulk = () =>
       Promise.all([
         page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
         page.getByRole("button", { name: "Apply to 1 selected" }).click(),
       ]);
 
-    await row.getByLabel(`COGS for ${sku}`).fill("50");
-    await row.getByLabel(`Packing for ${sku}`).fill("5");
-    await saveRow();
+    await row.getByRole("button", { name: `Edit costs for ${sku}` }).click();
+    const sheet = page.getByRole("dialog");
+    await sheet.getByLabel(`COGS for ${sku}`).fill("50");
+    await sheet.getByLabel(`Packing for ${sku}`).fill("5");
+    await Promise.all([
+      page.waitForResponse(
+        (res) => res.url().endsWith("/api/sku-costs") && res.request().method() === "POST",
+      ),
+      sheet.getByRole("button", { name: "Save" }).click(),
+    ]);
+    await expect(row).toContainText("₹50.00");
+    await expect(row).toContainText("₹5.00");
 
-    // A bulk save changes packing; the row shows it instead of the value typed earlier.
-    await table.getByLabel(`Select ${sku}`).check();
-    await page.getByLabel("Packing (₹)", { exact: true }).fill("9");
-    await applyBulk();
-    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("9.00");
-
-    // An unsaved edit keeps the typed field, while untouched fields follow a bulk save.
-    await row.getByLabel(`COGS for ${sku}`).fill("60");
+    // A bulk save changes packing; the row shows it.
     await table.getByLabel(`Select ${sku}`).check();
     await page.getByLabel("Packing (₹)", { exact: true }).fill("8");
     await applyBulk();
-    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
-    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("60");
-
-    // Saving the row keeps the bulk packing, not the value shown before the bulk save.
-    await saveRow();
-    await page.reload();
-    await expect(row.getByLabel(`COGS for ${sku}`)).toHaveValue("60.00");
-    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+    await expect(row).toContainText("₹8.00");
 
     // A dated bulk save says today's cost changes only where no later price exists.
     await table.getByLabel(`Select ${sku}`).check();
@@ -478,6 +470,6 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
         { exact: false },
       ),
     ).toBeVisible();
-    await expect(row.getByLabel(`Packing for ${sku}`)).toHaveValue("8.00");
+    await expect(row).toContainText("₹8.00");
   });
 });

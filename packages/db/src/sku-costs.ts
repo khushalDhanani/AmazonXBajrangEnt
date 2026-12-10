@@ -1,5 +1,5 @@
 import { IST_OFFSET_MS, istDayStart } from "@amazonxbaj/shared";
-import { and, asc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { Database } from "./db.ts";
 import { costVersionsAt, type GstMode } from "./finance-summary.ts";
 import {
@@ -483,4 +483,20 @@ export async function getSkuCostMapForAccount(
     .from(skuCosts)
     .where(and(eq(skuCosts.sellerAccountId, sellerAccountId)));
   return new Map(rows.map((row) => [row.sku, row]));
+}
+
+/**
+ * Lists all effective-dated cost versions for a SKU, newest first (`effectiveFrom` DESC, then
+ * `createdAt` DESC), so the UI can show historical changes without modifying them.
+ */
+export async function listSkuCostVersions(
+  db: Pick<Database, "select">,
+  sellerAccountId: string,
+  sku: string,
+): Promise<(typeof skuCostVersions.$inferSelect)[]> {
+  return db
+    .select()
+    .from(skuCostVersions)
+    .where(and(eq(skuCostVersions.sellerAccountId, sellerAccountId), eq(skuCostVersions.sku, sku)))
+    .orderBy(desc(skuCostVersions.effectiveFrom), desc(skuCostVersions.createdAt));
 }

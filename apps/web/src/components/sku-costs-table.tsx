@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
+import { SkuCostEditSheet, type SkuCostRowView } from "@/components/sku-cost-edit-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,8 +17,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { NOT_AVAILABLE } from "@/lib/format";
-import { parseGstRateInput, parseInrInput } from "@/lib/inr-input";
+import { formatINR, NOT_AVAILABLE } from "@/lib/format";
+import { parseInrInput } from "@/lib/inr-input";
+import { NETWORK_ERROR, postSkuCost, type SavedSkuCost } from "@/lib/sku-cost-api";
 import {
   parseSkuCostCsv,
   SKU_COST_CSV_COLUMNS,
@@ -32,85 +34,15 @@ import {
 } from "@/lib/sku-cost-status";
 import { cn } from "@/lib/utils";
 
-type GstModeInput = "inclusive" | "exclusive";
-
-export interface SkuCostRowView {
-  sellerAccountId: string;
-  sku: string;
-  /** Null when Amazon returned no ASIN, or sources disagree (then a flag explains). */
-  asin: string | null;
-  /** Catalog Items API title; null when not available. */
-  title: string | null;
-  /** Why the title is not available. */
-  titleReason: string | null;
-  /** Listing status text; null when the SKU is not in the listing results. */
-  listingStatus: string | null;
-  sources: string[];
-  flags: string[];
-  cogsInput: string;
-  packingInput: string;
-  gstRateInput: string;
-  gstMode: GstModeInput | null;
-  updatedAtLabel: string | null;
-}
-
-interface RowDraft {
-  cogs: string;
-  packing: string;
-  gstRate: string;
-  gstMode: GstModeInput | "";
-  saving: boolean;
-  error: string | null;
-}
+export { NETWORK_ERROR, postSkuCost, type SavedSkuCost, type SkuCostRowView };
 
 const selectClass =
   "h-touch rounded-lg border border-input bg-card px-2.5 text-body md:h-8 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
-/** Shown when fetch rejects (offline, server down) so the form never stays on "Saving…". */
-export const NETWORK_ERROR = "Could not reach the server. Check your connection and try again.";
-
-/** Today's cost for a SKU as the save API returns it (paise as strings). */
-export interface SavedSkuCost {
-  cogsMinor: string | null;
-  packagingMinor: string | null;
-  gstRateBp: number | null;
-  gstMode: GstModeInput | null;
-}
-
-export async function postSkuCost(payload: {
-  sellerAccountId?: string;
-  sku: string;
-  cogs: string | null;
-  packaging: string | null;
-  gstRate?: string | null;
-  gstMode?: GstModeInput | null;
-  /** YYYY-MM-DD; absent = from now. */
-  effectiveFrom?: string;
-}): Promise<{ ok: true; current: SavedSkuCost } | { ok: false; error: string }> {
-  let response: Response;
-  try {
-    response = await fetch("/api/sku-costs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    return { ok: false, error: NETWORK_ERROR };
-  }
-  const data = (await response.json().catch(() => null)) as
-    ({ error?: string } & Partial<SavedSkuCost>) | null;
-  if (!response.ok) {
-    return { ok: false, error: data?.error ?? `Request failed (${response.status})` };
-  }
-  return {
-    ok: true,
-    current: {
-      cogsMinor: data?.cogsMinor ?? null,
-      packagingMinor: data?.packagingMinor ?? null,
-      gstRateBp: data?.gstRateBp ?? null,
-      gstMode: data?.gstMode ?? null,
-    },
-  };
+function formatSavedInr(input: string): string {
+  if (!input) return "Not set";
+  const parsed = parseInrInput(input, "Amount");
+  return parsed.ok && parsed.minor !== null ? formatINR(parsed.minor) : input;
 }
 
 async function postBulk(
@@ -157,8 +89,7 @@ export function SkuCostsTable({
   initialPageSize?: number;
 }) {
   const router = useRouter();
-  // Only the fields typed into each row; untouched fields always show the server values.
-  const [drafts, setDrafts] = useState<Record<string, Partial<RowDraft>>>({});
+  const [editingKey, setEditingKey] = useState<string | null>(null);
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState<SkuOverviewFilter>(initialFilter);
   const [page, setPage] = useState(initialPage);
@@ -217,54 +148,10 @@ export function SkuCostsTable({
     setPage(1);
   }
 
-  function getDraft(row: SkuCostRowView): RowDraft {
-    return {
-      cogs: row.cogsInput,
-      packing: row.packingInput,
-      gstRate: row.gstRateInput,
-      gstMode: row.gstMode ?? "",
-      saving: false,
-      error: null,
-      ...drafts[keyFor(row)],
-    };
-  }
-
-  function patchDraft(row: SkuCostRowView, patch: Partial<RowDraft>) {
-    setDrafts((prev) => ({ ...prev, [keyFor(row)]: { ...prev[keyFor(row)], ...patch } }));
-  }
-
-  async function saveRow(row: SkuCostRowView) {
-    const draft = getDraft(row);
-    const cogs = parseInrInput(draft.cogs, "COGS");
-    const packing = parseInrInput(draft.packing, "Packing");
-    const gst = parseGstRateInput(draft.gstRate);
-    const error = !cogs.ok ? cogs.error : !packing.ok ? packing.error : !gst.ok ? gst.error : null;
-    if (error) {
-      patchDraft(row, { error });
-      return;
-    }
-    patchDraft(row, { saving: true, error: null });
-    const result = await postSkuCost({
-      sellerAccountId: row.sellerAccountId,
-      sku: row.sku,
-      cogs: draft.cogs.trim() || null,
-      packaging: draft.packing.trim() || null,
-      gstRate: draft.gstRate.trim() || null,
-      gstMode: draft.gstMode || null,
-    });
-    if (!result.ok) {
-      patchDraft(row, { saving: false, error: result.error });
-      return;
-    }
-    // Saved: drop the draft so the row shows the server values, including later bulk saves.
-    setDrafts((prev) => {
-      const next = { ...prev };
-      delete next[keyFor(row)];
-      return next;
-    });
-    toast.success(`Saved costs for ${row.sku}`);
-    router.refresh();
-  }
+  const editingRow = useMemo(
+    () => (editingKey ? (rows.find((r) => keyFor(r) === editingKey) ?? null) : null),
+    [editingKey, rows],
+  );
 
   async function saveBulkRows(rowsByAccount: Map<string, BulkSkuCostRow[]>): Promise<boolean> {
     setBusy(true);
@@ -592,7 +479,6 @@ export function SkuCostsTable({
           <TableBody>
             {paginated.map((row) => {
               const key = keyFor(row);
-              const draft = getDraft(row);
               const statusPresentation = getSkuStatusPresentation(row);
               return (
                 <TableRow key={key}>
@@ -642,56 +528,31 @@ export function SkuCostsTable({
                     )}
                   </TableCell>
                   <TableCell>{row.listingStatus ?? NOT_AVAILABLE}</TableCell>
-                  {(
-                    [
-                      ["cogs", "COGS"],
-                      ["packing", "Packing"],
-                      ["gstRate", "GST %"],
-                    ] as const
-                  ).map(([field, label]) => (
-                    <TableCell key={field} className="min-w-28">
-                      <Input
-                        aria-label={`${label} for ${row.sku}`}
-                        inputMode="decimal"
-                        value={draft[field]}
-                        onChange={(e) => patchDraft(row, { [field]: e.target.value, error: null })}
-                        placeholder="Not set"
-                        className="h-touch w-24 md:h-8"
-                      />
-                    </TableCell>
-                  ))}
+                  <TableCell className="tabular-nums">{formatSavedInr(row.cogsInput)}</TableCell>
+                  <TableCell className="tabular-nums">{formatSavedInr(row.packingInput)}</TableCell>
+                  <TableCell className="tabular-nums">
+                    {row.gstRateInput ? `${row.gstRateInput}%` : "Not set"}
+                  </TableCell>
                   <TableCell>
-                    <select
-                      aria-label={`GST mode for ${row.sku}`}
-                      value={draft.gstMode}
-                      onChange={(e) =>
-                        patchDraft(row, { gstMode: e.target.value as GstModeInput | "" })
-                      }
-                      className={selectClass}
-                    >
-                      <option value="">Not set</option>
-                      <option value="exclusive">Exclusive</option>
-                      <option value="inclusive">Inclusive</option>
-                    </select>
+                    {row.gstMode === "exclusive"
+                      ? "Exclusive"
+                      : row.gstMode === "inclusive"
+                        ? "Inclusive"
+                        : "Not set"}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button
                       type="button"
                       variant="outline"
-                      disabled={draft.saving}
-                      onClick={() => void saveRow(row)}
+                      aria-label={`Edit costs for ${row.sku}`}
+                      onClick={() => setEditingKey(key)}
                       className="h-touch md:h-8"
                     >
-                      {draft.saving ? "Saving…" : "Save"}
+                      Edit Costs
                     </Button>
                     <span className="mt-1 block text-caption text-muted-foreground">
                       {row.updatedAtLabel ?? "Never saved"}
                     </span>
-                    {draft.error ? (
-                      <span role="alert" className="mt-1 block text-caption text-status-danger-fg">
-                        {draft.error}
-                      </span>
-                    ) : null}
                   </TableCell>
                 </TableRow>
               );
@@ -755,6 +616,7 @@ export function SkuCostsTable({
           </nav>
         ) : null}
       </section>
+      <SkuCostEditSheet row={editingRow} onClose={() => setEditingKey(null)} />
     </div>
   );
 }
