@@ -372,7 +372,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(palazzo).toContainText("Orders API");
     await expect(palazzo).toContainText("Listings not synced yet");
     await expect(palazzo).toContainText("Not available");
-    await expect(palazzo).toContainText("Incomplete");
+    await expect(palazzo).toContainText("Multiple missing fields");
     await expect(page.getByText("last successful listings sync never")).toBeVisible();
 
     // Search narrows the list by SKU.

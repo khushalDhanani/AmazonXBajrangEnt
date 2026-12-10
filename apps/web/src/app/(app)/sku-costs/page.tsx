@@ -15,11 +15,14 @@ export const metadata: Metadata = { title: "SKU Cost Management · Amazon India 
 
 const VALID_FILTERS = new Set<SkuOverviewFilter>([
   "all",
-  "not_set",
   "complete",
+  "needs_attention",
+  "not_set",
   "missing_cogs",
   "missing_packing",
-  "incomplete",
+  "missing_gst",
+  "multiple_missing",
+  "invalid",
 ]);
 const VALID_PAGE_SIZES = new Set([25, 50, 100]);
 
@@ -99,32 +102,28 @@ export default async function SkuCostsPage({
       <PageHeader
         title="SKU Cost Management"
         description={
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             <p>
-              Manage per-SKU unit COGS, packing costs, and GST settings for order profitability
-              calculations across SKUs discovered from Listings, Orders, and Finances. COGS,
-              packing, and GST are seller-maintained inputs, not Amazon-reported cost values.
+              Seller-maintained COGS, packing, and GST inputs for order profitability (not
+              Amazon-reported values).
             </p>
-            <ul className="flex flex-wrap gap-x-4 gap-y-0.5 text-caption text-muted-foreground">
+            <p className="flex flex-wrap gap-x-4 gap-y-0.5 text-caption text-muted-foreground">
               {syncs.map((sync) => (
-                <li key={sync.sellerAccountId}>
+                <span key={sync.sellerAccountId}>
                   {sync.sellerAccountName}: last successful listings sync{" "}
                   {sync.lastSuccessAt ? formatDateTime(sync.lastSuccessAt.toISOString()) : "never"}
                   {sync.lastError ? (
-                    <span className="text-status-danger-fg">
-                      {" "}
-                      · most recent listings sync attempt failed (see worker logs)
-                    </span>
+                    <span className="text-status-danger-fg"> · listings sync failed</span>
                   ) : null}
-                </li>
+                </span>
               ))}
-              <li>
+              <span>
                 Last cost update:{" "}
                 {lastCostUpdate
                   ? formatDateTime(lastCostUpdate.toISOString())
                   : "No costs saved yet"}
-              </li>
-            </ul>
+              </span>
+            </p>
           </div>
         }
         actions={

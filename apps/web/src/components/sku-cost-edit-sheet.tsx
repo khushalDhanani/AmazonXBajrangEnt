@@ -180,21 +180,39 @@ function SkuCostEditForm({ row, onClose }: { row: SkuCostRowView; onClose: () =>
       <div className="space-y-5 px-4 py-2">
         <section
           aria-label="Product information"
-          className="space-y-2 rounded-xl border bg-muted/30 p-3"
+          className="space-y-2.5 rounded-xl border bg-muted/30 p-3"
         >
-          <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-            Product information
-          </h3>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-body">
-            <dt className="text-muted-foreground">Product title</dt>
-            <dd className="font-medium break-words">
-              {row.title ?? (
-                <span className="text-muted-foreground">
-                  {NOT_AVAILABLE}
-                  {row.titleReason ? ` (${row.titleReason})` : ""}
-                </span>
-              )}
-            </dd>
+          <div className="flex items-start gap-3">
+            {row.imageUrl ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={row.imageUrl}
+                alt={row.title ?? row.sku}
+                className="size-10 shrink-0 rounded-md object-cover"
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="flex size-10 shrink-0 items-center justify-center rounded-md bg-muted text-body font-medium text-muted-foreground"
+              >
+                {(row.title ?? row.sku).trim().charAt(0).toUpperCase() || "—"}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                Product information
+              </h3>
+              <p className="mt-0.5 font-medium break-words">
+                {row.title ?? (
+                  <span className="text-muted-foreground">
+                    {NOT_AVAILABLE}
+                    {row.titleReason ? ` (${row.titleReason})` : ""}
+                  </span>
+                )}
+              </p>
+            </div>
+          </div>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-body">
             <dt className="text-muted-foreground">SKU</dt>
             <dd className="font-mono text-caption font-semibold">{row.sku}</dd>
             <dt className="text-muted-foreground">ASIN</dt>

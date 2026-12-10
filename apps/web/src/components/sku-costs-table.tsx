@@ -1,14 +1,6 @@
 "use client";
 
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronsUpDown,
-  Columns3,
-  Download,
-  Package,
-  Upload,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsUpDown, Columns3, Download, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -69,13 +61,13 @@ const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 export const SKU_COST_COLUMNS = [
   { key: "product", label: "Product" },
   { key: "sku", label: "SKU" },
-  { key: "asin", label: "ASIN" },
-  { key: "listingStatus", label: "Listing status" },
-  { key: "cogs", label: "COGS / unit" },
-  { key: "packing", label: "Packing / unit" },
-  { key: "gstRate", label: "GST %" },
+  { key: "cogs", label: "COGS" },
+  { key: "packing", label: "Packing" },
+  { key: "gstRate", label: "GST" },
   { key: "gstMode", label: "GST mode" },
   { key: "status", label: "Configuration status" },
+  { key: "asin", label: "ASIN" },
+  { key: "listingStatus", label: "Listing status" },
   { key: "updatedAt", label: "Last saved" },
   { key: "actions", label: "Actions" },
 ] as const;
@@ -93,8 +85,10 @@ type SortField =
   | "updatedAt";
 type SortDir = "asc" | "desc";
 type ListingFilter = "all" | "BUYABLE" | "DISCOVERABLE" | "unavailable";
+type SourceFilter = "all" | "Listings API" | "Orders API" | "Finances API";
 
-const HIDDEN_COLUMNS_STORAGE_KEY = "amazonxbaj.skuCosts.hiddenColumns";
+const HIDDEN_COLUMNS_STORAGE_KEY = "amazonxbaj.skuCosts.hiddenColumns.v2";
+const DEFAULT_HIDDEN_COLUMNS: readonly SkuCostColumnKey[] = ["asin", "listingStatus", "updatedAt"];
 const COLUMN_KEYS: readonly string[] = SKU_COST_COLUMNS.map((c) => c.key);
 const STORAGE_CHANGE_EVENT = "amazonxbaj:sku-costs-hidden-columns";
 
@@ -109,9 +103,11 @@ function subscribeColumns(onChange: () => void): () => void {
 
 function readStoredHiddenColumns(): string {
   try {
-    return localStorage.getItem(HIDDEN_COLUMNS_STORAGE_KEY) ?? "[]";
+    return (
+      localStorage.getItem(HIDDEN_COLUMNS_STORAGE_KEY) ?? JSON.stringify(DEFAULT_HIDDEN_COLUMNS)
+    );
   } catch {
-    return "[]";
+    return JSON.stringify(DEFAULT_HIDDEN_COLUMNS);
   }
 }
 
@@ -122,9 +118,9 @@ function parseHiddenColumns(raw: string): SkuCostColumnKey[] {
       ? parsed.filter(
           (k): k is SkuCostColumnKey => typeof k === "string" && COLUMN_KEYS.includes(k),
         )
-      : [];
+      : [...DEFAULT_HIDDEN_COLUMNS];
   } catch {
-    return [];
+    return [...DEFAULT_HIDDEN_COLUMNS];
   }
 }
 
@@ -167,6 +163,12 @@ function compareNullableNumbers(a: number | null, b: number | null): number {
   if (a === null) return 1;
   if (b === null) return -1;
   return a - b;
+}
+
+function productInitials(title: string | null, sku: string): string {
+  const source = (title ?? sku).trim();
+  const ch = source.charAt(0).toUpperCase();
+  return ch || "—";
 }
 
 async function postBulk(
@@ -252,10 +254,10 @@ export function SkuCostsTable({
 }) {
   const router = useRouter();
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [expandedTitles, setExpandedTitles] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState(initialQuery);
   const [filter, setFilter] = useState<SkuOverviewFilter>(initialFilter);
   const [listingFilter, setListingFilter] = useState<ListingFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [sortField, setSortField] = useState<SortField>("sku");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [page, setPage] = useState(initialPage);
@@ -277,7 +279,9 @@ export function SkuCostsTable({
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
 
-  const hiddenRaw = useSyncExternalStore(subscribeColumns, readStoredHiddenColumns, () => "[]");
+  const hiddenRaw = useSyncExternalStore(subscribeColumns, readStoredHiddenColumns, () =>
+    JSON.stringify(DEFAULT_HIDDEN_COLUMNS),
+  );
   const hiddenColumns = useMemo(() => new Set(parseHiddenColumns(hiddenRaw)), [hiddenRaw]);
   const isColumnVisible = (key: SkuCostColumnKey) => !hiddenColumns.has(key);
 
@@ -303,6 +307,9 @@ export function SkuCostsTable({
         listingFilter !== "unavailable" &&
         !(row.listingStatuses ?? []).includes(listingFilter)
       ) {
+        return false;
+      }
+      if (sourceFilter !== "all" && !row.sources.includes(sourceFilter)) {
         return false;
       }
       if (
@@ -348,7 +355,7 @@ export function SkuCostsTable({
       }
       return cmp !== 0 ? cmp * mult : a.sku.localeCompare(b.sku);
     });
-  }, [rows, query, filter, listingFilter, sortField, sortDir]);
+  }, [rows, query, filter, listingFilter, sourceFilter, sortField, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -492,7 +499,7 @@ export function SkuCostsTable({
     return fields;
   }, [bulk]);
 
-  function exportCsvScope(scope: "all" | "selected" | "filtered" | "configured" | "missing") {
+  function exportCsvScope(scope: "all" | "selected" | "filtered" | "incomplete") {
     let target: SkuCostRowView[] = [];
     switch (scope) {
       case "all":
@@ -504,10 +511,7 @@ export function SkuCostsTable({
       case "filtered":
         target = visible;
         break;
-      case "configured":
-        target = rows.filter((r) => getSkuConfigStatus(r) === "complete");
-        break;
-      case "missing":
+      case "incomplete":
         target = rows.filter((r) => getSkuConfigStatus(r) !== "complete");
         break;
     }
@@ -545,38 +549,39 @@ export function SkuCostsTable({
     },
     {
       id: "complete",
-      label: "Fully configured SKUs",
+      label: "Fully configured",
       count: counts.complete,
       description: "COGS, packing & GST set",
+    },
+    {
+      id: "needs_attention",
+      label: "Needs attention",
+      count: counts.needsAttention,
+      description: "Incomplete or invalid setup",
     },
     {
       id: "missing_cogs",
       label: "Missing COGS",
       count: counts.missingCogs,
-      description: "Only COGS unset",
+      description: "COGS unset (incl. unconfigured)",
     },
     {
       id: "missing_packing",
-      label: "Missing packing costs",
+      label: "Missing packing",
       count: counts.missingPacking,
-      description: "Only packing unset",
-    },
-    {
-      id: "incomplete",
-      label: "Incomplete configurations",
-      count: counts.incomplete,
-      description: "Missing GST, multiple fields, or invalid",
+      description: "Packing unset (incl. unconfigured)",
     },
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       <section
         aria-label="SKU cost overview"
-        className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5"
+        className="grid grid-cols-2 gap-2.5 md:grid-cols-3 lg:grid-cols-5"
       >
         {overviewCards.map((card) => {
-          const isActive = filter === card.id;
+          const isActive =
+            filter === card.id || (card.id === "needs_attention" && filter === "not_set");
           return (
             <button
               key={card.id}
@@ -591,16 +596,18 @@ export function SkuCostsTable({
               <Card
                 size="sm"
                 className={cn(
-                  "h-full transition-colors",
+                  "h-full py-2.5 transition-colors",
                   isActive
                     ? "border-primary bg-primary/5 ring-2 ring-primary/20"
                     : "group-hover/stat:border-muted-foreground/40",
                 )}
               >
-                <CardContent>
-                  <span className="text-body font-medium text-muted-foreground">{card.label}</span>
-                  <p className="mt-2 text-heading font-bold">{card.count}</p>
-                  <p className="mt-1 text-caption text-muted-foreground">{card.description}</p>
+                <CardContent className="px-3 py-0">
+                  <span className="text-caption font-medium text-muted-foreground">
+                    {card.label}
+                  </span>
+                  <p className="mt-1 text-heading font-bold tabular-nums">{card.count}</p>
+                  <p className="mt-0.5 text-caption text-muted-foreground">{card.description}</p>
                 </CardContent>
               </Card>
             </button>
@@ -609,26 +616,26 @@ export function SkuCostsTable({
       </section>
 
       {selected.size > 0 ? (
-        <Card size="sm" className="border-primary/40 bg-primary/5">
-          <CardHeader>
+        <Card size="sm" className="border-primary/40 bg-primary/5 py-3">
+          <CardHeader className="pb-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle className="text-lead">
+              <CardTitle className="text-body font-semibold">
                 Bulk edit ({selected.size} SKU{selected.size === 1 ? "" : "s"} selected)
               </CardTitle>
               <Button type="button" variant="ghost" size="sm" onClick={cancelBulk} disabled={busy}>
                 Cancel
               </Button>
             </div>
-            <CardDescription>
-              Blank fields are left unchanged (existing saved values are preserved).{" "}
+            <CardDescription className="text-caption">
+              Blank fields preserve existing saved values.{" "}
               <span id="effective-from-hint">
                 Effective from (YYYY-MM-DD) is optional: blank applies from now; a past date applies
-                to orders bought from that day until the next saved price.
+                from that day until the next saved price.
               </span>
             </CardDescription>
           </CardHeader>
-          <CardContent className="space-y-3">
-            <div className="flex flex-wrap items-end gap-2.5">
+          <CardContent className="space-y-2">
+            <div className="flex flex-wrap items-end gap-2">
               {(
                 [
                   ["cogs", "COGS (₹)"],
@@ -636,7 +643,7 @@ export function SkuCostsTable({
                   ["gstRate", "GST %"],
                 ] as const
               ).map(([field, label]) => (
-                <div key={field} className="grid w-32 gap-1">
+                <div key={field} className="grid w-28 gap-1">
                   <label htmlFor={`bulk-${field}`} className="text-caption font-medium">
                     {label}
                   </label>
@@ -706,9 +713,9 @@ export function SkuCostsTable({
       <div
         role="search"
         aria-label="Filter SKUs"
-        className="flex flex-wrap items-end gap-2.5 rounded-xl border bg-card p-3 shadow-xs"
+        className="flex flex-wrap items-end gap-2 rounded-xl border bg-card p-2.5 shadow-xs"
       >
-        <div className="grid w-full min-w-0 gap-1 sm:min-w-56 sm:flex-1">
+        <div className="grid w-full min-w-0 gap-1 sm:min-w-52 sm:flex-1">
           <label htmlFor="sku-search" className="text-caption font-medium">
             Search
           </label>
@@ -720,7 +727,7 @@ export function SkuCostsTable({
               setQuery(e.target.value);
               setPage(1);
             }}
-            placeholder="SKU, ASIN or title"
+            placeholder="SKU, ASIN or product title"
             className="h-touch md:h-8"
           />
         </div>
@@ -735,10 +742,13 @@ export function SkuCostsTable({
             className={selectClass}
           >
             <option value="all">All SKUs</option>
+            <option value="needs_attention">Needs attention</option>
             <option value="complete">Complete</option>
             <option value="missing_cogs">Missing COGS</option>
             <option value="missing_packing">Missing packing</option>
-            <option value="incomplete">Incomplete configurations</option>
+            <option value="missing_gst">Missing GST</option>
+            <option value="multiple_missing">Multiple missing fields</option>
+            <option value="invalid">Invalid configuration</option>
             <option value="not_set">Cost not set</option>
           </select>
         </div>
@@ -759,6 +769,25 @@ export function SkuCostsTable({
             <option value="BUYABLE">Buyable (BUYABLE)</option>
             <option value="DISCOVERABLE">Discoverable (DISCOVERABLE)</option>
             <option value="unavailable">Not in listings</option>
+          </select>
+        </div>
+        <div className="grid gap-1">
+          <label htmlFor="sku-source-filter" className="text-caption font-medium">
+            Source
+          </label>
+          <select
+            id="sku-source-filter"
+            value={sourceFilter}
+            onChange={(e) => {
+              setSourceFilter(e.target.value as SourceFilter);
+              setPage(1);
+            }}
+            className={selectClass}
+          >
+            <option value="all">All sources</option>
+            <option value="Listings API">Listings API</option>
+            <option value="Orders API">Orders API</option>
+            <option value="Finances API">Finances API</option>
           </select>
         </div>
         <Button
@@ -792,11 +821,8 @@ export function SkuCostsTable({
             <DropdownMenuItem onClick={() => exportCsvScope("filtered")}>
               Export filtered SKUs ({visible.length})
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => exportCsvScope("configured")}>
-              Export configured costs ({counts.complete})
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => exportCsvScope("missing")}>
-              Export missing-cost SKUs ({rows.length - counts.complete})
+            <DropdownMenuItem onClick={() => exportCsvScope("incomplete")}>
+              Export incomplete configurations ({counts.needsAttention})
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -821,7 +847,7 @@ export function SkuCostsTable({
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
-        <p className="text-body text-muted-foreground">
+        <p className="ml-auto text-caption text-muted-foreground">
           {visible.length} of {rows.length} SKUs
         </p>
       </div>
@@ -830,7 +856,7 @@ export function SkuCostsTable({
         <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="sticky top-0 z-10 bg-card">
+              <TableHead className="sticky top-0 z-10 w-10 bg-card">
                 <input
                   type="checkbox"
                   aria-label="Select all shown SKUs"
@@ -866,29 +892,9 @@ export function SkuCostsTable({
                   className="hidden md:table-cell"
                 />
               ) : null}
-              {isColumnVisible("asin") ? (
-                <SortableHeader
-                  label="ASIN"
-                  field="asin"
-                  activeField={sortField}
-                  activeDir={sortDir}
-                  onSort={handleSort}
-                  className="hidden md:table-cell"
-                />
-              ) : null}
-              {isColumnVisible("listingStatus") ? (
-                <SortableHeader
-                  label="Listing status"
-                  field="listingStatus"
-                  activeField={sortField}
-                  activeDir={sortDir}
-                  onSort={handleSort}
-                  className="hidden lg:table-cell"
-                />
-              ) : null}
               {isColumnVisible("cogs") ? (
                 <SortableHeader
-                  label="COGS / unit"
+                  label="COGS"
                   field="cogs"
                   activeField={sortField}
                   activeDir={sortDir}
@@ -899,7 +905,7 @@ export function SkuCostsTable({
               ) : null}
               {isColumnVisible("packing") ? (
                 <SortableHeader
-                  label="Packing / unit"
+                  label="Packing"
                   field="packing"
                   activeField={sortField}
                   activeDir={sortDir}
@@ -910,7 +916,7 @@ export function SkuCostsTable({
               ) : null}
               {isColumnVisible("gstRate") ? (
                 <SortableHeader
-                  label="GST %"
+                  label="GST"
                   field="gstRate"
                   activeField={sortField}
                   activeDir={sortDir}
@@ -931,6 +937,26 @@ export function SkuCostsTable({
                   activeField={sortField}
                   activeDir={sortDir}
                   onSort={handleSort}
+                />
+              ) : null}
+              {isColumnVisible("asin") ? (
+                <SortableHeader
+                  label="ASIN"
+                  field="asin"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                  className="hidden md:table-cell"
+                />
+              ) : null}
+              {isColumnVisible("listingStatus") ? (
+                <SortableHeader
+                  label="Listing status"
+                  field="listingStatus"
+                  activeField={sortField}
+                  activeDir={sortDir}
+                  onSort={handleSort}
+                  className="hidden lg:table-cell"
                 />
               ) : null}
               {isColumnVisible("updatedAt") ? (
@@ -955,11 +981,9 @@ export function SkuCostsTable({
               const listingPresentation = formatListingStatus(row.listingStatuses);
               const cogsText = formatSavedInr(row.cogsInput);
               const packingText = formatSavedInr(row.packingInput);
-              const isTitleExpanded = expandedTitles.has(key);
-              const isLongTitle = (row.title?.length ?? 0) > 70;
 
               return (
-                <TableRow key={key}>
+                <TableRow key={key} className="[&>td]:py-1.5">
                   <TableCell>
                     <input
                       type="checkbox"
@@ -976,77 +1000,52 @@ export function SkuCostsTable({
                     />
                   </TableCell>
                   {isColumnVisible("product") ? (
-                    <TableCell className="min-w-44 max-w-80 whitespace-normal sm:min-w-64">
-                      <div className="flex items-start gap-2.5">
+                    <TableCell className="min-w-44 whitespace-normal sm:min-w-64">
+                      <div className="flex items-center gap-2.5">
                         {row.imageUrl ? (
                           // eslint-disable-next-line @next/next/no-img-element
                           <img
                             src={row.imageUrl}
                             alt={row.title ?? row.sku}
-                            className="size-9 shrink-0 rounded-md border object-cover"
+                            className="size-7 shrink-0 rounded object-cover"
                           />
                         ) : (
                           <div
                             aria-hidden="true"
-                            className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-muted/50 text-muted-foreground"
+                            className="flex size-7 shrink-0 items-center justify-center rounded bg-muted text-caption font-medium text-muted-foreground"
                           >
-                            <Package className="size-4" />
+                            {productInitials(row.title, row.sku)}
                           </div>
                         )}
                         <div className="min-w-0 space-y-0.5">
                           {row.title ? (
-                            <div>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <p
-                                    className={cn(
-                                      "font-medium text-foreground",
-                                      !isTitleExpanded && "line-clamp-2",
-                                    )}
-                                  >
-                                    {row.title}
-                                  </p>
-                                </TooltipTrigger>
-                                <TooltipContent className="max-w-sm whitespace-normal">
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <p className="line-clamp-2 font-medium text-foreground">
                                   {row.title}
-                                </TooltipContent>
-                              </Tooltip>
-                              {isLongTitle ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedTitles((prev) => {
-                                      const next = new Set(prev);
-                                      if (next.has(key)) next.delete(key);
-                                      else next.add(key);
-                                      return next;
-                                    })
-                                  }
-                                  className="text-caption text-primary hover:underline"
-                                >
-                                  {isTitleExpanded ? "Show less" : "Show full title"}
-                                </button>
-                              ) : null}
-                            </div>
+                                </p>
+                              </TooltipTrigger>
+                              <TooltipContent className="max-w-sm whitespace-normal">
+                                {row.title}
+                              </TooltipContent>
+                            </Tooltip>
                           ) : (
                             <p className="text-muted-foreground">
                               {NOT_AVAILABLE}
                               {row.titleReason ? (
-                                <span className="block text-caption">{row.titleReason}</span>
+                                <span className="ml-1 text-caption">({row.titleReason})</span>
                               ) : null}
                             </p>
                           )}
-                          <p className="font-mono text-caption text-muted-foreground">
-                            {row.sku}
-                            {row.sources.length > 0 ? (
-                              <span className="font-sans"> · {row.sources.join(" · ")}</span>
+                          <p className="text-caption text-muted-foreground">
+                            <span className="font-mono md:hidden">{row.sku} · </span>
+                            {row.asin ? (
+                              <span className="font-mono">ASIN {row.asin} · </span>
                             ) : null}
+                            {row.sources.join(" · ")}
                           </p>
                           {row.flags.map((flag) => (
-                            <span
-                              key={flag}
-                              className="block font-sans text-caption text-status-danger-fg"
-                            >
+                            <span key={flag} className="block text-caption text-status-danger-fg">
                               {flag}
                             </span>
                           ))}
@@ -1057,6 +1056,52 @@ export function SkuCostsTable({
                   {isColumnVisible("sku") ? (
                     <TableCell className="hidden font-mono text-caption font-semibold md:table-cell">
                       {row.sku}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("cogs") ? (
+                    <TableCell className="hidden text-right tabular-nums sm:table-cell">
+                      {cogsText ? (
+                        <span className="font-medium text-foreground">{cogsText}</span>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not set</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("packing") ? (
+                    <TableCell className="hidden text-right tabular-nums md:table-cell">
+                      {packingText ? (
+                        <span className="font-medium text-foreground">{packingText}</span>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not set</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("gstRate") ? (
+                    <TableCell className="hidden text-right tabular-nums lg:table-cell">
+                      {row.gstRateInput ? (
+                        <span className="font-medium text-foreground">{row.gstRateInput}%</span>
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not set</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("gstMode") ? (
+                    <TableCell className="hidden lg:table-cell">
+                      {row.gstMode === "exclusive" ? (
+                        "Exclusive"
+                      ) : row.gstMode === "inclusive" ? (
+                        "Inclusive"
+                      ) : (
+                        <span className="text-caption text-muted-foreground">Not set</span>
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {isColumnVisible("status") ? (
+                    <TableCell>
+                      <Badge variant={statusPresentation.tone}>{statusPresentation.label}</Badge>
+                      <span className="mt-0.5 block text-caption text-muted-foreground">
+                        {row.updatedAtLabel ? "Record saved" : "Not saved"}
+                      </span>
                     </TableCell>
                   ) : null}
                   {isColumnVisible("asin") ? (
@@ -1082,59 +1127,9 @@ export function SkuCostsTable({
                       )}
                     </TableCell>
                   ) : null}
-                  {isColumnVisible("cogs") ? (
-                    <TableCell className="hidden text-right tabular-nums sm:table-cell">
-                      {cogsText ? (
-                        <span className="font-medium text-foreground">{cogsText}</span>
-                      ) : (
-                        <span className="text-caption text-muted-foreground">Not configured</span>
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {isColumnVisible("packing") ? (
-                    <TableCell className="hidden text-right tabular-nums md:table-cell">
-                      {packingText ? (
-                        <span className="font-medium text-foreground">{packingText}</span>
-                      ) : (
-                        <span className="text-caption text-muted-foreground">Not configured</span>
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {isColumnVisible("gstRate") ? (
-                    <TableCell className="hidden text-right tabular-nums lg:table-cell">
-                      {row.gstRateInput ? (
-                        <span className="font-medium text-foreground">{row.gstRateInput}%</span>
-                      ) : (
-                        <span className="text-caption text-muted-foreground">Not configured</span>
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {isColumnVisible("gstMode") ? (
-                    <TableCell className="hidden lg:table-cell">
-                      {row.gstMode === "exclusive" ? (
-                        "Exclusive"
-                      ) : row.gstMode === "inclusive" ? (
-                        "Inclusive"
-                      ) : (
-                        <span className="text-caption text-muted-foreground">Not configured</span>
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {isColumnVisible("status") ? (
-                    <TableCell>
-                      <Badge variant={statusPresentation.tone}>{statusPresentation.label}</Badge>
-                    </TableCell>
-                  ) : null}
                   {isColumnVisible("updatedAt") ? (
-                    <TableCell className="hidden lg:table-cell">
-                      <div className="space-y-0.5">
-                        <Badge variant={row.updatedAtLabel ? "success" : "warning"}>
-                          {row.updatedAtLabel ? "Saved" : "Unsaved"}
-                        </Badge>
-                        <span className="block text-caption text-muted-foreground">
-                          {row.updatedAtLabel ?? "Never saved"}
-                        </span>
-                      </div>
+                    <TableCell className="hidden text-caption text-muted-foreground lg:table-cell">
+                      {row.updatedAtLabel ?? "Never saved"}
                     </TableCell>
                   ) : null}
                   {isColumnVisible("actions") ? (
@@ -1142,11 +1137,11 @@ export function SkuCostsTable({
                       <Button
                         type="button"
                         variant="outline"
+                        size="sm"
                         aria-label={`Edit costs for ${row.sku}`}
                         onClick={() => setEditingKey(key)}
-                        className="h-touch md:h-8"
                       >
-                        Edit Costs
+                        Edit
                       </Button>
                     </TableCell>
                   ) : null}
@@ -1158,9 +1153,9 @@ export function SkuCostsTable({
         {visible.length > 0 ? (
           <nav
             aria-label="SKU cost pages"
-            className="mt-3 flex flex-wrap items-center justify-between gap-3 text-body"
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-3 text-body"
           >
-            <p className="text-muted-foreground">
+            <p className="text-caption text-muted-foreground">
               Showing {startIndex + 1}–{Math.min(startIndex + pageSize, visible.length)} of{" "}
               {visible.length} SKUs
             </p>

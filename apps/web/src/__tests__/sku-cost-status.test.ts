@@ -50,18 +50,16 @@ describe("getSkuConfigStatus", () => {
     expect(getSkuStatusPresentation(missingPacking).label).toBe("Missing packing");
   });
 
-  it("classifies missing GST configuration when COGS and packing are set", () => {
+  it("classifies missing GST when COGS and packing are set", () => {
     expect(getSkuConfigStatus(row({ gstRateInput: "" }))).toBe("missing_gst");
     expect(getSkuConfigStatus(row({ gstMode: null }))).toBe("missing_gst");
-    expect(getSkuStatusPresentation(row({ gstMode: null })).label).toBe(
-      "Missing GST configuration",
-    );
+    expect(getSkuStatusPresentation(row({ gstMode: null })).label).toBe("Missing GST");
   });
 
-  it("classifies multiple missing fields as incomplete", () => {
+  it("classifies multiple missing fields as multiple_missing", () => {
     const emptyRow = row({ cogsInput: "", packingInput: "", gstRateInput: "", gstMode: null });
-    expect(getSkuConfigStatus(emptyRow)).toBe("incomplete");
-    expect(getSkuStatusPresentation(emptyRow).label).toBe("Incomplete");
+    expect(getSkuConfigStatus(emptyRow)).toBe("multiple_missing");
+    expect(getSkuStatusPresentation(emptyRow).label).toBe("Multiple missing fields");
   });
 
   it("classifies invalid saved values as invalid configuration", () => {
@@ -77,36 +75,37 @@ describe("getSkuConfigStatus", () => {
 
 describe("computeSkuOverviewCounts and filtering", () => {
   const sample: SkuCostConfigInput[] = [
-    row(),
-    row({ cogsInput: "0", packingInput: "0", gstRateInput: "0", gstMode: "exclusive" }),
-    row({ cogsInput: "" }),
-    row({ packingInput: "" }),
-    row({ gstRateInput: "" }),
-    row({ cogsInput: "", packingInput: "", gstRateInput: "", gstMode: null }),
-    row({ gstRateInput: "150" }),
+    row(), // complete
+    row({ cogsInput: "0", packingInput: "0", gstRateInput: "0", gstMode: "exclusive" }), // complete
+    row({ cogsInput: "" }), // missing COGS only
+    row({ packingInput: "" }), // missing packing only
+    row({ gstRateInput: "" }), // missing GST only
+    row({ cogsInput: "", packingInput: "", gstRateInput: "", gstMode: null }), // multiple missing (both COGS and packing unset)
+    row({ gstRateInput: "150" }), // invalid
   ];
 
-  it("partitions all SKUs without double-counting", () => {
+  it("counts complete + needsAttention === total, and missingCogs / missingPacking match actual unset rows", () => {
     const counts = computeSkuOverviewCounts(sample);
     expect(counts).toEqual({
       total: 7,
       complete: 2,
-      missingCogs: 1,
-      missingPacking: 1,
-      incomplete: 3,
+      needsAttention: 5,
+      missingCogs: 2,
+      missingPacking: 2,
     });
-    expect(counts.complete + counts.missingCogs + counts.missingPacking + counts.incomplete).toBe(
-      counts.total,
-    );
+    expect(counts.complete + counts.needsAttention).toBe(counts.total);
   });
 
-  it("filters rows consistently with card counts", () => {
+  it("filters rows consistently with summary card counts", () => {
     expect(sample.filter((r) => matchesSkuOverviewFilter(r, "all"))).toHaveLength(7);
     expect(sample.filter((r) => matchesSkuOverviewFilter(r, "complete"))).toHaveLength(2);
-    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "missing_cogs"))).toHaveLength(1);
-    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "missing_packing"))).toHaveLength(1);
-    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "incomplete"))).toHaveLength(3);
+    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "needs_attention"))).toHaveLength(5);
     expect(sample.filter((r) => matchesSkuOverviewFilter(r, "not_set"))).toHaveLength(5);
+    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "missing_cogs"))).toHaveLength(2);
+    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "missing_packing"))).toHaveLength(2);
+    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "missing_gst"))).toHaveLength(1);
+    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "multiple_missing"))).toHaveLength(1);
+    expect(sample.filter((r) => matchesSkuOverviewFilter(r, "invalid"))).toHaveLength(1);
   });
 });
 
