@@ -351,6 +351,7 @@ export default async function OrdersPage({
             rows={list.rows.map((order) => toTableRow(order, nowIso))}
             sorts={columnSorts(state)}
             returnTo={currentListHref}
+            totalCount={list.total}
           />
           <Pagination
             state={state}

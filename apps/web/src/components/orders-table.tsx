@@ -10,6 +10,9 @@ import {
   Copy,
   Download,
   ExternalLink,
+  MoreHorizontal,
+  Package,
+  Truck,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -21,10 +24,20 @@ import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -274,15 +287,88 @@ function cellContent(row: OrdersTableRow, key: OrderColumnKey, detailHref: strin
         </div>
       );
     case "actions":
-      return (
-        <Button asChild size="sm" variant="ghost" className="h-7 px-2">
-          <Link href={detailHref}>
-            <span>View</span>
-            <ExternalLink aria-hidden="true" className="size-3.5" />
-          </Link>
-        </Button>
-      );
+      return <RowActionsCell row={row} detailHref={detailHref} />;
   }
+}
+
+function RowActionsCell({ row, detailHref }: { row: OrdersTableRow; detailHref: string }) {
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`Copied ${label}`);
+    } catch {
+      toast.error("Unable to copy to clipboard");
+    }
+  }
+
+  const trackingNumbers = row.packagesPreview.map((p) => p.trackingNumber);
+
+  return (
+    <div className="flex items-center gap-1">
+      <Button asChild size="sm" variant="ghost" className="h-7 px-2">
+        <Link href={detailHref}>
+          <span>View</span>
+          <ExternalLink aria-hidden="true" className="size-3.5" />
+        </Link>
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            aria-label={`Actions for order ${row.orderId}`}
+            className="size-7 p-0"
+          >
+            <MoreHorizontal aria-hidden="true" className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuLabel>Order actions</DropdownMenuLabel>
+          <DropdownMenuItem asChild>
+            <Link href={detailHref}>
+              <ExternalLink aria-hidden="true" />
+              View order details
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => copyText(row.orderId, `order ID ${row.orderId}`)}>
+            <Copy aria-hidden="true" />
+            Copy order ID
+          </DropdownMenuItem>
+          {row.itemsPreview.length > 0 ? (
+            <DropdownMenuItem asChild>
+              <Link href={detailHref}>
+                <Package aria-hidden="true" />
+                View product details
+              </Link>
+            </DropdownMenuItem>
+          ) : null}
+          {trackingNumbers.length > 0 ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onSelect={() =>
+                  copyText(
+                    trackingNumbers.join(", "),
+                    trackingNumbers.length === 1 ? "tracking number" : "tracking numbers",
+                  )
+                }
+              >
+                <Copy aria-hidden="true" />
+                Copy tracking number
+              </DropdownMenuItem>
+              <DropdownMenuItem asChild>
+                <Link href={detailHref}>
+                  <Truck aria-hidden="true" />
+                  Track shipment
+                </Link>
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
 }
 
 function downloadOrdersCsv(rows: OrdersTableRow[]) {
@@ -315,16 +401,20 @@ export function OrdersTable({
   rows,
   sorts,
   returnTo,
+  totalCount = rows.length,
 }: {
   rows: OrdersTableRow[];
   sorts: Partial<Record<SortableKey, ColumnSort>>;
   returnTo?: string;
+  totalCount?: number;
 }) {
   // Server render shows every column; the browser applies the remembered choice.
   const hidden = parseHiddenColumns(
     useSyncExternalStore(subscribe, readStoredHiddenColumns, () => "[]"),
   );
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [exportingFiltered, setExportingFiltered] = useState(false);
 
   const rowIdSet = new Set(rows.map((r) => r.id));
   const activeSelectedIds = [...selectedIds].filter((id) => rowIdSet.has(id));
@@ -368,6 +458,33 @@ export function OrdersTable({
     writeHiddenColumns(visible ? hidden.filter((column) => column !== key) : [...hidden, key]);
   }
 
+  async function handleExportFiltered() {
+    setExportingFiltered(true);
+    try {
+      const query = returnTo && returnTo.includes("?") ? returnTo.slice(returnTo.indexOf("?")) : "";
+      const response = await fetch(`/api/orders/export${query}`);
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? `Export failed (HTTP ${response.status})`);
+      }
+      const csv = await response.text();
+      const exportedCount = response.headers.get("X-Export-Count") ?? String(totalCount);
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "orders-filtered.csv";
+      link.click();
+      URL.revokeObjectURL(url);
+      setExportDialogOpen(false);
+      toast.success(`Exported ${exportedCount} matching orders`);
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "Failed to export filtered orders");
+    } finally {
+      setExportingFiltered(false);
+    }
+  }
+
   const columns = ORDER_COLUMNS.filter((column) => !hidden.includes(column.key));
   const selectedRows = rows.filter((r) => activeSelectedIds.includes(r.id));
 
@@ -381,7 +498,7 @@ export function OrdersTable({
             className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-caption"
           >
             <span className="font-semibold text-foreground">
-              {activeSelectedIds.length} selected
+              {activeSelectedIds.length} selected on this page
             </span>
             <Button
               type="button"
@@ -398,10 +515,13 @@ export function OrdersTable({
               size="sm"
               variant="outline"
               className="h-7 px-2"
-              onClick={() => downloadOrdersCsv(selectedRows)}
+              onClick={() => {
+                downloadOrdersCsv(selectedRows);
+                toast.success(`Exported ${selectedRows.length} selected orders`);
+              }}
             >
               <Download aria-hidden="true" className="size-3.5" />
-              Export selected CSV
+              Export selected ({selectedRows.length})
             </Button>
             <Button
               type="button"
@@ -418,16 +538,18 @@ export function OrdersTable({
           <div />
         )}
 
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className="h-touch md:h-8"
-            onClick={() => downloadOrdersCsv(rows)}
-          >
-            <Download aria-hidden="true" />
-            Export CSV
-          </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {totalCount > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              className="h-touch md:h-8"
+              onClick={() => setExportDialogOpen(true)}
+            >
+              <Download aria-hidden="true" />
+              Export filtered ({totalCount})
+            </Button>
+          ) : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" className="h-touch md:h-8">
@@ -536,6 +658,32 @@ export function OrdersTable({
           })}
         </TableBody>
       </Table>
+      <Dialog open={exportDialogOpen} onOpenChange={setExportDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Export filtered orders</DialogTitle>
+            <DialogDescription>
+              {totalCount > 10_000
+                ? `This will export the first 10,000 of ${totalCount} orders matching your current filters as CSV.`
+                : `This will export all ${totalCount} order${totalCount === 1 ? "" : "s"} matching your current filters as CSV (not only the ${rows.length} shown on this page).`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={exportingFiltered}
+              onClick={() => setExportDialogOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="button" disabled={exportingFiltered} onClick={handleExportFiltered}>
+              <Download aria-hidden="true" />
+              {exportingFiltered ? "Exporting…" : "Export CSV"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
