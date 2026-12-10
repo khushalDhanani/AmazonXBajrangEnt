@@ -73,14 +73,16 @@ async function FinanceSections({ order }: { order: LoadedOrder }) {
     <>
       <OrderKpiStrip finance={finance} />
       <div className="grid gap-gutter lg:grid-cols-12 lg:items-start">
-        <div className={order.packages.length > 0 ? "lg:col-span-7" : "lg:col-span-12"}>
+        <div className="lg:col-span-7">
           <ProfitCard finance={finance} />
         </div>
-        {order.packages.length > 0 ? (
-          <div className="lg:col-span-5">
-            <ShipmentSection packages={order.packages} />
-          </div>
-        ) : null}
+        <div className="lg:col-span-5">
+          <ShipmentSection
+            packages={order.packages}
+            orderCreatedTime={order.createdTime}
+            deliverByLatest={order.deliverByLatest}
+          />
+        </div>
       </div>
       <Section title="Product information">
         <div className="space-y-3">
