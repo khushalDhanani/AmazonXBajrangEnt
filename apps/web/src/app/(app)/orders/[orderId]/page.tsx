@@ -9,6 +9,7 @@ import { DetailsGroup } from "@/components/order-detail/details-group";
 import { buildItemCostRows } from "@/components/order-detail/item-rows";
 import { ItemsCostsTable } from "@/components/order-detail/items-costs-table";
 import { OrderHeader } from "@/components/order-detail/order-header";
+import { OrderKpiStrip } from "@/components/order-detail/order-kpi-strip";
 import { ProfitCard } from "@/components/order-detail/profit-card";
 import { ReturnTreatment } from "@/components/order-detail/return-treatment";
 import { Section } from "@/components/order-detail/section";
@@ -70,6 +71,7 @@ async function FinanceSections({ order }: { order: LoadedOrder }) {
   const finance = await loadFinance(order);
   return (
     <>
+      <OrderKpiStrip finance={finance} />
       <ProfitCard finance={finance} />
       <Section title="Items and costs">
         <div className="space-y-3">

@@ -100,10 +100,18 @@ export function ItemsCostsTable({
                       </span>
                     ) : null}
                   </TableCell>
-                  <TableCell className="text-right">{formatText(row.quantity)}</TableCell>
-                  <TableCell className="text-right">{row.unitPrice}</TableCell>
-                  <TableCell className="text-right">{row.cogs}</TableCell>
-                  <TableCell className="text-right">{row.packing}</TableCell>
+                  <TableCell className="text-right tabular-nums">
+                    {formatText(row.quantity)}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums whitespace-nowrap">
+                    {row.unitPrice}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums whitespace-nowrap">
+                    {row.cogs}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums whitespace-nowrap">
+                    {row.packing}
+                  </TableCell>
                   <TableCell>
                     {row.gst}
                     {row.costNote ? (
@@ -112,7 +120,7 @@ export function ItemsCostsTable({
                       </span>
                     ) : null}
                   </TableCell>
-                  <TableCell className="text-right font-semibold">
+                  <TableCell className="text-right font-semibold tabular-nums whitespace-nowrap">
                     {row.profit ?? (row.orderSku !== null ? "In row above" : null)}
                   </TableCell>
                   <TableCell className="text-right">

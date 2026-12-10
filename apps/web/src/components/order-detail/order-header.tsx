@@ -1,5 +1,4 @@
 import type { OrderDetail } from "@amazonxbaj/db";
-import { PageHeader } from "@/components/page-header";
 import { getStatusPresentation, StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { formatText } from "@/lib/format";
@@ -42,43 +41,46 @@ export function OrderHeader({
   const programs = order.programs ?? [];
 
   return (
-    <div className="space-y-2">
-      <PageHeader
-        title={<span className="font-mono">{order.amazonOrderId}</span>}
-        actions={
-          primary ? (
-            <div className="flex flex-col items-end gap-0.5">
-              <StatusBadge kind="order" status={primary} />
-              {secondary.length > 0 ? (
-                <span className="text-caption text-muted-foreground">{secondary.join(" · ")}</span>
-              ) : null}
-            </div>
-          ) : undefined
-        }
-      />
+    <header className="rounded-lg border bg-card p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <div className="text-caption font-medium text-muted-foreground">Order ID</div>
+          <h1 className="font-mono text-title font-semibold tracking-tight text-foreground">
+            {order.amazonOrderId}
+          </h1>
+        </div>
+        {primary ? (
+          <div className="flex flex-col items-start sm:items-end gap-1">
+            <StatusBadge kind="order" status={primary} />
+            {secondary.length > 0 ? (
+              <span className="text-caption text-muted-foreground">{secondary.join(" · ")}</span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
       <dl
         aria-label="Order facts"
-        className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground"
+        className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t pt-3.5 text-caption sm:grid-cols-3 lg:grid-cols-6"
       >
         {meta.map(([label, value]) => (
-          <div key={label} className="flex gap-1">
-            <dt>{label}:</dt>
+          <div key={label} className="space-y-0.5">
+            <dt className="text-muted-foreground">{label}</dt>
             <dd className="font-medium text-foreground">{value}</dd>
           </div>
         ))}
-        {programs.length > 0 ? (
-          <div className="flex items-center gap-1">
-            <dt>Programs:</dt>
-            <dd className="flex flex-wrap gap-1">
-              {programs.map((program) => (
-                <Badge key={program} variant="outline">
-                  {program}
-                </Badge>
-              ))}
-            </dd>
-          </div>
-        ) : null}
       </dl>
-    </div>
+
+      {programs.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-t pt-3 text-caption">
+          <span className="text-muted-foreground mr-1">Programs:</span>
+          {programs.map((program) => (
+            <Badge key={program} variant="outline" className="font-normal">
+              {program}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+    </header>
   );
 }
