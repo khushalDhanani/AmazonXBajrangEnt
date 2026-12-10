@@ -72,8 +72,17 @@ async function FinanceSections({ order }: { order: LoadedOrder }) {
   return (
     <>
       <OrderKpiStrip finance={finance} />
-      <ProfitCard finance={finance} />
-      <Section title="Items and costs">
+      <div className="grid gap-gutter lg:grid-cols-12 lg:items-start">
+        <div className={order.packages.length > 0 ? "lg:col-span-7" : "lg:col-span-12"}>
+          <ProfitCard finance={finance} />
+        </div>
+        {order.packages.length > 0 ? (
+          <div className="lg:col-span-5">
+            <ShipmentSection packages={order.packages} />
+          </div>
+        ) : null}
+      </div>
+      <Section title="Product information">
         <div className="space-y-3">
           <ItemsCostsTable
             rows={buildItemCostRows(order, finance)}
@@ -97,7 +106,6 @@ async function FinanceSections({ order }: { order: LoadedOrder }) {
           ) : null}
         </div>
       </Section>
-      {order.packages.length > 0 ? <ShipmentSection packages={order.packages} /> : null}
       <DetailsGroup order={order} finance={finance} />
     </>
   );

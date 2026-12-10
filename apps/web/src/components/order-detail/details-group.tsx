@@ -90,8 +90,8 @@ function ReturnsTable({ returns }: { returns: OrderDetail["returns"] }) {
 }
 
 /**
- * Everything secondary, collapsed: the order record, the finance ledger, proceeds and returns
- * tables, one line naming what is empty, and the raw payload (loaded only when opened).
+ * Secondary order sections: Detailed financial breakdown (proceeds & returns),
+ * Finance ledger (Finances API v2024-06-19), and collapsed Technical information.
  */
 export function DetailsGroup({
   order,
@@ -108,50 +108,71 @@ export function DetailsGroup({
     order.rawPayloadFetchedAt === null ? "No raw payload" : null,
   ].filter((value): value is string => value !== null);
 
+  const hasBreakdown = order.proceedsLines.length > 0 || order.returns.length > 0;
+
   return (
-    <section aria-label="Details">
-      <details className="group rounded-xl border bg-card p-4">
-        <summary className="cursor-pointer rounded-sm text-lead font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
-          <h2 className="inline">Details</h2>
-        </summary>
-        <div className="mt-3 space-y-4 text-body">
-          <dl className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
-            {(
-              [
-                ["Seller order ID", formatText(order.sellerOrderId)],
-                [
-                  "Order total (Orders API)",
-                  formatStoredAmount(order.grandTotalMinor, order.currency),
-                ],
-                ["Last updated by Amazon", formatStoredDateTime(order.lastUpdatedTime)],
-                ["Last saved by sync", formatStoredDateTime(order.updatedAt)],
-              ] as const
-            ).map(([label, value]) => (
-              <div key={label} className="flex gap-1">
-                <dt>{label}:</dt>
-                <dd className="font-medium text-foreground">{value}</dd>
-              </div>
-            ))}
-          </dl>
-          {empty.length > 0 ? <p className="text-muted-foreground">{empty.join(" · ")}</p> : null}
-          <FinanceLedger finance={finance} />
+    <div className="space-y-gutter">
+      {hasBreakdown ? (
+        <section
+          aria-label="Detailed financial breakdown"
+          className="rounded-xl border bg-card p-4 space-y-4"
+        >
+          <h2 className="text-lead font-semibold text-foreground">Detailed financial breakdown</h2>
           {order.proceedsLines.length > 0 ? <ProceedsTable order={order} /> : null}
           {order.returns.length > 0 ? <ReturnsTable returns={order.returns} /> : null}
-          {order.rawPayloadFetchedAt !== null ? (
-            <div className="space-y-1">
-              <h3 className="font-medium">Raw SP-API payload</h3>
-              <RawPayloadToggle
-                orderId={order.id}
-                label={`Show raw JSON (saved ${formatStoredDateTime(order.rawPayloadFetchedAt)}, buyer data removed)`}
-              />
-            </div>
-          ) : null}
-          <p className="text-caption text-muted-foreground">
-            Buyer and shipping address: not available. This dashboard never requests buyer or
-            recipient data (includedData BUYER and RECIPIENT), so nothing is stored or shown.
-          </p>
-        </div>
-      </details>
-    </section>
+        </section>
+      ) : null}
+
+      {finance.transactions.length > 0 ? (
+        <section aria-label="Finance ledger" className="rounded-xl border bg-card p-4 space-y-3">
+          <h2 className="text-lead font-semibold text-foreground">Finance ledger</h2>
+          <FinanceLedger finance={finance} />
+        </section>
+      ) : null}
+
+      <section aria-label="Technical information">
+        <details className="group rounded-xl border bg-card p-4">
+          <summary className="cursor-pointer rounded-sm text-lead font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+            <h2 className="inline">Technical information</h2>
+          </summary>
+          <div className="mt-3 space-y-4 text-body">
+            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
+              {(
+                [
+                  ["Seller order ID", formatText(order.sellerOrderId)],
+                  [
+                    "Order total (Orders API)",
+                    formatStoredAmount(order.grandTotalMinor, order.currency),
+                  ],
+                  ["Last updated by Amazon", formatStoredDateTime(order.lastUpdatedTime)],
+                  ["Last saved by sync", formatStoredDateTime(order.updatedAt)],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="flex gap-1">
+                  <dt>{label}:</dt>
+                  <dd className="font-medium text-foreground">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            {empty.length > 0 ? (
+              <p className="text-caption text-muted-foreground">{empty.join(" · ")}</p>
+            ) : null}
+            {order.rawPayloadFetchedAt !== null ? (
+              <div className="space-y-1">
+                <h3 className="font-medium">Raw SP-API payload</h3>
+                <RawPayloadToggle
+                  orderId={order.id}
+                  label={`Show raw JSON (saved ${formatStoredDateTime(order.rawPayloadFetchedAt)}, buyer data removed)`}
+                />
+              </div>
+            ) : null}
+            <p className="text-caption text-muted-foreground">
+              Buyer and shipping address: not available. This dashboard never requests buyer or
+              recipient data (includedData BUYER and RECIPIENT), so nothing is stored or shown.
+            </p>
+          </div>
+        </details>
+      </section>
+    </div>
   );
 }

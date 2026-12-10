@@ -13,7 +13,7 @@ export function ProfitCard({ finance }: { finance: OrderFinanceDetail }) {
     : waterfall.rows;
   const { currency } = waterfall;
   return (
-    <Section title="Profit breakdown">
+    <Section title="Financial summary">
       {noTransactions ? (
         <p className="mb-3 rounded-md border bg-muted/40 px-3 py-2 text-caption text-muted-foreground">
           {finance.summary.status === "not_applicable"

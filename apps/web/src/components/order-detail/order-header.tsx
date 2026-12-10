@@ -4,9 +4,15 @@ import { Badge } from "@/components/ui/badge";
 import { formatText } from "@/lib/format";
 import { formatStoredDateTime } from "./section";
 
+function formatFulfilmentType(fulfilledBy: string | null): string {
+  if (fulfilledBy === "MERCHANT") return "Seller (MERCHANT)";
+  if (fulfilledBy === "AMAZON") return "Amazon (FBA)";
+  return formatText(fulfilledBy);
+}
+
 /**
- * Order ID, one status (the derived display status), and the Amazon fulfillment and package
- * statuses as secondary text only where they say something different.
+ * Operations header: Order ID, order & shipment status badges, purchase & delivery dates,
+ * marketplace/sales channel, fulfilment type, and programs.
  */
 export function OrderHeader({
   order,
@@ -16,32 +22,26 @@ export function OrderHeader({
   marketplace: string | null;
 }) {
   const primary = order.displayStatus ?? order.fulfillmentStatus;
-  const primaryLabel = primary ? getStatusPresentation("order", primary).label : null;
-  const secondary: string[] = [];
-  if (order.fulfillmentStatus && order.fulfillmentStatus !== primary) {
-    secondary.push(`Amazon: ${getStatusPresentation("order", order.fulfillmentStatus).label}`);
-  }
-  const packageLabels = [
-    ...new Set(
-      order.packages.flatMap((pkg) =>
-        pkg.status ? [getStatusPresentation("package", pkg.status).label] : [],
-      ),
-    ),
-  ].filter((label) => label !== primaryLabel);
-  if (packageLabels.length > 0) secondary.push(`Package: ${packageLabels.join(", ")}`);
+  const packageStatuses = [
+    ...new Set(order.packages.map((pkg) => pkg.status).filter((s): s is string => s !== null)),
+  ];
+  const secondaryAmazon =
+    order.fulfillmentStatus && order.fulfillmentStatus !== primary
+      ? getStatusPresentation("order", order.fulfillmentStatus).label
+      : null;
 
   const meta: [string, string][] = [
-    ["Purchased", formatStoredDateTime(order.createdTime)],
+    ["Purchase date", formatStoredDateTime(order.createdTime)],
     ["Marketplace", formatText(marketplace)],
-    ["Channel", formatText(order.fulfilledBy)],
+    ["Sales channel", formatText(marketplace)],
+    ["Fulfilment type", formatFulfilmentType(order.fulfilledBy)],
     ["Service level", formatText(order.serviceLevel)],
-    ["Ship by", formatStoredDateTime(order.shipByLatest)],
-    ["Deliver by", formatStoredDateTime(order.deliverByLatest)],
+    ["Expected delivery", formatStoredDateTime(order.deliverByLatest)],
   ];
   const programs = order.programs ?? [];
 
   return (
-    <header className="rounded-lg border bg-card p-4 sm:p-5 space-y-4">
+    <header className="rounded-xl border bg-card p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1">
           <div className="text-caption font-medium text-muted-foreground">Order ID</div>
@@ -49,19 +49,22 @@ export function OrderHeader({
             {order.amazonOrderId}
           </h1>
         </div>
-        {primary ? (
-          <div className="flex flex-col items-start sm:items-end gap-1">
-            <StatusBadge kind="order" status={primary} />
-            {secondary.length > 0 ? (
-              <span className="text-caption text-muted-foreground">{secondary.join(" · ")}</span>
-            ) : null}
+        <div className="flex flex-col items-start sm:items-end gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {primary ? <StatusBadge kind="order" status={primary} /> : null}
+            {packageStatuses.map((pkgStatus) => (
+              <StatusBadge key={pkgStatus} kind="package" status={pkgStatus} />
+            ))}
           </div>
-        ) : null}
+          {secondaryAmazon ? (
+            <span className="text-caption text-muted-foreground">Amazon: {secondaryAmazon}</span>
+          ) : null}
+        </div>
       </div>
 
       <dl
         aria-label="Order facts"
-        className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t pt-3.5 text-caption sm:grid-cols-3 lg:grid-cols-6"
+        className="grid grid-cols-2 gap-x-6 gap-y-3 border-t pt-3.5 text-caption sm:grid-cols-3 lg:grid-cols-6"
       >
         {meta.map(([label, value]) => (
           <div key={label} className="space-y-0.5">
@@ -71,14 +74,26 @@ export function OrderHeader({
         ))}
       </dl>
 
-      {programs.length > 0 ? (
-        <div className="flex flex-wrap items-center gap-1.5 border-t pt-3 text-caption">
-          <span className="text-muted-foreground mr-1">Programs:</span>
-          {programs.map((program) => (
-            <Badge key={program} variant="outline" className="font-normal">
-              {program}
-            </Badge>
-          ))}
+      {order.shipByLatest || programs.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-caption">
+          {order.shipByLatest ? (
+            <div className="flex items-center gap-1.5 text-muted-foreground">
+              <span>Ship by:</span>
+              <span className="font-medium text-foreground">
+                {formatStoredDateTime(order.shipByLatest)}
+              </span>
+            </div>
+          ) : null}
+          {programs.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-muted-foreground">Programs:</span>
+              {programs.map((program) => (
+                <Badge key={program} variant="outline" className="font-normal">
+                  {program}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </header>
