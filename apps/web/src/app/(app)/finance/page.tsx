@@ -1,7 +1,6 @@
 import { listFinanceOrders, listFinancesSyncStatus } from "@amazonxbaj/db";
 import { IST_OFFSET_MS } from "@amazonxbaj/shared";
 import {
-  AlertCircle,
   ArrowDownUp,
   BadgeIndianRupee,
   Clock,
@@ -399,38 +398,6 @@ export default async function FinancePage({
           </Card>
         </section>
       )}
-
-      {aggregates.unclassifiedTotals.length > 0 ? (
-        <Card size="sm">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lead">
-              <AlertCircle aria-hidden="true" className="size-4 text-status-warning-fg" />
-              Unclassified breakdown lines
-            </CardTitle>
-            <CardDescription>
-              Amazon breakdown types not yet mapped to a category appear under &ldquo;Other /
-              unclassified&rdquo; (posted and deferred).
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {aggregates.unclassifiedTotals.map((item) => (
-                <div
-                  key={`${item.currency}-${item.breakdownType}`}
-                  className="rounded-lg border bg-muted/40 px-3 py-2"
-                >
-                  <dt className="font-mono text-caption text-muted-foreground">
-                    {item.breakdownType}
-                  </dt>
-                  <dd className="mt-0.5 text-body font-semibold tabular-nums">
-                    {formatStoredAmount(item.amountMinor, item.currency)}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </CardContent>
-        </Card>
-      ) : null}
     </>
   );
 }

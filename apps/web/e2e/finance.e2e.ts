@@ -39,8 +39,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(page.getByRole("tab")).toHaveCount(0);
 
     await expect(page.getByRole("region", { name: "Financial breakdown" })).toBeVisible();
-    await expect(page.getByText("Unclassified breakdown lines")).toBeVisible();
-    await expect(page.getByText("SyntheticUnknownCharge")).toBeVisible();
+    await expect(page.getByText("Unclassified breakdown lines")).toHaveCount(0);
   });
 
   test("order detail shows one profit waterfall, the items and costs table, and a collapsed ledger", async ({
