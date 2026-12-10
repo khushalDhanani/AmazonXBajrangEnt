@@ -405,10 +405,12 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(
       importDialog.getByRole("alert").filter({ hasText: "NOT-AN-AMAZON-SKU" }),
     ).toBeVisible();
+    await importDialog.getByRole("button", { name: "Cancel" }).click();
     await expect(palazzo).not.toContainText("₹400.00");
 
     // A valid CSV saves; GST values from the bulk edit are left unchanged.
-    await csvInput.setInputFiles({
+    await page.getByRole("button", { name: "Import CSV" }).click();
+    await importDialog.getByLabel("Step 2: Upload CSV file").setInputFiles({
       name: "costs.csv",
       mimeType: "text/csv",
       buffer: Buffer.from("sku,cogs,packing\nPALAZZO-NV-M,400,30\n"),
@@ -417,7 +419,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       page.waitForResponse((res) => res.url().endsWith("/api/sku-costs/bulk")),
       importDialog.getByRole("button", { name: "Confirm import (1)" }).click(),
     ]);
-    await importDialog.getByRole("button", { name: "Close" }).click();
+    await importDialog.getByRole("button", { name: "Close" }).first().click();
     await page.reload();
     await expect(palazzo).toContainText("₹400.00");
     await expect(palazzo).toContainText("₹30.00");

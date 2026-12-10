@@ -62,7 +62,9 @@ test.describe("navigation", () => {
 
     await nav.getByRole("link", { name: "SKU Costs" }).click();
     await expect(page).toHaveURL(/\/sku-costs$/);
-    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "SKU Cost Management" }),
+    ).toBeVisible();
     await expect(nav.getByRole("link", { name: "SKU Costs" })).toHaveAttribute(
       "aria-current",
       "page",

@@ -40,7 +40,9 @@ test.describe("empty database (seller account, no synced orders)", () => {
   test("SKU Costs shows its empty state", async ({ page }) => {
     const response = await page.goto("/sku-costs");
     expect(response?.status()).toBe(200);
-    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "SKU Cost Management" }),
+    ).toBeVisible();
     await expect(page.getByText("No SKUs synced yet", { exact: true })).toBeVisible();
   });
 
