@@ -563,7 +563,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await expect(firstView).toBeVisible();
     await firstView.click();
     await expect(page).toHaveURL(/\/finance\/transactions\/.+$/);
-    await expect(page.getByText("Breakdown lines")).toBeVisible();
+    await expect(page.getByText("Breakdown lines", { exact: true })).toBeVisible();
 
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
