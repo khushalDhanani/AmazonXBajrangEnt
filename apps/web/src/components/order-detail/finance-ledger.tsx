@@ -9,6 +9,12 @@ import { formatStoredAmount, formatText } from "@/lib/format";
 import { buildLedgerView, type LedgerGroup, type LedgerNode } from "./ledger";
 import { formatStoredDateTime } from "./section";
 
+function amountToneClass(amountMinor: bigint): string {
+  if (amountMinor < 0n) return "text-status-danger-fg";
+  if (amountMinor > 0n) return "text-status-success-fg";
+  return "text-foreground";
+}
+
 function Nodes({ nodes }: { nodes: readonly LedgerNode[] }) {
   return (
     <ul className="space-y-1 border-l pl-3">
@@ -16,7 +22,9 @@ function Nodes({ nodes }: { nodes: readonly LedgerNode[] }) {
         <li key={node.id}>
           <div className="flex justify-between gap-3">
             <span className="font-mono text-caption break-all">{node.label}</span>
-            <span className="font-medium whitespace-nowrap">
+            <span
+              className={`font-mono font-medium tabular-nums whitespace-nowrap ${amountToneClass(node.amountMinor)}`}
+            >
               {formatStoredAmount(node.amountMinor, node.currency)}
             </span>
           </div>
@@ -104,7 +112,9 @@ function Transaction({
         <span className="flex items-center gap-2">
           {state === "reconciled" ? <Badge variant="success">Reconciled</Badge> : null}
           {state === "mismatch" ? <Badge variant="danger">Does not reconcile</Badge> : null}
-          <span className="font-semibold">
+          <span
+            className={`font-mono font-semibold tabular-nums ${amountToneClass(tx.totalAmountMinor)}`}
+          >
             {formatStoredAmount(tx.totalAmountMinor, tx.currency)}
           </span>
         </span>

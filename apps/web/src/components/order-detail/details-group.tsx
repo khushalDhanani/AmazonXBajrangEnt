@@ -130,42 +130,92 @@ export function DetailsGroup({
         </section>
       ) : null}
 
-      <section aria-label="Technical information">
+      <section aria-label="Technical Details">
         <details className="group rounded-xl border bg-card p-4">
           <summary className="cursor-pointer rounded-sm text-lead font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
-            <h2 className="inline">Technical information</h2>
+            <h2 className="inline">Technical Details</h2>
           </summary>
           <div className="mt-3 space-y-4 text-body">
-            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-caption text-muted-foreground">
-              {(
-                [
-                  ["Seller order ID", formatText(order.sellerOrderId)],
-                  [
-                    "Order total (Orders API)",
-                    formatStoredAmount(order.grandTotalMinor, order.currency),
-                  ],
-                  ["Last updated by Amazon", formatStoredDateTime(order.lastUpdatedTime)],
-                  ["Last saved by sync", formatStoredDateTime(order.updatedAt)],
-                ] as const
-              ).map(([label, value]) => (
-                <div key={label} className="flex gap-1">
-                  <dt>{label}:</dt>
-                  <dd className="font-medium text-foreground">{value}</dd>
+            <div className="space-y-1.5">
+              <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                Data freshness &amp; sync status
+              </h3>
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-caption sm:grid-cols-3">
+                <div>
+                  <dt className="text-muted-foreground">Last updated by Amazon</dt>
+                  <dd className="font-medium text-foreground">
+                    {formatStoredDateTime(order.lastUpdatedTime)}
+                  </dd>
                 </div>
-              ))}
-            </dl>
+                <div>
+                  <dt className="text-muted-foreground">Last synchronized</dt>
+                  <dd className="font-medium text-foreground">
+                    {formatStoredDateTime(order.updatedAt)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Sync status</dt>
+                  <dd className="font-medium text-foreground">
+                    {finance.transactions.length > 0
+                      ? "Orders & Finances synced"
+                      : order.fulfillmentStatus === "CANCELLED"
+                        ? "Order synced (no Finances expected)"
+                        : "Order synced (Finances pending)"}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="space-y-1.5 border-t pt-3">
+              <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                Internal references &amp; identifiers
+              </h3>
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-caption sm:grid-cols-3">
+                <div>
+                  <dt className="text-muted-foreground">Internal order ID</dt>
+                  <dd className="font-mono text-foreground break-all">{order.id}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Seller order ID</dt>
+                  <dd className="font-mono font-medium text-foreground">
+                    {formatText(order.sellerOrderId)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Order total (Orders API)</dt>
+                  <dd className="font-mono font-medium text-foreground">
+                    {formatStoredAmount(order.grandTotalMinor, order.currency)}
+                  </dd>
+                </div>
+                {order.packages.length > 0 ? (
+                  <div className="sm:col-span-3">
+                    <dt className="text-muted-foreground">Package identifiers</dt>
+                    <dd className="font-mono text-foreground break-all">
+                      {order.packages.map((pkg) => pkg.packageReferenceId).join(", ")}
+                    </dd>
+                  </div>
+                ) : null}
+              </dl>
+            </div>
+
             {empty.length > 0 ? (
-              <p className="text-caption text-muted-foreground">{empty.join(" · ")}</p>
+              <p className="border-t pt-3 text-caption text-muted-foreground">
+                {empty.join(" · ")}
+              </p>
             ) : null}
+
             {order.rawPayloadFetchedAt !== null ? (
-              <div className="space-y-1">
-                <h3 className="font-medium">Raw SP-API payload</h3>
+              <div className="space-y-1.5 border-t pt-3">
+                <h3 className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                  Raw SP-API payload
+                </h3>
                 <RawPayloadToggle
                   orderId={order.id}
                   label={`Show raw JSON (saved ${formatStoredDateTime(order.rawPayloadFetchedAt)}, buyer data removed)`}
                 />
               </div>
             ) : null}
+
             <p className="text-caption text-muted-foreground">
               Buyer and shipping address: not available. This dashboard never requests buyer or
               recipient data (includedData BUYER and RECIPIENT), so nothing is stored or shown.
