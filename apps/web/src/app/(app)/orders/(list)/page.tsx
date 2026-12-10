@@ -2,17 +2,19 @@ import {
   countOrderSyncFailures,
   getOrderSummaryCounts,
   InvalidOrderCursorError,
+  listOrderChannels,
   listOrderMarketplaces,
+  listOrderPrograms,
   listOrders,
   listOrdersSyncStatus,
   type OrderSummaryCounts,
   type OrderSyncFailureCounts,
 } from "@amazonxbaj/db";
-import { Search } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
+import { OrdersFilters } from "@/components/orders/orders-filters";
 import { OrdersSummaryCards } from "@/components/orders/orders-summary-cards";
 import {
   OrdersTable,
@@ -23,25 +25,11 @@ import {
 import { PageHeader } from "@/components/page-header";
 import { PageSizeSelect } from "@/components/page-size-select";
 import { RefreshButton } from "@/components/refresh-button";
-import {
-  DERIVED_ORDER_STATUSES,
-  getStatusPresentation,
-  ORDER_STATUSES,
-} from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { formatDateTime, formatStoredAmount, formatText } from "@/lib/format";
 import {
-  ALL,
-  FULFILLED_BY_OPTIONS,
+  buildOrdersDatePresets,
   hasActiveFilters,
   ordersHref,
   PAGE_SIZES,
@@ -52,6 +40,7 @@ import {
 } from "@/lib/orders-query";
 import { getServerNow } from "@/server/clock";
 import { getDb } from "@/server/db";
+import { marketplaceDisplayName } from "@/server/marketplace";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 import type { OrderListRow, OrderSortField } from "@amazonxbaj/db";
 
@@ -93,154 +82,6 @@ function columnSorts(state: OrdersPageState): Partial<Record<string, ColumnSort>
           state.sort === field ? (state.dir === "asc" ? "ascending" : "descending") : "none",
       } satisfies ColumnSort,
     ]),
-  );
-}
-
-function FilterSelect({
-  id,
-  name,
-  label,
-  value,
-  allLabel,
-  options,
-}: {
-  id: string;
-  name: string;
-  label: string;
-  value: string | null;
-  allLabel: string;
-  options: { value: string; label: string }[];
-}) {
-  return (
-    <div className="grid gap-1">
-      <label htmlFor={id} className="text-caption font-medium">
-        {label}
-      </label>
-      <Select name={name} defaultValue={value ?? ALL}>
-        <SelectTrigger id={id} className="h-touch w-full md:h-8 sm:w-44">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={ALL}>{allLabel}</SelectItem>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
-function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketplaces: string[] }) {
-  return (
-    <form
-      method="get"
-      action="/orders"
-      role="search"
-      aria-label="Filter orders"
-      className="flex min-w-0 flex-wrap items-end gap-2.5 rounded-xl border bg-card p-3 shadow-xs"
-    >
-      <div className="grid w-full gap-1 sm:min-w-56 sm:flex-1">
-        <label htmlFor="orders-search" className="text-caption font-medium">
-          Search
-        </label>
-        <div className="relative">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
-          />
-          <Input
-            id="orders-search"
-            name="q"
-            type="search"
-            defaultValue={state.q ?? ""}
-            placeholder="Search order ID, SKU or ASIN"
-            className="h-touch pl-9 md:h-8"
-          />
-        </div>
-      </div>
-      <div className="grid gap-1">
-        <label htmlFor="orders-from" className="text-caption font-medium">
-          Purchased from
-        </label>
-        <Input
-          id="orders-from"
-          name="from"
-          type="date"
-          defaultValue={state.from ?? ""}
-          className="h-touch md:h-8"
-        />
-      </div>
-      <div className="grid gap-1">
-        <label htmlFor="orders-to" className="text-caption font-medium">
-          Purchased to
-        </label>
-        <Input
-          id="orders-to"
-          name="to"
-          type="date"
-          defaultValue={state.to ?? ""}
-          className="h-touch md:h-8"
-        />
-      </div>
-      <FilterSelect
-        id="orders-marketplace"
-        name="marketplace"
-        label="Marketplace"
-        value={state.marketplace}
-        allLabel="All marketplaces"
-        options={marketplaces.map((id) => ({ value: id, label: id }))}
-      />
-      <FilterSelect
-        id="orders-status"
-        name="status"
-        label="Status"
-        value={state.status}
-        allLabel="All statuses"
-        options={[...ORDER_STATUSES, ...DERIVED_ORDER_STATUSES].map((status) => ({
-          value: status,
-          label: getStatusPresentation("order", status).label,
-        }))}
-      />
-      <FilterSelect
-        id="orders-channel"
-        name="channel"
-        label="Channel"
-        value={state.channel}
-        allLabel="All channels"
-        options={FULFILLED_BY_OPTIONS.map((channel) => ({ value: channel, label: channel }))}
-      />
-      {/* Keep the current sort, attention filter, and page size; any filter change starts again at page 1. */}
-      {state.sort !== "createdTime" ? <input type="hidden" name="sort" value={state.sort} /> : null}
-      {state.dir !== "desc" ? <input type="hidden" name="dir" value={state.dir} /> : null}
-      {state.attention ? <input type="hidden" name="attention" value={state.attention} /> : null}
-      <input type="hidden" name="size" value={state.size} />
-      <div className="flex gap-2">
-        <Button type="submit" className="h-touch md:h-8">
-          Apply
-        </Button>
-        {hasActiveFilters(state) ? (
-          <Button asChild variant="ghost" className="h-touch md:h-8">
-            <Link
-              href={ordersHref(state, {
-                from: null,
-                to: null,
-                marketplace: null,
-                status: null,
-                attention: null,
-                channel: null,
-                q: null,
-                page: 1,
-              })}
-            >
-              Clear filters
-            </Link>
-          </Button>
-        ) : null}
-      </div>
-    </form>
   );
 }
 
@@ -353,27 +194,44 @@ export default async function OrdersPage({
     cancelled: 0,
     needsAttention: 0,
   };
-  const [list, summaryCounts, syncStatus, marketplaces, syncFailures] = activeAccount
-    ? await Promise.all([
-        loadOrdersListSafe(db, state, activeAccount.id, now),
-        getOrderSummaryCounts(
-          db,
-          {
-            sellerAccountId: activeAccount.id,
-            createdFrom: toOrderListQuery(state).createdFrom,
-            createdBefore: toOrderListQuery(state).createdBefore,
-            marketplaceId: state.marketplace ?? undefined,
-            fulfilledBy: state.channel ?? undefined,
-            search: state.q ?? undefined,
-          },
-          now,
-        ),
-        listOrdersSyncStatus(db, activeAccount.id),
-        listOrderMarketplaces(db, activeAccount.id),
-        countOrderSyncFailures(db, activeAccount.id),
-      ])
-    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, emptyCounts, [], [], null];
+  const [list, summaryCounts, syncStatus, marketplaces, channels, programs, syncFailures] =
+    activeAccount
+      ? await Promise.all([
+          loadOrdersListSafe(db, state, activeAccount.id, now),
+          getOrderSummaryCounts(
+            db,
+            {
+              sellerAccountId: activeAccount.id,
+              createdFrom: toOrderListQuery(state).createdFrom,
+              createdBefore: toOrderListQuery(state).createdBefore,
+              marketplaceId: state.marketplace ?? undefined,
+              fulfilledBy: state.channel ?? undefined,
+              program: state.program ?? undefined,
+              search: state.q ?? undefined,
+            },
+            now,
+          ),
+          listOrdersSyncStatus(db, activeAccount.id),
+          listOrderMarketplaces(db, activeAccount.id),
+          listOrderChannels(db, activeAccount.id),
+          listOrderPrograms(db, activeAccount.id),
+          countOrderSyncFailures(db, activeAccount.id),
+        ])
+      : [
+          { rows: [], total: 0, nextCursor: null, prevCursor: null },
+          emptyCounts,
+          [],
+          [],
+          [],
+          [],
+          null,
+        ];
   const filtered = hasActiveFilters(state);
+  const marketplaceOptions = marketplaces.map((id) => ({
+    value: id,
+    label: marketplaceDisplayName(id) ?? id,
+  }));
+  const currentListHref = ordersHref(state);
 
   return (
     <>
@@ -435,7 +293,13 @@ export default async function OrdersPage({
 
       {activeAccount ? <OrdersSummaryCards state={state} counts={summaryCounts} /> : null}
 
-      <OrderFilters state={state} marketplaces={marketplaces} />
+      <OrdersFilters
+        state={state}
+        marketplaces={marketplaceOptions}
+        channels={channels}
+        programs={programs}
+        presets={buildOrdersDatePresets(now)}
+      />
 
       {list.total === 0 && !filtered ? (
         <EmptyState
@@ -456,6 +320,7 @@ export default async function OrdersPage({
                   status: null,
                   attention: null,
                   channel: null,
+                  program: null,
                   q: null,
                   page: 1,
                 })}
@@ -477,7 +342,11 @@ export default async function OrdersPage({
         />
       ) : (
         <section aria-label="Orders" className="space-y-3">
-          <OrdersTable rows={list.rows.map(toTableRow)} sorts={columnSorts(state)} />
+          <OrdersTable
+            rows={list.rows.map(toTableRow)}
+            sorts={columnSorts(state)}
+            returnTo={currentListHref}
+          />
           <Pagination
             state={state}
             total={list.total}

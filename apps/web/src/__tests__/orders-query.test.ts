@@ -1,10 +1,13 @@
 import { istDayStart } from "@amazonxbaj/shared";
 import { describe, expect, it } from "vitest";
 import {
+  activeFilterCount,
+  buildOrdersDatePresets,
   DEFAULT_PAGE_SIZE,
   hasActiveFilters,
   ordersHref,
   parseOrdersPageState,
+  safeOrdersReturnTo,
   sortHref,
   toOrderListQuery,
 } from "../lib/orders-query";
@@ -19,6 +22,7 @@ describe("parseOrdersPageState", () => {
       status: null,
       attention: null,
       channel: null,
+      program: null,
       q: null,
       sort: "createdTime",
       dir: "desc",
@@ -90,6 +94,27 @@ describe("parseOrdersPageState", () => {
     expect(toOrderListQuery(attention).attention).toBe("needs_attention");
     expect(ordersHref(attention)).toBe("/orders?attention=needs_attention");
     expect(parseOrdersPageState({ attention: "invalid" }).attention).toBeNull();
+
+    const withProgram = parseOrdersPageState({ program: "PRIME", q: "kurti", status: "SHIPPED" });
+    expect(withProgram.program).toBe("PRIME");
+    expect(activeFilterCount(withProgram)).toBe(3);
+    expect(toOrderListQuery(withProgram).program).toBe("PRIME");
+    expect(ordersHref(withProgram)).toBe("/orders?status=SHIPPED&program=PRIME&q=kurti");
+    expect(parseOrdersPageState({ program: "all" }).program).toBeNull();
+
+    const presets = buildOrdersDatePresets(new Date("2026-12-10T10:00:00.000Z"));
+    expect(presets).toEqual({
+      today: "2026-12-10",
+      yesterday: "2026-12-09",
+      last7From: "2026-12-04",
+      last30From: "2026-11-11",
+    });
+
+    expect(safeOrdersReturnTo("/orders?status=UNSHIPPED&page=2")).toBe(
+      "/orders?status=UNSHIPPED&page=2",
+    );
+    expect(safeOrdersReturnTo("https://evil.example")).toBe("/orders");
+    expect(safeOrdersReturnTo("//evil.example")).toBe("/orders");
   });
 });
 

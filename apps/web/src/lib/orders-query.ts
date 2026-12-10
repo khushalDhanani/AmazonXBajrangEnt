@@ -1,13 +1,27 @@
-import {
-  DERIVED_DISPLAY_STATUSES,
-  ORDER_ATTENTION_FILTERS,
-  ORDER_SORT_FIELDS,
-  type OrderAttentionFilter,
-  type OrderListQuery,
-  type OrderSortField,
-  type SortDirection,
+import type {
+  DerivedDisplayStatus,
+  OrderAttentionFilter,
+  OrderListQuery,
+  OrderSortField,
+  SortDirection,
 } from "@amazonxbaj/db";
-import { istDayStart, type FulfillmentStatus } from "@amazonxbaj/shared";
+import { IST_OFFSET_MS, istDayStart, type FulfillmentStatus } from "@amazonxbaj/shared";
+
+const DERIVED_DISPLAY_STATUSES = [
+  "RETURNED",
+  "PARTIALLY_RETURNED",
+  "DELIVERED",
+] as const satisfies readonly DerivedDisplayStatus[];
+const ORDER_ATTENTION_FILTERS = [
+  "needs_attention",
+] as const satisfies readonly OrderAttentionFilter[];
+const ORDER_SORT_FIELDS = [
+  "createdTime",
+  "lastUpdatedTime",
+  "amazonOrderId",
+  "fulfillmentStatus",
+  "grandTotal",
+] as const satisfies readonly OrderSortField[];
 
 export const PAGE_SIZES = [10, 25, 50, 100] as const;
 export const DEFAULT_PAGE_SIZE = 50;
@@ -24,6 +38,7 @@ const FULFILLMENT_STATUSES: readonly FulfillmentStatus[] = [
 /** Select value meaning "no filter" (a Select option cannot have an empty value). */
 export const ALL = "all";
 const MAX_SEARCH_LENGTH = 100;
+const MAX_PROGRAM_LENGTH = 64;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -37,6 +52,7 @@ export interface OrdersPageState {
   /** Operational attention filter. */
   attention: OrderAttentionFilter | null;
   channel: (typeof FULFILLED_BY_OPTIONS)[number] | null;
+  program: string | null;
   q: string | null;
   sort: OrderSortField;
   dir: SortDirection;
@@ -72,6 +88,7 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
   const page = Number(single(params, "page"));
   const sizeValue = Number(single(params, "size"));
   const q = single(params, "q");
+  const programRaw = single(params, "program");
   const afterRaw = single(params, "after");
   const beforeRaw = single(params, "before");
   const after = afterRaw && afterRaw.length <= MAX_CURSOR_LENGTH ? afterRaw : null;
@@ -83,6 +100,7 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
     status: oneOf(single(params, "status"), [...FULFILLMENT_STATUSES, ...DERIVED_DISPLAY_STATUSES]),
     attention: oneOf(single(params, "attention"), ORDER_ATTENTION_FILTERS),
     channel: oneOf(single(params, "channel"), FULFILLED_BY_OPTIONS),
+    program: programRaw && programRaw !== ALL ? programRaw.slice(0, MAX_PROGRAM_LENGTH) : null,
     q: q ? q.slice(0, MAX_SEARCH_LENGTH) : null,
     sort: oneOf(single(params, "sort"), ORDER_SORT_FIELDS) ?? "createdTime",
     dir: single(params, "dir") === "asc" ? "asc" : "desc",
@@ -105,6 +123,7 @@ export function toOrderListQuery(state: OrdersPageState): Omit<OrderListQuery, "
     status: state.status ?? undefined,
     attention: state.attention ?? undefined,
     fulfilledBy: state.channel ?? undefined,
+    program: state.program ?? undefined,
     search: state.q ?? undefined,
     sort: state.sort,
     direction: state.dir,
@@ -120,15 +139,47 @@ export function toOrderListQuery(state: OrdersPageState): Omit<OrderListQuery, "
 }
 
 export function hasActiveFilters(state: OrdersPageState): boolean {
-  return Boolean(
-    state.from ||
-    state.to ||
-    state.marketplace ||
-    state.status ||
-    state.attention ||
-    state.channel ||
-    state.q,
-  );
+  return activeFilterCount(state) > 0;
+}
+
+export function activeFilterCount(state: OrdersPageState): number {
+  let count = 0;
+  if (state.from || state.to) count += 1;
+  if (state.marketplace) count += 1;
+  if (state.status) count += 1;
+  if (state.attention) count += 1;
+  if (state.channel) count += 1;
+  if (state.program) count += 1;
+  if (state.q) count += 1;
+  return count;
+}
+
+function istDateString(instant: Date): string {
+  return new Date(instant.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+export interface OrdersDatePresets {
+  today: string;
+  yesterday: string;
+  last7From: string;
+  last30From: string;
+}
+
+/** Calendar dates in Asia/Kolkata for quick date filter presets. */
+export function buildOrdersDatePresets(now: Date): OrdersDatePresets {
+  return {
+    today: istDateString(now),
+    yesterday: istDateString(new Date(now.getTime() - DAY_MS)),
+    last7From: istDateString(new Date(now.getTime() - 6 * DAY_MS)),
+    last30From: istDateString(new Date(now.getTime() - 29 * DAY_MS)),
+  };
+}
+
+/** Validates a `returnTo` query param so back links only ever target `/orders` paths. */
+export function safeOrdersReturnTo(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return "/orders";
+  return raw === "/orders" || raw.startsWith("/orders?") ? raw : "/orders";
 }
 
 /** Builds an /orders URL from the state plus overrides, omitting default values. */
@@ -151,6 +202,7 @@ export function ordersHref(
     ["status", next.status],
     ["attention", next.attention],
     ["channel", next.channel],
+    ["program", next.program],
     ["q", next.q],
     ["sort", next.sort === "createdTime" ? null : next.sort],
     ["dir", next.dir === "desc" ? null : next.dir],

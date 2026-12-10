@@ -18,6 +18,7 @@ import { RefreshButton } from "@/components/refresh-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatStoredAmount } from "@/lib/format";
+import { safeOrdersReturnTo } from "@/lib/orders-query";
 import { getDb } from "@/server/db";
 import { marketplaceDisplayName } from "@/server/marketplace";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
@@ -133,20 +134,23 @@ function FinanceSkeleton() {
 
 export default async function OrderDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ orderId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   // Resolved before anything streams, so an unknown order keeps its 404 status.
   const order = await loadOrder((await params).orderId);
   if (!order) {
     notFound();
   }
+  const backHref = safeOrdersReturnTo((await searchParams).returnTo);
 
   return (
     <div className="space-y-gutter">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Button asChild variant="ghost" className="h-touch md:h-8">
-          <Link href="/orders">
+          <Link href={backHref}>
             <ArrowLeft aria-hidden="true" />
             Orders
           </Link>

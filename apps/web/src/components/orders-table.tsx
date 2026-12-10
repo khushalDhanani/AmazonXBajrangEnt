@@ -148,9 +148,11 @@ function cellContent(row: OrdersTableRow, key: OrderColumnKey) {
 export function OrdersTable({
   rows,
   sorts,
+  returnTo,
 }: {
   rows: OrdersTableRow[];
   sorts: Partial<Record<SortableKey, ColumnSort>>;
+  returnTo?: string;
 }) {
   // Server render shows every column; the browser applies the remembered choice.
   const hidden = parseHiddenColumns(
@@ -209,29 +211,35 @@ export function OrdersTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {rows.map((row) => (
-            <TableRow key={row.id}>
-              <TableCell className="font-mono text-caption font-semibold">
-                <Link
-                  href={`/orders/${row.id}`}
-                  className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  {row.orderId}
-                </Link>
-              </TableCell>
-              {columns.map((column) => (
-                <TableCell
-                  key={column.key}
-                  className={cn(
-                    "numeric" in column && column.numeric && "text-right",
-                    (column.key === "tracking" || column.key === "marketplace") && "font-mono",
-                  )}
-                >
-                  {cellContent(row, column.key)}
+          {rows.map((row) => {
+            const detailHref =
+              returnTo && returnTo !== "/orders"
+                ? `/orders/${row.id}?returnTo=${encodeURIComponent(returnTo)}`
+                : `/orders/${row.id}`;
+            return (
+              <TableRow key={row.id}>
+                <TableCell className="font-mono text-caption font-semibold">
+                  <Link
+                    href={detailHref}
+                    className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    {row.orderId}
+                  </Link>
                 </TableCell>
-              ))}
-            </TableRow>
-          ))}
+                {columns.map((column) => (
+                  <TableCell
+                    key={column.key}
+                    className={cn(
+                      "numeric" in column && column.numeric && "text-right",
+                      (column.key === "tracking" || column.key === "marketplace") && "font-mono",
+                    )}
+                  >
+                    {cellContent(row, column.key)}
+                  </TableCell>
+                ))}
+              </TableRow>
+            );
+          })}
         </TableBody>
       </Table>
     </div>

@@ -107,7 +107,9 @@ export interface OrderListQuery {
   /** Reference timestamp for deadline-based attention checks (defaults to current time). */
   now?: Date;
   fulfilledBy?: string;
-  /** Case-insensitive substring of the Amazon order ID, seller order ID, or an item SKU or ASIN. */
+  /** Matches orders whose `programs` array contains this program value. */
+  program?: string;
+  /** Case-insensitive substring of order ID, seller order ID, item SKU/ASIN/title, or tracking number. */
   search?: string;
   sort?: OrderSortField;
   direction?: SortDirection;
@@ -308,7 +310,13 @@ function buildNeedsAttentionCondition(now: Date): SQL {
 
 type OrderBaseFilterQuery = Pick<
   OrderListQuery,
-  "sellerAccountId" | "createdFrom" | "createdBefore" | "marketplaceId" | "fulfilledBy" | "search"
+  | "sellerAccountId"
+  | "createdFrom"
+  | "createdBefore"
+  | "marketplaceId"
+  | "fulfilledBy"
+  | "program"
+  | "search"
 >;
 
 function buildBaseOrderConditions(query: OrderBaseFilterQuery): SQL[] {
@@ -318,6 +326,7 @@ function buildBaseOrderConditions(query: OrderBaseFilterQuery): SQL[] {
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
   if (query.fulfilledBy) conditions.push(eq(orders.fulfilledBy, query.fulfilledBy));
+  if (query.program) conditions.push(sql`${query.program} = ANY(${orders.programs})`);
 
   const search = query.search?.trim();
   if (search) {
@@ -326,7 +335,11 @@ function buildBaseOrderConditions(query: OrderBaseFilterQuery): SQL[] {
       ilike(orders.amazonOrderId, pattern),
       ilike(orders.sellerOrderId, pattern),
       sql`exists (select 1 from ${orderItems} where ${orderItems.orderId} = ${orders.id}
-        and (${orderItems.sku} ilike ${pattern} or ${orderItems.asin} ilike ${pattern}))`,
+        and (${orderItems.sku} ilike ${pattern}
+          or ${orderItems.asin} ilike ${pattern}
+          or ${orderItems.title} ilike ${pattern}))`,
+      sql`exists (select 1 from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}
+        and ${orderPackages.trackingNumber} ilike ${pattern})`,
     );
     if (searchCondition) conditions.push(searchCondition);
   }
@@ -486,6 +499,29 @@ export async function listOrderMarketplaces(
     .where(where)
     .orderBy(asc(orders.marketplaceId));
   return rows.flatMap((row) => (row.marketplaceId ? [row.marketplaceId] : []));
+}
+
+/** Distinct fulfillment channels present in synced orders, for the channel filter. */
+export async function listOrderChannels(db: Database, sellerAccountId: string): Promise<string[]> {
+  const where = and(eq(orders.sellerAccountId, sellerAccountId), isNotNull(orders.fulfilledBy));
+  const rows = await db
+    .selectDistinct({ fulfilledBy: orders.fulfilledBy })
+    .from(orders)
+    .where(where)
+    .orderBy(asc(orders.fulfilledBy));
+  return rows.flatMap((row) => (row.fulfilledBy ? [row.fulfilledBy] : []));
+}
+
+/** Distinct program tags present in synced orders, for the programs filter. */
+export async function listOrderPrograms(db: Database, sellerAccountId: string): Promise<string[]> {
+  const result = await db.execute<{ program: string }>(sql`
+    SELECT DISTINCT unnest(${orders.programs}) AS program
+    FROM ${orders}
+    WHERE ${orders.sellerAccountId} = ${sellerAccountId}
+      AND ${orders.programs} IS NOT NULL
+    ORDER BY program ASC
+  `);
+  return result.rows.map((row) => row.program).filter((program) => program.length > 0);
 }
 
 /** Matches an order's stored Orders API payloads (never a Finances or report payload). */

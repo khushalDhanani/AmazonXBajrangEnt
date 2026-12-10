@@ -13,7 +13,9 @@ import {
   getOrderSummaryCounts,
   InvalidOrderCursorError,
   listFinanceOrders,
+  listOrderChannels,
   listOrderMarketplaces,
+  listOrderPrograms,
   listOrders,
   listOrdersSyncStatus,
   listSellerAccounts,
@@ -801,5 +803,68 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
       "408-9000001-0000001",
       "408-9000003-0000003",
     ]);
+  });
+
+  it("searches by product title and tracking number, and filters/lists actual channels and programs", async () => {
+    if (!testDb) throw new Error("test database not created");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+
+    await saveOrder(db, account.id, {
+      orderId: "408-8000001-0000001",
+      createdTime: "2026-11-24T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-24T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
+      programs: ["AMAZON_EASY_SHIP"],
+      orderItems: [
+        {
+          orderItemId: "item-title-1",
+          quantityOrdered: 1,
+          product: { sellerSku: "SKU-COTTON", title: "Cotton Anarkali Kurti" },
+        },
+      ],
+      packages: [{ packageReferenceId: "pkg-trk-1", trackingNumber: "TRK987654321" }],
+    });
+
+    await saveOrder(db, account.id, {
+      orderId: "408-8000002-0000002",
+      createdTime: "2026-11-24T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-24T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "AMAZON" },
+      programs: ["PRIME"],
+      orderItems: [
+        {
+          orderItemId: "item-title-2",
+          quantityOrdered: 1,
+          product: { sellerSku: "SKU-DENIM", title: "Denim Jacket" },
+        },
+      ],
+    });
+
+    const byTitle = await listOrders(db, {
+      sellerAccountId: account.id,
+      search: "anarkali",
+      limit: 50,
+    });
+    expect(byTitle.rows.map((r) => r.amazonOrderId)).toEqual(["408-8000001-0000001"]);
+
+    const byTracking = await listOrders(db, {
+      sellerAccountId: account.id,
+      search: "987654",
+      limit: 50,
+    });
+    expect(byTracking.rows.map((r) => r.amazonOrderId)).toEqual(["408-8000001-0000001"]);
+
+    const byProgram = await listOrders(db, {
+      sellerAccountId: account.id,
+      program: "PRIME",
+      limit: 50,
+    });
+    expect(byProgram.rows.map((r) => r.amazonOrderId)).toEqual(["408-8000002-0000002"]);
+
+    expect(await listOrderChannels(db, account.id)).toEqual(["AMAZON", "MERCHANT"]);
+    expect(await listOrderPrograms(db, account.id)).toEqual(["AMAZON_EASY_SHIP", "PRIME"]);
   });
 });
