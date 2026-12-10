@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { expandLedger, openDetails, signIn } from "./support/helpers";
+import { expandLedger, signIn } from "./support/helpers";
 
 test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => {
   test.beforeEach(async ({ page }) => {
@@ -60,7 +60,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     const main = page.getByRole("main");
 
     // Profit: one waterfall in calculation order; a missing seller input keeps profit null.
-    const profit = main.getByRole("region", { name: "Profit" });
+    const profit = main.getByRole("region", { name: "Financial summary" });
     for (const label of [
       "Customer paid (product charges + tax)",
       "Amazon fees",
@@ -76,7 +76,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
 
     // Items and costs: the Finances ProductContext has no ASIN, so the row is flagged and one
     // summary alert says so.
-    const items = main.getByRole("region", { name: "Items and costs" });
+    const items = main.getByRole("region", { name: "Product information" });
     await expect(items).toContainText("KURTI-RD-L");
     await expect(items.getByText("ASIN missing in Finances").first()).toBeVisible();
     await expect(items.getByText(/^Finances: /).first()).toBeVisible();
@@ -95,19 +95,19 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     ]);
     await expect(items).toContainText("Not marked.");
 
-    // Ledger: collapsed in Details, one accordion per transaction, item lines grouped by SKU.
-    const details = await openDetails(page);
-    await expect(details.getByText("SyntheticUnknownCharge")).toBeHidden();
-    await expandLedger(details);
-    // Sale and refund totals appear once each in the ledger; their net once, in Profit.
-    await expect(details).toContainText("₹1,634.16");
-    await expect(details).toContainText("-₹850.40");
-    await expect(details).not.toContainText("₹783.76");
-    await expect(details).toContainText("SyntheticUnknownCharge");
-    await expect(details).toContainText("OurPricePrincipal");
-    await expect(details.getByText("KURTI-RD-L", { exact: true }).first()).toBeVisible();
-    await expect(details.getByText(/^(Reconciled|Does not reconcile)$/).first()).toBeVisible();
-    await expect(details).not.toContainText("Item 1 breakdowns");
+    // Ledger: one accordion per transaction in Finance ledger, item lines grouped by SKU.
+    const ledger = main.getByRole("region", { name: "Finance ledger" });
+    await expect(ledger.getByText("SyntheticUnknownCharge")).toBeHidden();
+    await expandLedger(ledger);
+    // Sale and refund totals appear once each in the ledger; their net once, in Financial summary.
+    await expect(ledger).toContainText("₹1,634.16");
+    await expect(ledger).toContainText("-₹850.40");
+    await expect(ledger).not.toContainText("₹783.76");
+    await expect(ledger).toContainText("SyntheticUnknownCharge");
+    await expect(ledger).toContainText("OurPricePrincipal");
+    await expect(ledger.getByText("KURTI-RD-L", { exact: true }).first()).toBeVisible();
+    await expect(ledger.getByText(/^(Reconciled|Does not reconcile)$/).first()).toBeVisible();
+    await expect(ledger).not.toContainText("Item 1 breakdowns");
   });
 
   test("profit is GST-correct: net GST payable shown, TCS added back (golden W1)", async ({
@@ -116,8 +116,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000010-1010101" }).click();
     const main = page.getByRole("main");
-    const profit = main.getByRole("region", { name: "Profit" });
-    const items = main.getByRole("region", { name: "Items and costs" });
+    const profit = main.getByRole("region", { name: "Financial summary" });
+    const items = main.getByRole("region", { name: "Product information" });
     const sku = "STOLE-BG-OS";
     // Only this test costs STOLE-BG-OS: the first saved cost version applies to this earlier order,
     // so a later edit (the inclusive W2 case) cannot change it here; UT-03 covers W2.
@@ -138,7 +138,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     // W1: qty 2 at 245.76 exclusive 18%. Net GST 12173 - 2214 - 8847 = 11.12; the deferred
     // estimate is 649.48 - 491.52 - 88.47 - 11.12 + 3.38 (TCS) = 61.75.
     await expect(profit).toContainText("₹649.48");
-    await expect(profit.getByText("Net GST payable", { exact: true })).toBeVisible();
+    await expect(profit.getByText("Net GST payable", { exact: true }).first()).toBeVisible();
     await expect(profit).toContainText("-₹11.12");
     await expect(profit.getByText("TCS added back (claimable)", { exact: true })).toBeVisible();
     await expect(profit).toContainText("Estimate: settlement deferred until delivery");
@@ -152,7 +152,7 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
-    const items = page.getByRole("main").getByRole("region", { name: "Items and costs" });
+    const items = page.getByRole("main").getByRole("region", { name: "Product information" });
     const lost = items.getByRole("button", { name: "Lost", exact: true });
     await lost.click();
     await expect(page.getByText(message)).toBeVisible();
@@ -175,8 +175,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000005-5555555" }).click();
     const main = page.getByRole("main");
-    const profit = main.getByRole("region", { name: "Profit" });
-    const items = main.getByRole("region", { name: "Items and costs" });
+    const profit = main.getByRole("region", { name: "Financial summary" });
+    const items = main.getByRole("region", { name: "Product information" });
     // Only this test costs KURTI-GR-S (qty 1, bought 2026-11-22).
     const sku = "KURTI-GR-S";
     const save = async (cogs: string) => {
@@ -240,10 +240,10 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000001-1111111" }).click();
     const main = page.getByRole("main");
-    const profit = main.getByRole("region", { name: "Profit" });
+    const profit = main.getByRole("region", { name: "Financial summary" });
     await expect(profit).toContainText("Pending: no Finances transactions synced yet");
 
-    const items = main.getByRole("region", { name: "Items and costs" });
+    const items = main.getByRole("region", { name: "Product information" });
     await expect(items.getByText("No Finances transactions synced yet").first()).toBeVisible();
     // Flagged rows share one summary alert instead of one alert each.
     await expect(items.getByRole("alert")).toHaveCount(1);
@@ -325,8 +325,8 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000002-2222222" }).click();
     const main = page.getByRole("main");
-    const profit = main.getByRole("region", { name: "Profit" });
-    const items = main.getByRole("region", { name: "Items and costs" });
+    const profit = main.getByRole("region", { name: "Financial summary" });
+    const items = main.getByRole("region", { name: "Product information" });
     await expect(items).toContainText("₹300.00");
     await expect(items).toContainText("Returned: 1 of 2 (from the returns report)");
     await expect(profit).not.toContainText("₹600.00");

@@ -61,7 +61,8 @@ test.describe("returns and delivery: one displayed status (synthetic test fixtur
     await expect(main.getByText("Partially returned", { exact: true })).toBeVisible();
     // Amazon's own status shows as secondary text only because it differs.
     await expect(main.getByText(/Amazon: Shipped/)).toBeVisible();
-    const returns = (await openDetails(page))
+    const returns = main
+      .getByRole("region", { name: "Detailed financial breakdown" })
       .getByRole("table")
       .filter({ has: page.getByRole("columnheader", { name: "Return event" }) });
     const event = returns.getByRole("row").filter({ hasText: "RMA-TEST-0001" });
@@ -74,7 +75,6 @@ test.describe("returns and delivery: one displayed status (synthetic test fixtur
     await page.getByRole("link", { name: "408-1000003-3333333" }).click();
     await expect(page).toHaveURL(/\/orders\/[^?]+$/);
     await expect(main.getByText("Returned", { exact: true })).toBeVisible();
-    await openDetails(page);
     // The FBA returns report has no refund amount: shown as not available, never as zero.
     const fbaEvent = main.getByRole("row").filter({ hasText: "LPN-TEST-0001" });
     await expect(fbaEvent).toContainText("Not available");

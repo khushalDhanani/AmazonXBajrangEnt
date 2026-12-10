@@ -70,9 +70,10 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
     const main = page.getByRole("main");
     const details = await openDetails(page);
     // A missing Orders API total shows as not available, never as zero.
-    await expect(details).toContainText("Order total (Orders API):Not available");
+    await expect(details).toContainText(/Order total \(Orders API\)\s*Not available/);
 
-    const proceeds = details
+    const breakdown = main.getByRole("region", { name: "Detailed financial breakdown" });
+    const proceeds = breakdown
       .getByRole("table")
       .filter({ has: page.getByRole("columnheader", { name: "Applies to" }) });
     await expect(proceeds.getByRole("row").filter({ hasText: "ITEM" }).first()).toContainText(
@@ -82,11 +83,12 @@ test.describe("orders data (synthetic test fixtures, server TZ=UTC)", () => {
       "-₹100.00",
     );
 
-    const packages = main.getByRole("region", { name: "Shipment" }).getByRole("table");
-    await expect(packages).toContainText("pkg-1000002-1");
-    await expect(packages).toContainText("In transit");
+    const shipment = main.getByRole("region", { name: "Shipment tracking" });
+    await shipment.getByText("View package details", { exact: true }).click();
+    await expect(shipment).toContainText("pkg-1000002-1");
+    await expect(shipment).toContainText("In transit");
     // Shipped 2026-11-21T14:00:00Z.
-    await expect(packages).toContainText("21 Nov 2026, 7:30 pm");
+    await expect(shipment).toContainText("21 Nov 2026, 7:30 pm");
   });
 
   test("shows the loading skeleton while the orders data is on its way", async ({ page }) => {

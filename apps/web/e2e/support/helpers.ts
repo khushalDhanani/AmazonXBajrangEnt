@@ -75,10 +75,10 @@ export function sameOriginHeaders(): { origin: string } {
   return { origin: new URL(baseURL).origin };
 }
 
-/** Opens the order detail page's collapsed Details group; returns its region. */
+/** Opens the order detail page's collapsed Technical Details group; returns its region. */
 export async function openDetails(page: Page): Promise<Locator> {
-  const details = page.getByRole("main").getByRole("region", { name: "Details" });
-  await details.getByText("Details", { exact: true }).click();
+  const details = page.getByRole("main").getByRole("region", { name: "Technical Details" });
+  await details.getByText("Technical Details", { exact: true }).click();
   await expect(details.getByText(/^Buyer and shipping address/)).toBeVisible();
   return details;
 }

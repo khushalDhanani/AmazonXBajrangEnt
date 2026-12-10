@@ -47,9 +47,9 @@ test.describe("360px wide screen", () => {
   }) => {
     await page.goto("/orders");
     await page.getByRole("link", { name: "408-1000010-1010101" }).click();
-    const profit = page.getByRole("main").getByRole("region", { name: "Profit" });
+    const profit = page.getByRole("main").getByRole("region", { name: "Financial summary" });
     for (const label of ["Net GST payable", "TCS added back (claimable)"]) {
-      const row = profit.getByText(label, { exact: true });
+      const row = profit.getByText(label, { exact: true }).first();
       await row.scrollIntoViewIfNeeded();
       await expect(row).toBeInViewport();
       const box = await row.boundingBox();

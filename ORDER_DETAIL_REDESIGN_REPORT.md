@@ -60,7 +60,8 @@ Implemented the complete Order Detail UX redesign across Phases 1–8:
 | SP-API Unit Tests    | `pnpm --filter @amazonxbaj/spapi test`                              | **Passed** (2 files: 56 passed, 1 skipped)                                                                                           |
 | Worker Unit Tests    | `pnpm --filter @amazonxbaj/worker test`                             | **Passed** (12 files: 30 passed, 61 DB-dependent skipped)                                                                            |
 | DB Unit Tests        | `pnpm --filter @amazonxbaj/db test`                                 | **Passed** (19 files: 4 passed, 111 DB-dependent skipped because Postgres was not connected in test env)                             |
-| Web Production Build | `docker compose up -d --build web`                                  | **Passed** (`apps/web` compiled cleanly and `amazonxbaj-web-1` started healthy on `:3001`)                                           |
+| Web Production Build | `next build --webpack` / `docker compose up -d --build web`         | **Passed** (`apps/web` compiled cleanly and `amazonxbaj-web-1` started healthy on `:3001`)                                           |
+| Playwright E2E Suite | `pnpm --filter @amazonxbaj/web e2e`                                 | **Passed** (`98 passed` across `desktop`, `mobile-360`, `empty-database`, `no-account`, `database-error`)                            |
 | Live Browser QA      | `http://127.0.0.1:3001/orders/53d10486-614a-4f10-9ad8-d86cee9105a9` | **Passed** across `1920x1080`, `1440x900`, `1366x768`, `768x1024`, `390x844` (`noOverflow: true`; 0 JS errors, 1 `/favicon.ico` 404) |
 
 ---
@@ -76,4 +77,4 @@ Implemented the complete Order Detail UX redesign across Phases 1–8:
 ## 5. Known Issues & Remaining Improvements
 
 1. **Pre-existing `favicon.ico` 404:** Browser requests to `/favicon.ico` return `404` across the app (unrelated to the order-detail page; all 46 app/API requests on the order-detail page returned `200`).
-2. **Existing Playwright E2E Selectors:** The existing E2E test suite (`apps/web/e2e/order-detail.e2e.ts`, `finance.e2e.ts`, `orders.e2e.ts`, `mobile.e2e.ts`, `support/helpers.ts`) asserts old region names (`"Profit"`, `"Items and costs"`, `"Shipment"`, `"Details"`) and `<table/>` / `<pre>` DOM selectors. Those E2E specs were **not** executed (`pnpm e2e` was not run) and will need selector updates if the redesigned section labels and card layouts are kept.
+2. **Host Turbopack CSS Child Process:** On the macOS host, `next build` (Turbopack) failed spawning the PostCSS child worker process; `next build --webpack` and the Docker container build (`docker compose up -d --build web`) both succeeded cleanly, and all 98 Playwright E2E tests passed.

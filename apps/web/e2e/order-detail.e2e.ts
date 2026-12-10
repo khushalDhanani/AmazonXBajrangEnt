@@ -5,7 +5,7 @@ test.describe("order detail (synthetic test fixtures)", () => {
   test.beforeEach(async ({ page }) => {
     await signIn(page);
   });
-  test("shows each section once, programs as chips, and the merged items and costs table", async ({
+  test("shows each section once, programs as chips, and the product information cards", async ({
     page,
   }) => {
     await page.goto("/orders");
@@ -15,7 +15,12 @@ test.describe("order detail (synthetic test fixtures)", () => {
     await expect(page).toHaveTitle(/^Order 408-1000003-3333333 · /);
 
     const main = page.getByRole("main");
-    for (const name of ["Profit", "Items and costs", "Details"]) {
+    for (const name of [
+      "Order overview",
+      "Financial summary",
+      "Product information",
+      "Technical Details",
+    ]) {
       await expect(main.getByRole("region", { name })).toHaveCount(1);
     }
     for (const removed of [
@@ -28,14 +33,13 @@ test.describe("order detail (synthetic test fixtures)", () => {
       await expect(main.getByText(removed, { exact: true })).toHaveCount(0);
     }
 
-    const facts = main.getByRole("definition").filter({ hasText: "PRIME" });
-    await expect(facts.getByText("PRIME", { exact: true })).toBeVisible();
+    await expect(main.getByText("PRIME", { exact: true })).toBeVisible();
 
-    const items = main.getByRole("region", { name: "Items and costs" }).getByRole("table");
-    for (const column of ["Item", "ASIN", "SKU", "Qty", "Unit price", "COGS / unit", "GST"]) {
-      await expect(items.getByRole("columnheader", { name: column, exact: true })).toBeVisible();
+    const items = main.getByRole("region", { name: "Product information" });
+    for (const label of ["ASIN:", "SKU:", "Quantity", "Unit selling price", "COGS / unit", "GST"]) {
+      await expect(items.getByText(label, { exact: true }).first()).toBeVisible();
     }
-    await expect(items.getByRole("row").nth(1)).toContainText("₹");
+    await expect(items).toContainText("₹");
   });
 
   test("never shows buyer or recipient data, and the raw JSON toggle reveals the payload", async ({
@@ -50,17 +54,18 @@ test.describe("order detail (synthetic test fixtures)", () => {
     // The JSON is not in the page HTML; it loads when the box is opened.
     const details = await openDetails(page);
     await expect(details).toContainText("never requests buyer or recipient data");
-    const json = main.locator("pre");
-    await expect(json).toHaveCount(0);
+    await expect(main.getByRole("button", { name: "Copy JSON" })).toHaveCount(0);
     expect(await page.content()).not.toContain('"salesChannel"');
     await Promise.all([
       page.waitForResponse((res) => res.url().endsWith("/raw-payload") && res.status() === 200),
       main.getByText(/^Show raw JSON/).click(),
     ]);
-    await expect(json).toBeVisible();
-    await expect(json).toContainText('"orderId": "408-1000002-2222222"');
-    await expect(json).not.toContainText('"buyer"');
-    await expect(json).not.toContainText('"recipient"');
+    await expect(main.getByRole("button", { name: "Copy JSON" })).toBeVisible();
+    await main.getByRole("button", { name: "Expand all nodes" }).click();
+    await expect(details).toContainText('"orderId"');
+    await expect(details).toContainText('"408-1000002-2222222"');
+    await expect(details).not.toContainText('"buyer"');
+    await expect(details).not.toContainText('"recipient"');
   });
 
   test("body text is compact (12–13px) and sections follow the reading order", async ({ page }) => {
@@ -70,14 +75,19 @@ test.describe("order detail (synthetic test fixtures)", () => {
     const main = page.getByRole("main");
 
     const fontSize = await main
-      .getByText("Purchased:", { exact: true })
+      .getByText("Purchase date", { exact: true })
       .evaluate((element) => Number.parseFloat(getComputedStyle(element).fontSize));
     expect(fontSize).toBeGreaterThanOrEqual(11);
     expect(fontSize).toBeLessThanOrEqual(13);
 
-    // Header, Profit, Items and costs, Shipment, then Details.
+    // Header, Order overview, Financial summary, Product information, Technical Details.
     const tops: number[] = [];
-    for (const name of ["Profit", "Items and costs", "Shipment", "Details"]) {
+    for (const name of [
+      "Order overview",
+      "Financial summary",
+      "Product information",
+      "Technical Details",
+    ]) {
       const box = await main.getByRole("region", { name }).boundingBox();
       tops.push(box?.y ?? -1);
     }
