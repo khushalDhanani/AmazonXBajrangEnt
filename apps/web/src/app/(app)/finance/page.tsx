@@ -14,6 +14,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
+import { FinanceSectionNav } from "@/components/finance/finance-nav";
 import { PageHeader } from "@/components/page-header";
 import { RefreshButton } from "@/components/refresh-button";
 import { StatCard } from "@/components/stat-card";
@@ -38,47 +39,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 function istDateString(utcMs: number): string {
   return new Date(utcMs + IST_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-const FINANCE_SECTIONS = [
-  { label: "Overview", href: "/finance", active: true },
-  { label: "Settlements", active: false },
-  { label: "Transactions", active: false },
-  { label: "Fee Analysis", active: false },
-  { label: "Reconciliation", active: false },
-] as const;
-
-function FinanceSectionNav() {
-  return (
-    <nav
-      aria-label="Finance sections"
-      className="flex flex-wrap items-center gap-1.5 border-b pb-2.5"
-    >
-      {FINANCE_SECTIONS.map((item) =>
-        "href" in item ? (
-          <Link
-            key={item.label}
-            href={item.href}
-            aria-current="page"
-            className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-body font-medium text-primary-foreground"
-          >
-            {item.label}
-          </Link>
-        ) : (
-          <span
-            key={item.label}
-            aria-disabled="true"
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-body font-medium text-muted-foreground opacity-70"
-          >
-            <span>{item.label}</span>
-            <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
-              Soon
-            </Badge>
-          </span>
-        ),
-      )}
-    </nav>
-  );
 }
 
 function FinancePeriodSelector({ state, nowMs }: { state: FinancePageState; nowMs: number }) {
@@ -295,7 +255,7 @@ export default async function FinancePage({
         }
       />
 
-      <FinanceSectionNav />
+      <FinanceSectionNav active="overview" />
 
       <FinancePeriodSelector state={state} nowMs={nowMs} />
 

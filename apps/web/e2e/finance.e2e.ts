@@ -486,4 +486,58 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
     }
   });
+
+  test("Finance Settlements page navigates from Finance Overview and shows unavailable settlement states honestly", async ({
+    page,
+  }) => {
+    await page.goto("/finance");
+    const nav = page.getByRole("navigation", { name: "Finance sections" });
+    await expect(nav.getByRole("link", { name: "Overview" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await nav.getByRole("link", { name: "Settlements" }).click();
+
+    await expect(page).toHaveURL(/\/finance\/settlements$/);
+    await expect(nav.getByRole("link", { name: "Settlements" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("tab")).toHaveCount(0);
+
+    const summary = page.getByRole("region", { name: "Settlement summary" });
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText("Total settlement amount");
+    await expect(summary).toContainText("Paid / disbursed amount");
+    await expect(summary).toContainText("Pending settlement amount");
+    await expect(summary).toContainText("Deferred amount");
+    await expect(summary).toContainText("Total settlement count");
+    await expect(summary).toContainText("Not available");
+
+    // Seeded fixtures carry SETTLEMENT_ID "00000000001" (net ₹1,376.60 across 6 transactions).
+    const row = page.getByRole("row").filter({ hasText: "00000000001" });
+    await expect(row).toBeVisible();
+    await expect(row).toContainText("₹5,009.19");
+    await expect(row).toContainText("-₹3,632.59");
+    await expect(row).toContainText("₹1,376.60");
+    await expect(row).toContainText("Deferred");
+
+    // Drill-down into settlement detail reconciles credits, deductions, and underlying transactions.
+    await row.getByRole("link", { name: "View breakdown" }).click();
+    await expect(page).toHaveURL(/\/finance\/settlements\/00000000001$/);
+    await expect(page.getByRole("heading", { level: 1, name: /00000000001/ })).toBeVisible();
+    const totals = page.getByRole("region", { name: "Settlement totals" });
+    await expect(totals).toContainText("₹5,009.19");
+    await expect(totals).toContainText("-₹3,632.59");
+    await expect(totals).toContainText("₹1,376.60");
+    await expect(page.getByText("Underlying transactions")).toBeVisible();
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
+    }
+  });
 });

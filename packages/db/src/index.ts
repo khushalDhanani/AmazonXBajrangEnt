@@ -197,4 +197,13 @@ export {
   pruneWebSessions,
   revokeWebSession,
 } from "./web-sessions.ts";
+export {
+  getSettlementDetail,
+  listSettlements,
+  type SettlementBreakdownBucket,
+  type SettlementDetail,
+  type SettlementRecord,
+  type SettlementStatus,
+  type SettlementTransactionDetail,
+} from "./settlements.ts";
 export * from "./schema.ts";
