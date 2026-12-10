@@ -70,7 +70,9 @@ test.describe("routes (production build)", () => {
   test("SKU Costs page renders", async ({ page }) => {
     const response = await page.goto("/sku-costs");
     expect(response?.status()).toBe(200);
-    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "SKU Cost Management" }),
+    ).toBeVisible();
   });
 
   test("Orders list and an order detail page render", async ({ page }) => {

@@ -1,9 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/empty-state";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -23,6 +24,13 @@ import {
   validateBulkRow,
   type BulkSkuCostRow,
 } from "@/lib/sku-cost-csv";
+import {
+  computeSkuOverviewCounts,
+  getSkuStatusPresentation,
+  matchesSkuOverviewFilter,
+  type SkuOverviewFilter,
+} from "@/lib/sku-cost-status";
+import { cn } from "@/lib/utils";
 
 type GstModeInput = "inclusive" | "exclusive";
 
@@ -133,16 +141,32 @@ async function postBulk(
   return { ok: true, saved: data?.saved ?? rows.length };
 }
 
-function isCostNotSet(row: SkuCostRowView): boolean {
-  return !row.cogsInput || !row.packingInput || !row.gstRateInput || row.gstMode === null;
-}
+const PAGE_SIZE_OPTIONS = [25, 50, 100] as const;
 
-export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
+export function SkuCostsTable({
+  rows,
+  initialFilter = "all",
+  initialQuery = "",
+  initialPage = 1,
+  initialPageSize = 50,
+}: {
+  rows: SkuCostRowView[];
+  initialFilter?: SkuOverviewFilter;
+  initialQuery?: string;
+  initialPage?: number;
+  initialPageSize?: number;
+}) {
   const router = useRouter();
   // Only the fields typed into each row; untouched fields always show the server values.
   const [drafts, setDrafts] = useState<Record<string, Partial<RowDraft>>>({});
-  const [query, setQuery] = useState("");
-  const [onlyNotSet, setOnlyNotSet] = useState(false);
+  const [query, setQuery] = useState(initialQuery);
+  const [filter, setFilter] = useState<SkuOverviewFilter>(initialFilter);
+  const [page, setPage] = useState(initialPage);
+  const [pageSize, setPageSize] = useState(
+    PAGE_SIZE_OPTIONS.includes(initialPageSize as (typeof PAGE_SIZE_OPTIONS)[number])
+      ? initialPageSize
+      : 50,
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState({
     cogs: "",
@@ -157,14 +181,41 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
   const keyFor = (row: SkuCostRowView) => `${row.sellerAccountId}\0${row.sku}`;
   const accountIds = [...new Set(rows.map((r) => r.sellerAccountId))];
 
+  const counts = useMemo(() => computeSkuOverviewCounts(rows), [rows]);
+
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rows.filter(
       (row) =>
-        (!onlyNotSet || isCostNotSet(row)) &&
+        matchesSkuOverviewFilter(row, filter) &&
         (!q || [row.sku, row.asin ?? "", row.title ?? ""].some((v) => v.toLowerCase().includes(q))),
     );
-  }, [rows, query, onlyNotSet]);
+  }, [rows, query, filter]);
+
+  const totalPages = Math.max(1, Math.ceil(visible.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIndex = (safePage - 1) * pageSize;
+  const paginated = useMemo(
+    () => visible.slice(startIndex, startIndex + pageSize),
+    [visible, startIndex, pageSize],
+  );
+
+  useEffect(() => {
+    const params = new URLSearchParams();
+    if (filter !== "all") params.set("filter", filter);
+    const trimmed = query.trim();
+    if (trimmed) params.set("q", trimmed);
+    if (safePage > 1) params.set("page", String(safePage));
+    if (pageSize !== 50) params.set("size", String(pageSize));
+    const qs = params.toString();
+    const nextUrl = qs ? `/sku-costs?${qs}` : "/sku-costs";
+    window.history.replaceState(null, "", nextUrl);
+  }, [filter, query, safePage, pageSize]);
+
+  function applyFilter(next: SkuOverviewFilter) {
+    setFilter(next);
+    setPage(1);
+  }
 
   function getDraft(row: SkuCostRowView): RowDraft {
     return {
@@ -282,7 +333,8 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
     await saveBulkRows(new Map([[accountId, parsed.rows]]));
   }
 
-  const allVisibleSelected = visible.length > 0 && visible.every((r) => selected.has(keyFor(r)));
+  const allVisibleSelected =
+    paginated.length > 0 && paginated.every((r) => selected.has(keyFor(r)));
 
   if (rows.length === 0) {
     return (
@@ -293,8 +345,77 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
     );
   }
 
+  const overviewCards: {
+    id: SkuOverviewFilter;
+    label: string;
+    count: number;
+    description: string;
+  }[] = [
+    {
+      id: "all",
+      label: "Total SKUs",
+      count: counts.total,
+      description: "All discovered & costed SKUs",
+    },
+    {
+      id: "complete",
+      label: "Fully configured SKUs",
+      count: counts.complete,
+      description: "COGS, packing & GST set",
+    },
+    {
+      id: "missing_cogs",
+      label: "Missing COGS",
+      count: counts.missingCogs,
+      description: "Only COGS unset",
+    },
+    {
+      id: "missing_packing",
+      label: "Missing packing costs",
+      count: counts.missingPacking,
+      description: "Only packing unset",
+    },
+    {
+      id: "incomplete",
+      label: "Incomplete configurations",
+      count: counts.incomplete,
+      description: "Missing GST, multiple fields, or invalid",
+    },
+  ];
+
   return (
     <div className="space-y-4">
+      <section aria-label="SKU cost overview" className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        {overviewCards.map((card) => {
+          const isActive = filter === card.id;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => applyFilter(card.id !== "all" && isActive ? "all" : card.id)}
+              className="group/stat block rounded-xl text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <Card
+                size="sm"
+                className={cn(
+                  "h-full transition-colors",
+                  isActive
+                    ? "border-primary bg-primary/5 ring-2 ring-primary/20"
+                    : "group-hover/stat:border-muted-foreground/40",
+                )}
+              >
+                <CardContent>
+                  <span className="text-body font-medium text-muted-foreground">{card.label}</span>
+                  <p className="mt-2 text-heading font-bold">{card.count}</p>
+                  <p className="mt-1 text-caption text-muted-foreground">{card.description}</p>
+                </CardContent>
+              </Card>
+            </button>
+          );
+        })}
+      </section>
+
       <Card size="sm">
         <CardHeader>
           <CardTitle className="text-lead">Bulk edit and CSV import</CardTitle>
@@ -404,7 +525,10 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
             id="sku-search"
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setPage(1);
+            }}
             placeholder="SKU, ASIN or title"
             className="h-touch md:h-8"
           />
@@ -415,11 +539,15 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
           </label>
           <select
             id="sku-filter"
-            value={onlyNotSet ? "not_set" : "all"}
-            onChange={(e) => setOnlyNotSet(e.target.value === "not_set")}
+            value={filter}
+            onChange={(e) => applyFilter(e.target.value as SkuOverviewFilter)}
             className={selectClass}
           >
             <option value="all">All SKUs</option>
+            <option value="complete">Complete</option>
+            <option value="missing_cogs">Missing COGS</option>
+            <option value="missing_packing">Missing packing</option>
+            <option value="incomplete">Incomplete configurations</option>
             <option value="not_set">Cost not set</option>
           </select>
         </div>
@@ -440,7 +568,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                   onChange={(e) =>
                     setSelected((prev) => {
                       const next = new Set(prev);
-                      for (const row of visible) {
+                      for (const row of paginated) {
                         if (e.target.checked) next.add(keyFor(row));
                         else next.delete(keyFor(row));
                       }
@@ -450,6 +578,7 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                 />
               </TableHead>
               <TableHead className="sticky top-0 z-10 bg-card">SKU</TableHead>
+              <TableHead className="sticky top-0 z-10 bg-card">Status</TableHead>
               <TableHead className="sticky top-0 z-10 bg-card">ASIN</TableHead>
               <TableHead className="sticky top-0 z-10 bg-card">Title (Catalog)</TableHead>
               <TableHead className="sticky top-0 z-10 bg-card">Listing status</TableHead>
@@ -461,9 +590,10 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {visible.map((row) => {
+            {paginated.map((row) => {
               const key = keyFor(row);
               const draft = getDraft(row);
+              const statusPresentation = getSkuStatusPresentation(row);
               return (
                 <TableRow key={key}>
                   <TableCell>
@@ -491,6 +621,9 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
                         {flag}
                       </span>
                     ))}
+                  </TableCell>
+                  <TableCell>
+                    <Badge variant={statusPresentation.tone}>{statusPresentation.label}</Badge>
                   </TableCell>
                   {/* Amazon values that were not returned show "Not available", never a default. */}
                   <TableCell className="font-mono text-caption">
@@ -565,6 +698,62 @@ export function SkuCostsTable({ rows }: { rows: SkuCostRowView[] }) {
             })}
           </TableBody>
         </Table>
+        {visible.length > 0 ? (
+          <nav
+            aria-label="SKU cost pages"
+            className="mt-3 flex flex-wrap items-center justify-between gap-3 text-body"
+          >
+            <p className="text-muted-foreground">
+              Showing {startIndex + 1}–{Math.min(startIndex + pageSize, visible.length)} of{" "}
+              {visible.length} SKUs
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <label htmlFor="sku-page-size" className="text-caption text-muted-foreground">
+                  Rows per page
+                </label>
+                <select
+                  id="sku-page-size"
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className={selectClass}
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <span className="px-2 text-caption text-muted-foreground">
+                  Page {safePage} of {totalPages}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          </nav>
+        ) : null}
       </section>
     </div>
   );

@@ -285,7 +285,9 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
     const financeBefore = await metrics.innerText();
 
     await page.goto("/sku-costs");
-    await expect(page.getByRole("heading", { level: 1, name: "SKU Costs" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "SKU Cost Management" }),
+    ).toBeVisible();
 
     // Invalid input (3 decimal places) shows inline validation error without crashing.
     const kurtiRow = page.getByRole("row").filter({ hasText: "KURTI-RD-L" });

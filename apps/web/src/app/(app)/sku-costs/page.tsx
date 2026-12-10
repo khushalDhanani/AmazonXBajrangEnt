@@ -4,12 +4,24 @@ import { connection } from "next/server";
 import { PageHeader } from "@/components/page-header";
 import { RefreshButton } from "@/components/refresh-button";
 import { SkuCostsTable, type SkuCostRowView } from "@/components/sku-costs-table";
+import { Badge } from "@/components/ui/badge";
 import { formatGstRateInput, formatPaiseInput } from "@/lib/finance-query";
 import { formatDateTime } from "@/lib/format";
+import type { SkuOverviewFilter } from "@/lib/sku-cost-status";
 import { getDb } from "@/server/db";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
-export const metadata: Metadata = { title: "SKU Costs · Amazon India Seller Dashboard" };
+export const metadata: Metadata = { title: "SKU Cost Management · Amazon India Seller Dashboard" };
+
+const VALID_FILTERS = new Set<SkuOverviewFilter>([
+  "all",
+  "not_set",
+  "complete",
+  "missing_cogs",
+  "missing_packing",
+  "incomplete",
+]);
+const VALID_PAGE_SIZES = new Set([25, 50, 100]);
 
 /** Listing status exactly as returned: null (shown "Not available") when not in the listings. */
 function listingStatus(row: SkuCatalogRow): string | null {
@@ -39,8 +51,27 @@ function toView(row: SkuCatalogRow): SkuCostRowView {
   };
 }
 
-export default async function SkuCostsPage() {
+function latestCostUpdatedAt(rows: readonly SkuCatalogRow[]): Date | null {
+  let latest: Date | null = null;
+  for (const row of rows) {
+    if (row.updatedAt && (!latest || row.updatedAt.getTime() > latest.getTime())) {
+      latest = row.updatedAt;
+    }
+  }
+  return latest;
+}
+
+function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+export default async function SkuCostsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}) {
   await connection();
+  const params = searchParams ? await searchParams : {};
   const session = await requirePageSession();
   const db = getDb();
   const { activeAccount } = await resolveActiveSellerAccount(db, session);
@@ -48,33 +79,67 @@ export default async function SkuCostsPage() {
     ? await listSkuCatalog(db, activeAccount.id)
     : { syncs: [], rows: [] };
 
+  const lastCostUpdate = latestCostUpdatedAt(rows);
+  const rawFilter = firstParam(params.filter);
+  const initialFilter: SkuOverviewFilter =
+    rawFilter && VALID_FILTERS.has(rawFilter as SkuOverviewFilter)
+      ? (rawFilter as SkuOverviewFilter)
+      : "all";
+  const initialQuery = firstParam(params.q) ?? "";
+  const rawPage = Number(firstParam(params.page));
+  const initialPage = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1;
+  const rawSize = Number(firstParam(params.size));
+  const initialPageSize = VALID_PAGE_SIZES.has(rawSize) ? rawSize : 50;
+
   return (
     <>
       <PageHeader
-        title="SKU Costs"
+        title="SKU Cost Management"
         description={
-          <ul className="space-y-0.5">
-            <li>
-              SKUs from the Listings Items API, plus any SKU seen in Orders or Finances. COGS,
-              packing and GST are your own inputs, not Amazon data.
-            </li>
-            {syncs.map((sync) => (
-              <li key={sync.sellerAccountId}>
-                {sync.sellerAccountName}: last successful listings sync{" "}
-                {sync.lastSuccessAt ? formatDateTime(sync.lastSuccessAt.toISOString()) : "never"}
-                {sync.lastError ? (
-                  <span className="text-status-danger-fg">
-                    {" "}
-                    · most recent listings sync attempt failed (see worker logs)
-                  </span>
-                ) : null}
+          <div className="space-y-1">
+            <p>
+              Manage per-SKU unit COGS, packing costs, and GST settings for order profitability
+              calculations across SKUs discovered from Listings, Orders, and Finances. COGS,
+              packing, and GST are seller-maintained inputs, not Amazon-reported cost values.
+            </p>
+            <ul className="flex flex-wrap gap-x-4 gap-y-0.5 text-caption text-muted-foreground">
+              {syncs.map((sync) => (
+                <li key={sync.sellerAccountId}>
+                  {sync.sellerAccountName}: last successful listings sync{" "}
+                  {sync.lastSuccessAt ? formatDateTime(sync.lastSuccessAt.toISOString()) : "never"}
+                  {sync.lastError ? (
+                    <span className="text-status-danger-fg">
+                      {" "}
+                      · most recent listings sync attempt failed (see worker logs)
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+              <li>
+                Last cost update:{" "}
+                {lastCostUpdate
+                  ? formatDateTime(lastCostUpdate.toISOString())
+                  : "No costs saved yet"}
               </li>
-            ))}
-          </ul>
+            </ul>
+          </div>
         }
-        actions={<RefreshButton />}
+        actions={
+          <>
+            <Badge variant="neutral" className="h-touch px-3 text-body md:h-8">
+              SKUs: {rows.length}
+            </Badge>
+            <RefreshButton />
+          </>
+        }
       />
-      <SkuCostsTable rows={rows.map(toView)} />
+      <SkuCostsTable
+        rows={rows.map(toView)}
+        initialFilter={initialFilter}
+        initialQuery={initialQuery}
+        initialPage={initialPage}
+        initialPageSize={initialPageSize}
+      />
     </>
   );
 }
