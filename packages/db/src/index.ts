@@ -206,4 +206,15 @@ export {
   type SettlementStatus,
   type SettlementTransactionDetail,
 } from "./settlements.ts";
+export {
+  getFinancialTransactionDetail,
+  listFinancialTransactions,
+  type FinancialTransactionBreakdownLine,
+  type FinancialTransactionDetail,
+  type FinancialTransactionRow,
+  type FinancialTransactionsAggregates,
+  type FinancialTransactionSort,
+  type ListFinancialTransactionsQuery,
+  type ListFinancialTransactionsResult,
+} from "./fin-transactions-query.ts";
 export * from "./schema.ts";

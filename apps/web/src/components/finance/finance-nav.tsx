@@ -1,14 +1,14 @@
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 
-export type FinanceSectionKey = "overview" | "settlements";
+export type FinanceSectionKey = "overview" | "settlements" | "transactions";
 
 const FINANCE_SECTIONS: ReadonlyArray<
   { key: FinanceSectionKey; label: string; href: string } | { key: string; label: string }
 > = [
   { key: "overview", label: "Overview", href: "/finance" },
   { key: "settlements", label: "Settlements", href: "/finance/settlements" },
-  { key: "transactions", label: "Transactions" },
+  { key: "transactions", label: "Transactions", href: "/finance/transactions" },
   { key: "fee-analysis", label: "Fee Analysis" },
   { key: "reconciliation", label: "Reconciliation" },
 ];

@@ -539,4 +539,38 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
     }
   });
+
+  test("Finance Transactions page navigates from Finance nav, filters transactions, and drills into breakdown lines", async ({
+    page,
+  }) => {
+    await page.goto("/finance");
+    const nav = page.getByRole("navigation", { name: "Finance sections" });
+    await nav.getByRole("link", { name: "Transactions" }).click();
+
+    await expect(page).toHaveURL(/\/finance\/transactions$/);
+    await expect(nav.getByRole("link", { name: "Transactions" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("tab")).toHaveCount(0);
+
+    const summary = page.getByRole("region", { name: "Transactions summary" });
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText("Matching transactions");
+    await expect(summary).toContainText("Net transaction total");
+
+    const firstView = page.getByRole("link", { name: "View lines" }).first();
+    await expect(firstView).toBeVisible();
+    await firstView.click();
+    await expect(page).toHaveURL(/\/finance\/transactions\/.+$/);
+    await expect(page.getByText("Breakdown lines")).toBeVisible();
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
+    }
+  });
 });
