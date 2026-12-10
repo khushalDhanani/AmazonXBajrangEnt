@@ -217,4 +217,11 @@ export {
   type ListFinancialTransactionsQuery,
   type ListFinancialTransactionsResult,
 } from "./fin-transactions-query.ts";
+export {
+  getFeeAnalysis,
+  type FeeAnalysisQuery,
+  type FeeAnalysisResult,
+  type FeeSkuBreakdownRow,
+  type FeeTypeBreakdownRow,
+} from "./fin-fee-analysis.ts";
 export * from "./schema.ts";

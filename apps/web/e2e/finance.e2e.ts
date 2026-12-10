@@ -573,4 +573,36 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
     }
   });
+
+  test("Finance Fee Analysis page navigates from Finance nav and shows fee types and SKU breakdown", async ({
+    page,
+  }) => {
+    await page.goto("/finance");
+    const nav = page.getByRole("navigation", { name: "Finance sections" });
+    await nav.getByRole("link", { name: "Fee Analysis" }).click();
+
+    await expect(page).toHaveURL(/\/finance\/fee-analysis$/);
+    await expect(nav.getByRole("link", { name: "Fee Analysis" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("tab")).toHaveCount(0);
+
+    const summary = page.getByRole("region", { name: "Fee summary" });
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText("Total Amazon fees");
+    await expect(summary).toContainText("Base marketplace fees");
+    await expect(summary).toContainText("GST on Amazon fees");
+
+    await expect(page.getByText("Fee breakdown by type", { exact: true })).toBeVisible();
+    await expect(page.getByText("Fees by SKU", { exact: true })).toBeVisible();
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
+    }
+  });
 });
