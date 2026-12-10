@@ -605,4 +605,36 @@ test.describe("finance, SKU costs, and profit (synthetic test fixtures)", () => 
       expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
     }
   });
+
+  test("Finance Reconciliation page navigates from Finance nav and shows coverage and integrity checks", async ({
+    page,
+  }) => {
+    await page.goto("/finance");
+    const nav = page.getByRole("navigation", { name: "Finance sections" });
+    await nav.getByRole("link", { name: "Reconciliation" }).click();
+
+    await expect(page).toHaveURL(/\/finance\/reconciliation$/);
+    await expect(nav.getByRole("link", { name: "Reconciliation" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(page.getByRole("tab")).toHaveCount(0);
+
+    const summary = page.getByRole("region", { name: "Reconciliation summary" });
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText("Orders with finances");
+    await expect(summary).toContainText("Pending finances");
+    await expect(summary).toContainText("Reconciled transactions");
+    await expect(summary).toContainText("Breakdown discrepancies");
+
+    await expect(page.getByText("Reconciliation checks", { exact: true })).toBeVisible();
+
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth,
+      );
+      expect(overflow, `horizontal overflow at ${width}px`).toBe(false);
+    }
+  });
 });

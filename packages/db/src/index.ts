@@ -224,4 +224,10 @@ export {
   type FeeSkuBreakdownRow,
   type FeeTypeBreakdownRow,
 } from "./fin-fee-analysis.ts";
+export {
+  getFinanceReconciliation,
+  type FinanceReconciliationQuery,
+  type FinanceReconciliationResult,
+  type TransactionReconciliationDiscrepancy,
+} from "./fin-reconciliation.ts";
 export * from "./schema.ts";
