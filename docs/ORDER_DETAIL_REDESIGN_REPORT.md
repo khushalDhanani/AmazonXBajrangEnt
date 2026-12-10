@@ -10,7 +10,7 @@
 
 Implemented the complete Order Detail UX redesign across Phases 1–8:
 
-- **Phase 1 (Audit):** Audited existing architecture, data flow, financial formulas, and UX gaps in [ORDER_DETAIL_UX_AUDIT.md](file:///Users/khushaldhanani/Desktop/AmazonXBaj/ORDER_DETAIL_UX_AUDIT.md).
+- **Phase 1 (Audit):** Audited existing architecture, data flow, financial formulas, and UX gaps in [ORDER_DETAIL_UX_AUDIT.md](file:///Users/khushaldhanani/Desktop/AmazonXBaj/docs/ORDER_DETAIL_UX_AUDIT.md).
 - **Phase 2 (Header, Overview & Layout):** Redesigned the order header, added the executive overview strip, and reorganized the page into a responsive 12-column desktop layout grouping **Financial summary** and **Shipment tracking** above **Product information**, **Detailed financial breakdown**, **Finance ledger**, and **Technical Details**.
 - **Phase 3 (Financial Summary & Profitability UX):** Expanded KPI coverage to all data-supported metrics (**Customer Payment**, **Amazon Fees**, **Promotions**, **Amazon Settlement**, **COGS**, **Packing Costs**, **GST Impact**, **Realized / Estimated Profit**), added a deferred-settlement non-loss explanation, and added expandable groups (**Revenue**, **Amazon deductions**, **Seller costs**, **GST and tax**).
 - **Phase 4 (Product & Item Information):** Replaced the 10-column table with scannable per-item product cards showing full untruncated titles, copyable ASIN/SKU buttons, aligned unit metrics, product-level profit, and inline cost editing with a `Cancel` action.
@@ -24,7 +24,7 @@ Implemented the complete Order Detail UX redesign across Phases 1–8:
 
 ### Created
 
-- [ORDER_DETAIL_UX_AUDIT.md](file:///Users/khushaldhanani/Desktop/AmazonXBaj/ORDER_DETAIL_UX_AUDIT.md) — Phase 1 audit document
+- [ORDER_DETAIL_UX_AUDIT.md](file:///Users/khushaldhanani/Desktop/AmazonXBaj/docs/ORDER_DETAIL_UX_AUDIT.md) — Phase 1 audit document
 - [order-kpi-strip.tsx](file:///Users/khushaldhanani/Desktop/AmazonXBaj/apps/web/src/components/order-detail/order-kpi-strip.tsx) — Financial overview KPI cards (`OrderKpiStrip`)
 - [info-tooltip.tsx](file:///Users/khushaldhanani/Desktop/AmazonXBaj/apps/web/src/components/order-detail/info-tooltip.tsx) — Client tooltip trigger (`InfoTooltip`)
 - [copy-text-button.tsx](file:///Users/khushaldhanani/Desktop/AmazonXBaj/apps/web/src/components/order-detail/copy-text-button.tsx) — Clipboard copy control (`CopyTextButton`)

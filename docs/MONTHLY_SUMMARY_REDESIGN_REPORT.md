@@ -10,7 +10,7 @@
 
 ### New Files
 
-- `MONTHLY_SUMMARY_UX_AUDIT.md`: Phase 1 architectural, API, financial, and UX audit.
+- `docs/MONTHLY_SUMMARY_UX_AUDIT.md`: Phase 1 architectural, API, financial, and UX audit.
 - `apps/web/src/components/finance-summary/summary-kpis.ts`: Pure `BigInt` paise aggregation for the 4 top-level KPIs (`EARNINGS`, `AMAZON_SERVICE_CHARGES_AND_FEES`, `DEDUCTIONS_AND_WITHHOLDINGS`, `netProceedsMinor`) and IST month helpers (`currentIstMonth`, `shiftMonth`, `buildSelectableYears`).
 - `apps/web/src/components/finance-summary/month-selector.tsx`: Client month selector with Previous/Next month, Month & Year `<Select>` dropdowns, `Current month` button, synced-period status badge, and URL `?month=YYYY-MM` synchronization.
 - `apps/web/src/components/finance-summary/summary-kpi-cards.tsx`: Four primary KPI cards with semantic accents, explicit text badges, INR formatting, and contextual tooltips.
