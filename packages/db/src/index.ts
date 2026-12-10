@@ -24,6 +24,8 @@ export {
   type OrderAttentionFilter,
   type OrderDetail,
   type OrderList,
+  type OrderListItemPreview,
+  type OrderListPackagePreview,
   type OrderListQuery,
   type OrderListRow,
   type OrderSortField,

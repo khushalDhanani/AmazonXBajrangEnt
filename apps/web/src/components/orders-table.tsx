@@ -1,8 +1,22 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ChevronsUpDown, Columns3 } from "lucide-react";
+import type { OrderListItemPreview, OrderListPackagePreview } from "@amazonxbaj/db";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronsUpDown,
+  Columns3,
+  Copy,
+  Download,
+  ExternalLink,
+  X,
+} from "lucide-react";
 import Link from "next/link";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import { CopyTextButton } from "@/components/order-detail/copy-text-button";
+import { buildOrdersCsv, formatProgramLabel } from "@/components/orders/orders-labels";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,24 +45,27 @@ export interface OrdersTableRow {
   /** Displayed status (Amazon's, or Returned / Partially returned / Delivered). */
   status: string | null;
   channel: string;
-  marketplace: string;
-  items: string;
+  marketplaceName: string;
+  marketplaceId: string | null;
+  itemsCountLabel: string;
+  itemsPreview: OrderListItemPreview[];
   total: string;
   programs: string[];
-  tracking: string;
+  packagesPreview: OrderListPackagePreview[];
   lastUpdated: string;
+  lastUpdatedRelative: string;
 }
 
 export const ORDER_COLUMNS = [
   { key: "purchaseDate", label: "Purchase date" },
-  { key: "status", label: "Status" },
-  { key: "channel", label: "Channel" },
-  { key: "marketplace", label: "Marketplace" },
-  { key: "items", label: "Items", numeric: true },
+  { key: "items", label: "Product / Items" },
   { key: "total", label: "Order total", numeric: true },
-  { key: "programs", label: "Programs" },
+  { key: "status", label: "Status" },
+  { key: "channel", label: "Fulfilment" },
+  { key: "marketplace", label: "Marketplace" },
   { key: "tracking", label: "Tracking" },
   { key: "lastUpdated", label: "Last updated" },
+  { key: "actions", label: "Actions" },
 ] as const;
 
 export type OrderColumnKey = (typeof ORDER_COLUMNS)[number]["key"];
@@ -61,7 +78,6 @@ export interface ColumnSort {
 
 const HIDDEN_COLUMNS_STORAGE_KEY = "amazonxbaj.orders.hiddenColumns";
 const COLUMN_KEYS: readonly string[] = ORDER_COLUMNS.map((column) => column.key);
-
 const STORAGE_CHANGE_EVENT = "amazonxbaj:hidden-columns";
 
 function subscribe(onChange: () => void): () => void {
@@ -73,7 +89,6 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
-/** The stored JSON string (a stable snapshot); storage can be unavailable in private mode. */
 function readStoredHiddenColumns(): string {
   try {
     return localStorage.getItem(HIDDEN_COLUMNS_STORAGE_KEY) ?? "[]";
@@ -124,25 +139,176 @@ function SortHeader({ label, sort }: { label: string; sort: ColumnSort | undefin
   );
 }
 
-function cellContent(row: OrdersTableRow, key: OrderColumnKey) {
+function CompactCopyIconButton({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard unavailable.
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label={copied ? `Copied ${label}` : `Copy ${label}`}
+      className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      {copied ? (
+        <Check className="size-3 text-status-success-fg" aria-hidden="true" />
+      ) : (
+        <Copy className="size-3" aria-hidden="true" />
+      )}
+    </button>
+  );
+}
+
+function ItemsCell({ row }: { row: OrdersTableRow }) {
+  if (row.itemsPreview.length === 0) {
+    return (
+      <span className="text-caption text-muted-foreground">
+        {row.itemsCountLabel === "—" ? "No items" : `${row.itemsCountLabel} units`}
+      </span>
+    );
+  }
+  const primary = row.itemsPreview[0]!;
+  const extraCount = row.itemsPreview.length - 1;
+  const primaryLabel = primary.title ?? primary.sku ?? primary.asin ?? "Unnamed item";
+
+  return (
+    <div className="max-w-64 space-y-0.5">
+      <p className="truncate font-medium text-foreground" title={primaryLabel}>
+        {primaryLabel}
+      </p>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted-foreground">
+        {primary.sku ? (
+          <span className="font-mono" title={`SKU: ${primary.sku}`}>
+            {primary.sku}
+          </span>
+        ) : primary.asin ? (
+          <span className="font-mono" title={`ASIN: ${primary.asin}`}>
+            {primary.asin}
+          </span>
+        ) : null}
+        {row.itemsCountLabel !== "—" ? (
+          <span>
+            {row.itemsCountLabel} {row.itemsCountLabel === "1" ? "unit" : "units"}
+          </span>
+        ) : null}
+        {extraCount > 0 ? (
+          <Badge variant="secondary" className="px-1.5 py-0 text-[11px]">
+            +{extraCount} more
+          </Badge>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function TrackingCell({ row }: { row: OrdersTableRow }) {
+  if (row.packagesPreview.length === 0) {
+    return <span className="text-caption text-muted-foreground">No tracking</span>;
+  }
+  return (
+    <div className="space-y-1">
+      {row.packagesPreview.map((pkg) => (
+        <div key={pkg.trackingNumber} className="flex flex-wrap items-center gap-1">
+          <CopyTextButton value={pkg.trackingNumber} label={`tracking ${pkg.trackingNumber}`} />
+          {pkg.carrier ? (
+            <span className="text-caption text-muted-foreground">{pkg.carrier}</span>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function cellContent(row: OrdersTableRow, key: OrderColumnKey, detailHref: string) {
   switch (key) {
+    case "purchaseDate":
+      return <span className="whitespace-nowrap">{row.purchaseDate}</span>;
+    case "items":
+      return <ItemsCell row={row} />;
+    case "total":
+      return <span className="font-medium tabular-nums whitespace-nowrap">{row.total}</span>;
     case "status":
       return row.status ? <StatusBadge kind="order" status={row.status} /> : "—";
-    case "programs":
-      return row.programs.length === 0 ? (
-        "—"
-      ) : (
-        <span className="flex gap-1">
-          {row.programs.map((program) => (
-            <Badge key={program} variant="outline">
-              {program}
-            </Badge>
-          ))}
-        </span>
+    case "channel":
+      return (
+        <div className="space-y-1">
+          <span className="whitespace-nowrap">{row.channel}</span>
+          {row.programs.length > 0 ? (
+            <div className="flex flex-wrap gap-1">
+              {row.programs.map((program) => (
+                <Badge key={program} variant="outline" className="font-normal">
+                  {formatProgramLabel(program)}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+        </div>
       );
-    default:
-      return row[key];
+    case "marketplace":
+      return (
+        <div className="space-y-0.5">
+          <div className="whitespace-nowrap">{row.marketplaceName}</div>
+          {row.marketplaceId && row.marketplaceName !== row.marketplaceId ? (
+            <div className="font-mono text-caption text-muted-foreground">{row.marketplaceId}</div>
+          ) : null}
+        </div>
+      );
+    case "tracking":
+      return <TrackingCell row={row} />;
+    case "lastUpdated":
+      return (
+        <div className="space-y-0.5 text-caption text-muted-foreground" title={row.lastUpdated}>
+          {row.lastUpdatedRelative ? (
+            <div className="font-medium text-foreground-subtle">{row.lastUpdatedRelative}</div>
+          ) : null}
+          <div className="whitespace-nowrap">{row.lastUpdated}</div>
+        </div>
+      );
+    case "actions":
+      return (
+        <Button asChild size="sm" variant="ghost" className="h-7 px-2">
+          <Link href={detailHref}>
+            <span>View</span>
+            <ExternalLink aria-hidden="true" className="size-3.5" />
+          </Link>
+        </Button>
+      );
   }
+}
+
+function downloadOrdersCsv(rows: OrdersTableRow[]) {
+  const csv = buildOrdersCsv(
+    rows.map((row) => ({
+      orderId: row.orderId,
+      purchaseDate: row.purchaseDate,
+      itemsSummary:
+        row.itemsPreview.map((item) => item.title ?? item.sku ?? item.asin ?? "Item").join(" | ") ||
+        "No items",
+      unitsLabel: row.itemsCountLabel,
+      total: row.total,
+      status: row.status,
+      channel: row.channel,
+      marketplace: row.marketplaceName,
+      trackingSummary: row.packagesPreview.map((p) => p.trackingNumber).join(" | "),
+      lastUpdated: row.lastUpdated,
+    })),
+  );
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "orders-export.csv";
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export function OrdersTable({
@@ -158,42 +324,153 @@ export function OrdersTable({
   const hidden = parseHiddenColumns(
     useSyncExternalStore(subscribe, readStoredHiddenColumns, () => "[]"),
   );
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  const rowIdSet = new Set(rows.map((r) => r.id));
+  const activeSelectedIds = [...selectedIds].filter((id) => rowIdSet.has(id));
+  const allSelected = rows.length > 0 && activeSelectedIds.length === rows.length;
+  const someSelected = activeSelectedIds.length > 0 && !allSelected;
+
+  function toggleAll() {
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(rows.map((r) => r.id)));
+    }
+  }
+
+  function toggleRow(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  async function copySelectedOrderIds() {
+    const selectedRows = rows.filter((r) => activeSelectedIds.includes(r.id));
+    const text = selectedRows.map((r) => r.orderId).join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(
+        `Copied ${selectedRows.length} order ID${selectedRows.length === 1 ? "" : "s"}`,
+      );
+    } catch {
+      toast.error("Unable to copy to clipboard");
+    }
+  }
 
   function toggle(key: OrderColumnKey, visible: boolean): void {
     writeHiddenColumns(visible ? hidden.filter((column) => column !== key) : [...hidden, key]);
   }
 
   const columns = ORDER_COLUMNS.filter((column) => !hidden.includes(column.key));
+  const selectedRows = rows.filter((r) => activeSelectedIds.includes(r.id));
 
   return (
     <div className="space-y-2">
-      <div className="flex justify-end">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline" className="h-touch md:h-8">
-              <Columns3 aria-hidden="true" />
-              Columns
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {activeSelectedIds.length > 0 ? (
+          <div
+            role="region"
+            aria-label="Bulk order actions"
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-caption"
+          >
+            <span className="font-semibold text-foreground">
+              {activeSelectedIds.length} selected
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2"
+              onClick={copySelectedOrderIds}
+            >
+              <Copy aria-hidden="true" className="size-3.5" />
+              Copy Order IDs
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuLabel>Show columns</DropdownMenuLabel>
-            {ORDER_COLUMNS.map((column) => (
-              <DropdownMenuCheckboxItem
-                key={column.key}
-                checked={!hidden.includes(column.key)}
-                onCheckedChange={(checked) => toggle(column.key, checked)}
-                onSelect={(event) => event.preventDefault()}
-              >
-                {column.label}
-              </DropdownMenuCheckboxItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 px-2"
+              onClick={() => downloadOrdersCsv(selectedRows)}
+            >
+              <Download aria-hidden="true" className="size-3.5" />
+              Export selected CSV
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              <X aria-hidden="true" className="size-3.5" />
+              Clear
+            </Button>
+          </div>
+        ) : (
+          <div />
+        )}
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="h-touch md:h-8"
+            onClick={() => downloadOrdersCsv(rows)}
+          >
+            <Download aria-hidden="true" />
+            Export CSV
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" className="h-touch md:h-8">
+                <Columns3 aria-hidden="true" />
+                Columns
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuLabel>Show columns</DropdownMenuLabel>
+              {ORDER_COLUMNS.map((column) => (
+                <DropdownMenuCheckboxItem
+                  key={column.key}
+                  checked={!hidden.includes(column.key)}
+                  onCheckedChange={(checked) => toggle(column.key, checked)}
+                  onSelect={(event) => event.preventDefault()}
+                >
+                  {column.label}
+                </DropdownMenuCheckboxItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
+
       <Table containerClassName="max-h-table-viewport min-h-48 overflow-auto rounded-xl border bg-card shadow-xs">
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead aria-sort={sorts.orderId?.direction} className="sticky top-0 z-10 bg-card">
+            <TableHead className="sticky top-0 left-0 z-20 w-10 bg-card pr-1">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = someSelected;
+                }}
+                onChange={toggleAll}
+                aria-label="Select all orders on this page"
+                className="size-4 rounded border-input accent-primary"
+              />
+            </TableHead>
+            <TableHead
+              aria-sort={sorts.orderId?.direction}
+              className="sticky top-0 left-10 z-20 bg-card shadow-[1px_0_0_0_var(--border)]"
+            >
               <SortHeader label="Order ID" sort={sorts.orderId} />
             </TableHead>
             {columns.map((column) => (
@@ -216,25 +493,42 @@ export function OrdersTable({
               returnTo && returnTo !== "/orders"
                 ? `/orders/${row.id}?returnTo=${encodeURIComponent(returnTo)}`
                 : `/orders/${row.id}`;
+            const isSelected = activeSelectedIds.includes(row.id);
             return (
-              <TableRow key={row.id}>
-                <TableCell className="font-mono text-caption font-semibold">
-                  <Link
-                    href={detailHref}
-                    className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                  >
-                    {row.orderId}
-                  </Link>
+              <TableRow
+                key={row.id}
+                data-selected={isSelected ? "true" : "false"}
+                className={cn(isSelected && "bg-primary/5 hover:bg-primary/10")}
+              >
+                <TableCell className="sticky left-0 z-10 w-10 bg-card pr-1">
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    onChange={() => toggleRow(row.id)}
+                    aria-label={`Select order ${row.orderId}`}
+                    className="size-4 rounded border-input accent-primary"
+                  />
+                </TableCell>
+                <TableCell className="sticky left-10 z-10 bg-card font-mono text-caption font-semibold shadow-[1px_0_0_0_var(--border)]">
+                  <div className="flex items-center gap-1 whitespace-nowrap">
+                    <Link
+                      href={detailHref}
+                      className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      {row.orderId}
+                    </Link>
+                    <CompactCopyIconButton value={row.orderId} label={`order ID ${row.orderId}`} />
+                  </div>
                 </TableCell>
                 {columns.map((column) => (
                   <TableCell
                     key={column.key}
                     className={cn(
                       "numeric" in column && column.numeric && "text-right",
-                      (column.key === "tracking" || column.key === "marketplace") && "font-mono",
+                      "align-top",
                     )}
                   >
-                    {cellContent(row, column.key)}
+                    {cellContent(row, column.key, detailHref)}
                   </TableCell>
                 ))}
               </TableRow>

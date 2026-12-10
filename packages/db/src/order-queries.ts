@@ -31,6 +31,18 @@ import {
   syncState,
 } from "./schema.ts";
 
+export interface OrderListItemPreview {
+  title: string | null;
+  sku: string | null;
+  asin: string | null;
+  quantityOrdered: number | null;
+}
+
+export interface OrderListPackagePreview {
+  trackingNumber: string;
+  carrier: string | null;
+}
+
 export interface OrderListRow {
   id: string;
   amazonOrderId: string;
@@ -44,7 +56,9 @@ export interface OrderListRow {
   lineItemCount: number;
   /** Sum of quantityOrdered over the order's items; null when no item reports a quantity. */
   unitsOrdered: number | null;
+  itemsPreview: OrderListItemPreview[];
   trackingNumbers: string[];
+  packagesPreview: OrderListPackagePreview[];
   grandTotalMinor: bigint | null;
   currency: string | null;
   /** The one status the UI shows and filters on; see DISPLAY_STATUS_RULES. */
@@ -440,11 +454,19 @@ export async function listOrders(db: Database, query: OrderListQuery): Promise<O
       programs: orders.programs,
       lineItemCount: count(orderItems.id),
       unitsOrdered: sql<number | null>`cast(sum(${orderItems.quantityOrdered}) as integer)`,
+      itemsPreview: sql<
+        OrderListItemPreview[]
+      >`coalesce(json_agg(json_build_object('title', ${orderItems.title}, 'sku', ${orderItems.sku}, 'asin', ${orderItems.asin}, 'quantityOrdered', ${orderItems.quantityOrdered}) order by ${orderItems.amazonOrderItemId}) filter (where ${orderItems.id} is not null), '[]'::json)`,
       trackingNumbers: sql<
         string[]
       >`coalesce((select array_agg(distinct ${orderPackages.trackingNumber})
         from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}
         and ${orderPackages.trackingNumber} is not null), '{}')`,
+      packagesPreview: sql<
+        OrderListPackagePreview[]
+      >`coalesce((select json_agg(json_build_object('trackingNumber', ${orderPackages.trackingNumber}, 'carrier', ${orderPackages.carrier}) order by ${orderPackages.packageReferenceId})
+        from ${orderPackages} where ${orderPackages.orderId} = ${orders.id}
+        and ${orderPackages.trackingNumber} is not null), '[]'::json)`,
       grandTotalMinor: orders.grandTotalMinor,
       currency: orders.currency,
       displayStatus: orders.displayStatus,

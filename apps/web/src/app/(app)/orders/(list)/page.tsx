@@ -15,6 +15,7 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
 import { OrdersFilters } from "@/components/orders/orders-filters";
+import { formatChannelLabel, formatRelativeAge } from "@/components/orders/orders-labels";
 import { OrdersSummaryCards } from "@/components/orders/orders-summary-cards";
 import {
   OrdersTable,
@@ -55,20 +56,23 @@ const SORTABLE: Partial<Record<"orderId" | OrderColumnKey, OrderSortField>> = {
   lastUpdated: "lastUpdatedTime",
 };
 
-function toTableRow(order: OrderListRow): OrdersTableRow {
+function toTableRow(order: OrderListRow, nowIso: string): OrdersTableRow {
+  const lastUpdatedIso = order.lastUpdatedTime.toISOString();
   return {
     id: order.id,
     orderId: order.amazonOrderId,
     purchaseDate: formatDateTime(order.createdTime.toISOString()),
     status: order.displayStatus,
-    channel: formatText(order.fulfilledBy),
-    marketplace: formatText(order.marketplaceId),
-    items: order.unitsOrdered === null ? formatText(null) : String(order.unitsOrdered),
+    channel: formatChannelLabel(order.fulfilledBy),
+    marketplaceName: formatText(marketplaceDisplayName(order.marketplaceId)),
+    marketplaceId: order.marketplaceId,
+    itemsCountLabel: order.unitsOrdered === null ? formatText(null) : String(order.unitsOrdered),
+    itemsPreview: order.itemsPreview,
     total: formatStoredAmount(order.grandTotalMinor, order.currency),
     programs: order.programs ?? [],
-    tracking:
-      order.trackingNumbers.length > 0 ? order.trackingNumbers.join(", ") : formatText(null),
-    lastUpdated: formatDateTime(order.lastUpdatedTime.toISOString()),
+    packagesPreview: order.packagesPreview,
+    lastUpdated: formatDateTime(lastUpdatedIso),
+    lastUpdatedRelative: formatRelativeAge(lastUpdatedIso, nowIso),
   };
 }
 
@@ -232,6 +236,7 @@ export default async function OrdersPage({
     label: marketplaceDisplayName(id) ?? id,
   }));
   const currentListHref = ordersHref(state);
+  const nowIso = now.toISOString();
 
   return (
     <>
@@ -343,7 +348,7 @@ export default async function OrdersPage({
       ) : (
         <section aria-label="Orders" className="space-y-3">
           <OrdersTable
-            rows={list.rows.map(toTableRow)}
+            rows={list.rows.map((order) => toTableRow(order, nowIso))}
             sorts={columnSorts(state)}
             returnTo={currentListHref}
           />
