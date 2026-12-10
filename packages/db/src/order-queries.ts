@@ -8,14 +8,17 @@ import {
   gt,
   gte,
   ilike,
+  inArray,
   isNotNull,
   isNull,
   lt,
+  lte,
   or,
   sql,
   type AnyColumn,
   type SQL,
 } from "drizzle-orm";
+import { LATE_RISK_WINDOW_MS, TO_SHIP_FULFILLMENT_STATUSES } from "./dashboard-queries.ts";
 import type { Database } from "./db.ts";
 import {
   orderItems,
@@ -78,6 +81,17 @@ export const ORDER_SORT_FIELDS = [
 export type OrderSortField = (typeof ORDER_SORT_FIELDS)[number];
 export type SortDirection = "asc" | "desc";
 
+export const ORDER_ATTENTION_FILTERS = ["needs_attention"] as const;
+export type OrderAttentionFilter = (typeof ORDER_ATTENTION_FILTERS)[number];
+
+export interface OrderSummaryCounts {
+  all: number;
+  unshipped: number;
+  shipped: number;
+  cancelled: number;
+  needsAttention: number;
+}
+
 export interface OrderListQuery {
   /** Required so a query can never return another seller account's orders. */
   sellerAccountId: string;
@@ -88,6 +102,10 @@ export interface OrderListQuery {
   marketplaceId?: string;
   /** Matches the persisted displayed status: Amazon's status or a DERIVED_DISPLAY_STATUSES value. */
   status?: string;
+  /** Composite operational attention filter. */
+  attention?: OrderAttentionFilter;
+  /** Reference timestamp for deadline-based attention checks (defaults to current time). */
+  now?: Date;
   fulfilledBy?: string;
   /** Case-insensitive substring of the Amazon order ID, seller order ID, or an item SKU or ASIN. */
   search?: string;
@@ -263,15 +281,42 @@ function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (character) => `\\${character}`);
 }
 
-function buildOrderFilters(query: OrderListQuery): SQL | undefined {
+/**
+ * Real operational conditions requiring seller attention:
+ * 1. Returned, partially returned, or unfulfillable orders.
+ * 2. Unshipped / partially shipped orders whose ship-by deadline is overdue or within 24 hours.
+ * 3. Non-cancelled orders with at least one package marked UNDELIVERABLE.
+ */
+function buildNeedsAttentionCondition(now: Date): SQL {
+  const lateRiskCutoff = new Date(now.getTime() + LATE_RISK_WINDOW_MS);
+  return (
+    or(
+      inArray(orders.displayStatus, ["RETURNED", "PARTIALLY_RETURNED", "UNFULFILLABLE"]),
+      and(
+        inArray(orders.fulfillmentStatus, [...TO_SHIP_FULFILLMENT_STATUSES]),
+        isNotNull(orders.shipByLatest),
+        lte(orders.shipByLatest, lateRiskCutoff),
+      ),
+      sql`(${orders.fulfillmentStatus} IS DISTINCT FROM 'CANCELLED' AND EXISTS (
+        SELECT 1 FROM ${orderPackages}
+        WHERE ${orderPackages.orderId} = ${orders.id}
+          AND ${orderPackages.status} = 'UNDELIVERABLE'
+      ))`,
+    ) ?? sql`false`
+  );
+}
+
+type OrderBaseFilterQuery = Pick<
+  OrderListQuery,
+  "sellerAccountId" | "createdFrom" | "createdBefore" | "marketplaceId" | "fulfilledBy" | "search"
+>;
+
+function buildBaseOrderConditions(query: OrderBaseFilterQuery): SQL[] {
   const conditions: SQL[] = [];
   conditions.push(eq(orders.sellerAccountId, query.sellerAccountId));
   if (query.createdFrom) conditions.push(gte(orders.createdTime, query.createdFrom));
   if (query.createdBefore) conditions.push(lt(orders.createdTime, query.createdBefore));
   if (query.marketplaceId) conditions.push(eq(orders.marketplaceId, query.marketplaceId));
-  if (query.status) {
-    conditions.push(eq(orders.displayStatus, query.status));
-  }
   if (query.fulfilledBy) conditions.push(eq(orders.fulfilledBy, query.fulfilledBy));
 
   const search = query.search?.trim();
@@ -285,7 +330,48 @@ function buildOrderFilters(query: OrderListQuery): SQL | undefined {
     );
     if (searchCondition) conditions.push(searchCondition);
   }
+  return conditions;
+}
+
+function buildOrderFilters(query: OrderListQuery): SQL | undefined {
+  const conditions = buildBaseOrderConditions(query);
+  if (query.status) {
+    conditions.push(eq(orders.displayStatus, query.status));
+  }
+  if (query.attention === "needs_attention") {
+    conditions.push(buildNeedsAttentionCondition(query.now ?? new Date()));
+  }
   return and(...conditions);
+}
+
+/**
+ * Computes operational summary counts across the complete matching dataset (never limited to the
+ * current page), ignoring `status` and `attention` so all summary cards stay comparable.
+ */
+export async function getOrderSummaryCounts(
+  db: Database,
+  query: OrderBaseFilterQuery,
+  now: Date = new Date(),
+): Promise<OrderSummaryCounts> {
+  const baseWhere = and(...buildBaseOrderConditions(query));
+  const needsAttentionSql = buildNeedsAttentionCondition(now);
+  const [row] = await db
+    .select({
+      all: sql<number>`cast(count(*) as integer)`,
+      unshipped: sql<number>`cast(count(*) filter (where ${orders.displayStatus} = 'UNSHIPPED') as integer)`,
+      shipped: sql<number>`cast(count(*) filter (where ${orders.displayStatus} = 'SHIPPED') as integer)`,
+      cancelled: sql<number>`cast(count(*) filter (where ${orders.displayStatus} = 'CANCELLED') as integer)`,
+      needsAttention: sql<number>`cast(count(*) filter (where ${needsAttentionSql}) as integer)`,
+    })
+    .from(orders)
+    .where(baseWhere);
+  return {
+    all: row?.all ?? 0,
+    unshipped: row?.unshipped ?? 0,
+    shipped: row?.shipped ?? 0,
+    cancelled: row?.cancelled ?? 0,
+    needsAttention: row?.needsAttention ?? 0,
+  };
 }
 
 /**

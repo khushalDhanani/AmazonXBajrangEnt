@@ -17,6 +17,7 @@ describe("parseOrdersPageState", () => {
       to: null,
       marketplace: null,
       status: null,
+      attention: null,
       channel: null,
       q: null,
       sort: "createdTime",
@@ -68,6 +69,7 @@ describe("parseOrdersPageState", () => {
       from: null,
       to: null,
       status: null,
+      attention: null,
       channel: null,
       sort: "createdTime",
       dir: "desc",
@@ -80,7 +82,14 @@ describe("parseOrdersPageState", () => {
     expect(toOrderListQuery(parseOrdersPageState({ status: "RETURNED" })).status).toBe("RETURNED");
     expect(
       parseOrdersPageState({ marketplace: "all", status: "all", channel: "all" }),
-    ).toMatchObject({ marketplace: null, status: null, channel: null });
+    ).toMatchObject({ marketplace: null, status: null, attention: null, channel: null });
+
+    const attention = parseOrdersPageState({ attention: "needs_attention" });
+    expect(attention.attention).toBe("needs_attention");
+    expect(hasActiveFilters(attention)).toBe(true);
+    expect(toOrderListQuery(attention).attention).toBe("needs_attention");
+    expect(ordersHref(attention)).toBe("/orders?attention=needs_attention");
+    expect(parseOrdersPageState({ attention: "invalid" }).attention).toBeNull();
   });
 });
 

@@ -1,9 +1,11 @@
 import {
   countOrderSyncFailures,
+  getOrderSummaryCounts,
   InvalidOrderCursorError,
   listOrderMarketplaces,
   listOrders,
   listOrdersSyncStatus,
+  type OrderSummaryCounts,
   type OrderSyncFailureCounts,
 } from "@amazonxbaj/db";
 import { Search } from "lucide-react";
@@ -11,6 +13,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { connection } from "next/server";
 import { EmptyState } from "@/components/empty-state";
+import { OrdersSummaryCards } from "@/components/orders/orders-summary-cards";
 import {
   OrdersTable,
   type ColumnSort,
@@ -25,6 +28,7 @@ import {
   getStatusPresentation,
   ORDER_STATUSES,
 } from "@/components/status-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -46,6 +50,7 @@ import {
   toOrderListQuery,
   type OrdersPageState,
 } from "@/lib/orders-query";
+import { getServerNow } from "@/server/clock";
 import { getDb } from "@/server/db";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 import type { OrderListRow, OrderSortField } from "@amazonxbaj/db";
@@ -207,9 +212,10 @@ function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketp
         allLabel="All channels"
         options={FULFILLED_BY_OPTIONS.map((channel) => ({ value: channel, label: channel }))}
       />
-      {/* Keep the current sort and page size; any filter change starts again at page 1. */}
+      {/* Keep the current sort, attention filter, and page size; any filter change starts again at page 1. */}
       {state.sort !== "createdTime" ? <input type="hidden" name="sort" value={state.sort} /> : null}
       {state.dir !== "desc" ? <input type="hidden" name="dir" value={state.dir} /> : null}
+      {state.attention ? <input type="hidden" name="attention" value={state.attention} /> : null}
       <input type="hidden" name="size" value={state.size} />
       <div className="flex gap-2">
         <Button type="submit" className="h-touch md:h-8">
@@ -223,6 +229,7 @@ function OrderFilters({ state, marketplaces }: { state: OrdersPageState; marketp
                 to: null,
                 marketplace: null,
                 status: null,
+                attention: null,
                 channel: null,
                 q: null,
                 page: 1,
@@ -301,13 +308,14 @@ async function loadOrdersListSafe(
   db: ReturnType<typeof getDb>,
   state: OrdersPageState,
   sellerAccountId: string,
+  now: Date,
 ) {
   try {
-    return await listOrders(db, { ...toOrderListQuery(state), sellerAccountId });
+    return await listOrders(db, { ...toOrderListQuery(state), sellerAccountId, now });
   } catch (error: unknown) {
     if (error instanceof InvalidOrderCursorError) {
       const resetState: OrdersPageState = { ...state, page: 1, after: null, before: null };
-      return listOrders(db, { ...toOrderListQuery(resetState), sellerAccountId });
+      return listOrders(db, { ...toOrderListQuery(resetState), sellerAccountId, now });
     }
     throw error;
   }
@@ -336,15 +344,35 @@ export default async function OrdersPage({
   const session = await requirePageSession();
   const state = parseOrdersPageState(await searchParams);
   const db = getDb();
+  const now = getServerNow();
   const { activeAccount } = await resolveActiveSellerAccount(db, session);
-  const [list, syncStatus, marketplaces, syncFailures] = activeAccount
+  const emptyCounts: OrderSummaryCounts = {
+    all: 0,
+    unshipped: 0,
+    shipped: 0,
+    cancelled: 0,
+    needsAttention: 0,
+  };
+  const [list, summaryCounts, syncStatus, marketplaces, syncFailures] = activeAccount
     ? await Promise.all([
-        loadOrdersListSafe(db, state, activeAccount.id),
+        loadOrdersListSafe(db, state, activeAccount.id, now),
+        getOrderSummaryCounts(
+          db,
+          {
+            sellerAccountId: activeAccount.id,
+            createdFrom: toOrderListQuery(state).createdFrom,
+            createdBefore: toOrderListQuery(state).createdBefore,
+            marketplaceId: state.marketplace ?? undefined,
+            fulfilledBy: state.channel ?? undefined,
+            search: state.q ?? undefined,
+          },
+          now,
+        ),
         listOrdersSyncStatus(db, activeAccount.id),
         listOrderMarketplaces(db, activeAccount.id),
         countOrderSyncFailures(db, activeAccount.id),
       ])
-    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, [], [], null];
+    : [{ rows: [], total: 0, nextCursor: null, prevCursor: null }, emptyCounts, [], [], null];
   const filtered = hasActiveFilters(state);
 
   return (
@@ -352,41 +380,60 @@ export default async function OrdersPage({
       <PageHeader
         title="Orders"
         description={
-          <ul className="space-y-0.5">
-            {syncStatus.length === 0 ? (
-              <li>No seller account yet. Run pnpm db:seed, then start the worker.</li>
-            ) : (
-              syncStatus.map((status) => (
-                <li key={status.sellerAccountId}>
-                  {status.sellerAccountName}: last successful sync{" "}
-                  {status.lastSuccessAt
-                    ? formatDateTime(status.lastSuccessAt.toISOString())
-                    : "never"}
-                  {status.lastError ? (
-                    <span className="text-status-danger-fg">
-                      {" "}
-                      · most recent sync attempt failed (see worker logs)
+          <div className="space-y-1.5">
+            <p>
+              Monitor synced Amazon India orders, fulfillment progress, and items needing attention.
+            </p>
+            <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
+              {syncStatus.length === 0 ? (
+                <li>No seller account yet. Run pnpm db:seed, then start the worker.</li>
+              ) : (
+                syncStatus.map((status) => (
+                  <li key={status.sellerAccountId} className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      variant={
+                        status.lastError ? "danger" : status.lastSuccessAt ? "success" : "neutral"
+                      }
+                    >
+                      {status.lastError
+                        ? "Sync error"
+                        : status.lastSuccessAt
+                          ? "Synced"
+                          : "Never synced"}
+                    </Badge>
+                    <span>
+                      {status.sellerAccountName}: last successful sync{" "}
+                      {status.lastSuccessAt
+                        ? formatDateTime(status.lastSuccessAt.toISOString())
+                        : "never"}
                     </span>
-                  ) : null}
-                </li>
-              ))
-            )}
-            {syncFailures && (syncFailures.quarantined > 0 || syncFailures.retrying > 0) ? (
-              <li className="text-status-warning-fg">{syncFailureText(syncFailures)}</li>
-            ) : null}
-          </ul>
+                    {status.lastError ? (
+                      <span className="text-status-danger-fg">
+                        · most recent sync attempt failed (see worker logs)
+                      </span>
+                    ) : null}
+                  </li>
+                ))
+              )}
+              {syncFailures && (syncFailures.quarantined > 0 || syncFailures.retrying > 0) ? (
+                <li className="text-status-warning-fg">{syncFailureText(syncFailures)}</li>
+              ) : null}
+            </ul>
+          </div>
         }
         actions={
           <>
             {activeAccount ? (
               <span className="rounded-lg border bg-card px-3 py-1.5 text-body text-foreground-subtle">
-                Orders: <strong className="text-foreground">{list.total}</strong>
+                Orders: <strong className="text-foreground tabular-nums">{list.total}</strong>
               </span>
             ) : null}
             <RefreshButton />
           </>
         }
       />
+
+      {activeAccount ? <OrdersSummaryCards state={state} counts={summaryCounts} /> : null}
 
       <OrderFilters state={state} marketplaces={marketplaces} />
 
@@ -407,6 +454,7 @@ export default async function OrdersPage({
                   to: null,
                   marketplace: null,
                   status: null,
+                  attention: null,
                   channel: null,
                   q: null,
                   page: 1,

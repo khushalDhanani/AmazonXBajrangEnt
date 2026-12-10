@@ -10,6 +10,7 @@ import {
   getOrderDetail,
   getOrderRawPayload,
   getOrderFinanceDetail,
+  getOrderSummaryCounts,
   InvalidOrderCursorError,
   listFinanceOrders,
   listOrderMarketplaces,
@@ -723,5 +724,82 @@ describe("listOrders filters, sorting and paging (synthetic ORDER_FIXTURES)", ()
     expect(financeDetailA.profit.returnTreatment).toBe("lost");
     expect(financeDetailB.profit.isReturned).toBe(false);
     expect(financeDetailB.profit.returnTreatment).toBeNull();
+  });
+
+  it("computes operational summary counts across the complete dataset and filters needs_attention", async () => {
+    if (!testDb) throw new Error("test database not created");
+    const { db } = testDb;
+    const account = await ensureSellerAccount(db, "My store");
+    const now = new Date("2026-11-25T10:00:00.000Z");
+
+    // 1. Unshipped, late-risk (shipByLatest <= now + 24h) -> unshipped + needsAttention
+    await saveOrder(db, account.id, {
+      orderId: "408-9000001-0000001",
+      createdTime: "2026-11-24T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-24T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: {
+        fulfillmentStatus: "UNSHIPPED",
+        fulfilledBy: "MERCHANT",
+        shipByWindow: { latestDateTime: "2026-11-25T18:00:00.000Z" },
+      },
+      orderItems: [],
+    });
+
+    // 2. Unshipped, NOT late-risk (shipByLatest > now + 24h) -> unshipped only
+    await saveOrder(db, account.id, {
+      orderId: "408-9000002-0000002",
+      createdTime: "2026-11-24T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-24T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: {
+        fulfillmentStatus: "UNSHIPPED",
+        fulfilledBy: "MERCHANT",
+        shipByWindow: { latestDateTime: "2026-11-28T18:00:00.000Z" },
+      },
+      orderItems: [],
+    });
+
+    // 3. Shipped with undeliverable package -> shipped + needsAttention
+    await saveOrder(db, account.id, {
+      orderId: "408-9000003-0000003",
+      createdTime: "2026-11-23T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-23T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: { fulfillmentStatus: "SHIPPED", fulfilledBy: "MERCHANT" },
+      orderItems: [],
+      packages: [{ packageReferenceId: "pkg-undeliv", packageStatus: { status: "UNDELIVERABLE" } }],
+    });
+
+    // 4. Cancelled -> cancelled only
+    await saveOrder(db, account.id, {
+      orderId: "408-9000004-0000004",
+      createdTime: "2026-11-22T08:00:00.000Z",
+      lastUpdatedTime: "2026-11-22T09:00:00.000Z",
+      salesChannel: SALES_CHANNEL,
+      fulfillment: { fulfillmentStatus: "CANCELLED", fulfilledBy: "AMAZON" },
+      orderItems: [],
+    });
+
+    const counts = await getOrderSummaryCounts(db, { sellerAccountId: account.id }, now);
+    expect(counts).toEqual({
+      all: 4,
+      unshipped: 2,
+      shipped: 1,
+      cancelled: 1,
+      needsAttention: 2,
+    });
+
+    const attentionList = await listOrders(db, {
+      sellerAccountId: account.id,
+      attention: "needs_attention",
+      now,
+      limit: 50,
+    });
+    expect(attentionList.total).toBe(2);
+    expect(attentionList.rows.map((r) => r.amazonOrderId).sort()).toEqual([
+      "408-9000001-0000001",
+      "408-9000003-0000003",
+    ]);
   });
 });

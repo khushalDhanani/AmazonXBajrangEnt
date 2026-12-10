@@ -1,6 +1,8 @@
 import {
   DERIVED_DISPLAY_STATUSES,
+  ORDER_ATTENTION_FILTERS,
   ORDER_SORT_FIELDS,
+  type OrderAttentionFilter,
   type OrderListQuery,
   type OrderSortField,
   type SortDirection,
@@ -32,6 +34,8 @@ export interface OrdersPageState {
   marketplace: string | null;
   /** Displayed status: Amazon's status or a derived one (RETURNED, PARTIALLY_RETURNED, DELIVERED). */
   status: FulfillmentStatus | (typeof DERIVED_DISPLAY_STATUSES)[number] | null;
+  /** Operational attention filter. */
+  attention: OrderAttentionFilter | null;
   channel: (typeof FULFILLED_BY_OPTIONS)[number] | null;
   q: string | null;
   sort: OrderSortField;
@@ -77,6 +81,7 @@ export function parseOrdersPageState(params: SearchParams): OrdersPageState {
     to: validDate(single(params, "to")),
     marketplace: single(params, "marketplace") === ALL ? null : single(params, "marketplace"),
     status: oneOf(single(params, "status"), [...FULFILLMENT_STATUSES, ...DERIVED_DISPLAY_STATUSES]),
+    attention: oneOf(single(params, "attention"), ORDER_ATTENTION_FILTERS),
     channel: oneOf(single(params, "channel"), FULFILLED_BY_OPTIONS),
     q: q ? q.slice(0, MAX_SEARCH_LENGTH) : null,
     sort: oneOf(single(params, "sort"), ORDER_SORT_FIELDS) ?? "createdTime",
@@ -98,6 +103,7 @@ export function toOrderListQuery(state: OrdersPageState): Omit<OrderListQuery, "
     createdBefore: state.to ? new Date(istDayStart(state.to).getTime() + DAY_MS) : undefined,
     marketplaceId: state.marketplace ?? undefined,
     status: state.status ?? undefined,
+    attention: state.attention ?? undefined,
     fulfilledBy: state.channel ?? undefined,
     search: state.q ?? undefined,
     sort: state.sort,
@@ -115,7 +121,13 @@ export function toOrderListQuery(state: OrdersPageState): Omit<OrderListQuery, "
 
 export function hasActiveFilters(state: OrdersPageState): boolean {
   return Boolean(
-    state.from || state.to || state.marketplace || state.status || state.channel || state.q,
+    state.from ||
+    state.to ||
+    state.marketplace ||
+    state.status ||
+    state.attention ||
+    state.channel ||
+    state.q,
   );
 }
 
@@ -137,6 +149,7 @@ export function ordersHref(
     ["to", next.to],
     ["marketplace", next.marketplace],
     ["status", next.status],
+    ["attention", next.attention],
     ["channel", next.channel],
     ["q", next.q],
     ["sort", next.sort === "createdTime" ? null : next.sort],
