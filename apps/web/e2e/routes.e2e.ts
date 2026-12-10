@@ -80,6 +80,11 @@ test.describe("routes (production build)", () => {
     const detail = await page.goto((await firstOrder.getAttribute("href")) ?? "");
     expect(detail?.status()).toBe(200);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^408-\d{7}-\d{7}$/);
+
+    const amazonOrderId = (await page.getByRole("heading", { level: 1 }).innerText()).trim();
+    const byAmazonId = await page.goto(`/orders/${encodeURIComponent(amazonOrderId)}`);
+    expect(byAmazonId?.status()).toBe(200);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(amazonOrderId);
   });
 
   test("/design is not available in a production build", async ({ page }) => {

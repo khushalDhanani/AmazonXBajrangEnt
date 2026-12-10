@@ -618,6 +618,24 @@ export async function getOrderRawPayload(
  * Loads one order with its items, proceeds lines and packages, or null if it does not exist
  * or belongs to a different seller account.
  */
+export async function getOrderDetailByAmazonOrderId(
+  db: Database,
+  amazonOrderId: string,
+  sellerAccountId: string,
+): Promise<OrderDetail | null> {
+  const [row] = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(
+      and(eq(orders.amazonOrderId, amazonOrderId), eq(orders.sellerAccountId, sellerAccountId)),
+    )
+    .limit(1);
+  if (!row) {
+    return null;
+  }
+  return getOrderDetail(db, row.id, sellerAccountId);
+}
+
 export async function getOrderDetail(
   db: Database,
   orderId: string,

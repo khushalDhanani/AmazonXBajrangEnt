@@ -1,4 +1,8 @@
-import { getOrderDetail, getOrderFinanceDetail } from "@amazonxbaj/db";
+import {
+  getOrderDetail,
+  getOrderDetailByAmazonOrderId,
+  getOrderFinanceDetail,
+} from "@amazonxbaj/db";
 import { ArrowLeft } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -24,16 +28,21 @@ import { marketplaceDisplayName } from "@/server/marketplace";
 import { requirePageSession, resolveActiveSellerAccount } from "@/server/session";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AMAZON_ORDER_ID_PATTERN = /^\d{3}-\d{7}-\d{7}$/;
 
 /** The order for the active seller account, once per request; null when not found. */
 const loadOrder = cache(async (orderId: string) => {
-  if (!UUID_PATTERN.test(orderId)) return null;
+  const isUuid = UUID_PATTERN.test(orderId);
+  const isAmazonId = !isUuid && AMAZON_ORDER_ID_PATTERN.test(orderId);
+  if (!isUuid && !isAmazonId) return null;
   await connection();
   const session = await requirePageSession();
   const db = getDb();
   const { activeAccount } = await resolveActiveSellerAccount(db, session);
   if (!activeAccount) return null;
-  return getOrderDetail(db, orderId, activeAccount.id);
+  return isUuid
+    ? getOrderDetail(db, orderId, activeAccount.id)
+    : getOrderDetailByAmazonOrderId(db, orderId, activeAccount.id);
 });
 
 type LoadedOrder = NonNullable<Awaited<ReturnType<typeof loadOrder>>>;
